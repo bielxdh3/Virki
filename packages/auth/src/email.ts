@@ -333,10 +333,17 @@ export function renderEmailMessage(
   const action = payload.actionUrl ? `\n${payload.actionUrl}` : "";
   const code = payload.code ? `\nCódigo: ${payload.code}` : "";
 
+  const accountActivated = kind === "PASSWORD_CHANGED" && payload.accountPurpose === "INVITATION";
+  const subject = accountActivated
+    ? locale === "pt-BR" ? "Conta ativada" : "Account activated"
+    : subjectByKind[kind][locale];
+
   return {
     to: payload.recipientEmail ?? "",
-    subject: subjectByKind[kind][locale],
-    text: `${greeting}\n${subjectByKind[kind][locale]}${code}${action}`
+    subject,
+    text: `${greeting}\n${accountActivated
+      ? locale === "pt-BR" ? "Sua conta no Virki foi ativada." : "Your Virki account is active."
+      : subject}${code}${action}`
   };
 }
 

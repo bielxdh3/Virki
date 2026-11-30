@@ -5,6 +5,7 @@ import { ACCOUNT_INVITATION_TTL_MS, provisionInvitedUserAccount } from "./accoun
 import { authenticateUser, verifyPassword } from "./index";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
 import { hashAuditEmail } from "./audit";
+import { decryptEmailPayload, renderEmailMessage } from "./email";
 import { consumeApprovedAccountRecovery, getAccountRecoveryRequestId, RECOVERY_REQUEST_COOLDOWN_MS, requestAccountRecovery } from "./security";
 
 after(() => prisma.$disconnect());
@@ -69,6 +70,15 @@ test("an invited user has no password until the one-time link sets it", integrat
   assert.ok(after.emailVerifiedAt);
   await assert.rejects(consumeApprovedAccountRecovery(opened.id, requestKey, "Another-password-4242", now));
   assert.equal(await getAccountRecoveryRequestId(requestKey, now), null);
+  const notice = await prisma.emailOutboxMessage.findFirstOrThrow({
+    where: { recipientEmail: email, kind: "PASSWORD_CHANGED" },
+    select: { locale: true, payload: true }
+  });
+  const renderedNotice = renderEmailMessage("PASSWORD_CHANGED", "pt-BR", {
+    ...decryptEmailPayload(notice.payload), recipientEmail: email
+  });
+  assert.equal(renderedNotice.subject, "Conta ativada");
+  assert.match(renderedNotice.text, /Sua conta no Virki foi ativada/u);
 });
 
 test("an invitation expires after 72 hours", integrationOptions, async () => {
