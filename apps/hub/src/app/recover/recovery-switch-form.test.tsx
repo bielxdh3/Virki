@@ -64,3 +64,22 @@ test("recovery link confirmation keeps recovery language", () => {
     else Reflect.deleteProperty(globalThis, "React");
   }
 });
+
+test("invitation switch does not label existing browser progress as recovery", () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "React");
+  Object.defineProperty(globalThis, "React", { configurable: true, value: React });
+  try {
+    const markup = renderToStaticMarkup(<RecoverySwitchForm
+      csrf="csrf-test"
+      csrfFieldName="csrfToken"
+      requestId="invitation-request"
+      purpose="INVITATION"
+      hasExistingRecovery
+    />);
+    assert.match(markup, /Continuar com este convite vai encerrar o progresso atual neste navegador/u);
+    assert.doesNotMatch(markup, /progresso atual de recupera\u00e7\u00e3o/u);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "React", prior);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+});

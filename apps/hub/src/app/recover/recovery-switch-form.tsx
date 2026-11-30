@@ -39,7 +39,7 @@ export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, ha
 
   const status = hasExistingRecovery
     ? purpose === "INVITATION"
-      ? "Outro link está aberto nesta sessão. Continuar com este convite vai encerrar o progresso atual de recuperação neste navegador."
+      ? "Outro link está aberto nesta sessão. Continuar com este convite vai encerrar o progresso atual neste navegador."
       : "Outro link está aberto nesta sessão. Continuar com este link vai encerrar o progresso atual de recuperação neste navegador."
     : purpose === "INVITATION"
       ? "Confirme a abertura deste convite para ativar sua conta. Nenhuma solicitação anterior foi substituída ao visualizar o link."
