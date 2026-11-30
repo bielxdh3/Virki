@@ -8,6 +8,51 @@ const switchForm = readFileSync(new URL("./recovery-switch-form.tsx", import.met
 const security = readFileSync(new URL("../../../../../packages/auth/src/security.ts", import.meta.url), "utf8");
 const email = readFileSync(new URL("../../../../../packages/auth/src/email.ts", import.meta.url), "utf8");
 
+test("active recovery warning compares trusted request IDs and reuses the candidate lookup", async () => {
+  const activeRequestIdExpression = page.match(/const activeRequestId = ([\s\S]*?);/u)?.[1];
+  const otherActiveExpression = page.match(/const hasOtherActiveRecovery = ([\s\S]*?);/u)?.[1];
+  assert.ok(activeRequestIdExpression, "page must resolve the trusted active request ID");
+  assert.ok(otherActiveExpression, "page must compare active and candidate IDs");
+
+  const resolveActiveRequestId = async (context) => await runInNewContext(
+    `(async () => (${activeRequestIdExpression}))()`, context
+  );
+  const candidate = { id: "invitation-request", purpose: "INVITATION" };
+  let lookups = 0;
+  const sameId = await resolveActiveRequestId({
+    proven: null, requestKey: "same-key", candidateKey: "same-key", candidate,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => { lookups++; return candidate; }
+  });
+  assert.equal(sameId, candidate.id, "same cookie key reuses its candidate row");
+  assert.equal(lookups, 0, "same key must not trigger a duplicate legacy lookup");
+  assert.equal(runInNewContext(otherActiveExpression, { candidate, activeRequestId: sameId }), false);
+
+  const differentId = await resolveActiveRequestId({
+    proven: null, requestKey: "other-key", candidateKey: "candidate-key", candidate,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => ({ id: "other-active-request" })
+  });
+  assert.equal(runInNewContext(otherActiveExpression, { candidate, activeRequestId: differentId }), true);
+
+  const invalidId = await resolveActiveRequestId({
+    proven: null, requestKey: "expired-key", candidateKey: "candidate-key", candidate,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => null
+  });
+  assert.equal(invalidId, undefined);
+  assert.equal(runInNewContext(otherActiveExpression, { candidate, activeRequestId: invalidId }), false);
+
+  let provenLookup = 0;
+  const provenId = await resolveActiveRequestId({
+    proven: { requestId: "proven-active-request" }, requestKey: "other-key", candidateKey: "candidate-key", candidate,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => { provenLookup++; return { id: "wrong-legacy-request" }; }
+  });
+  assert.equal(provenId, "proven-active-request");
+  assert.equal(provenLookup, 0, "a proven multi-method request is authoritative");
+});
+
 test("recovery page only displays candidate purpose for a matching switch request", () => {
   const confirmationExpression = page.match(/const confirmRecoverySwitch = Boolean\(([\s\S]*?)\);/u)?.[1];
   const headingPurposeExpression = page.match(/id="recover-title">\{(\(state\?\.purpose \?\? \(confirmRecoverySwitch \? candidate\?\.purpose : undefined\)\))\s*===\s*"INVITATION"/u)?.[1];
@@ -35,7 +80,9 @@ test("recovery page only displays candidate purpose for a matching switch reques
 test("invitation switch copy does not claim an unverified browser flow is recovery", () => {
   const statusExpression = switchForm.match(/const status = ([\s\S]*?);/u)?.[1];
   assert.ok(statusExpression, "switch form must derive status text from its purpose and existing-flow state");
-  const invitationConflictStatus = runInNewContext(statusExpression, { purpose: "INVITATION", hasExistingRecovery: true });
+  const invitationConflictStatus = runInNewContext(statusExpression, {
+    purpose: "INVITATION", hasOtherActiveRecovery: true
+  });
   assert.equal(invitationConflictStatus,
     "Outro link está aberto nesta sessão. Continuar com este convite vai encerrar o progresso atual neste navegador.");
   assert.doesNotMatch(invitationConflictStatus, /progresso atual de recuperação/u,
@@ -44,6 +91,7 @@ test("invitation switch copy does not claim an unverified browser flow is recove
 
 test("initial invitation confirmation takes its purpose from persisted server state", () => {
   assert.match(page, /state\?\.purpose \?\? \(confirmRecoverySwitch \? candidate\?\.purpose : undefined\)/u);
+  assert.match(page, /hasOtherActiveRecovery=\{hasOtherActiveRecovery\}/u);
   assert.match(page, /purpose=\{candidate!?\.purpose\}/u);
   assert.match(switchForm, /Confirme a abertura deste convite para ativar sua conta/u);
   assert.match(switchForm, /Continuar ativa\u00e7\u00e3o/u);

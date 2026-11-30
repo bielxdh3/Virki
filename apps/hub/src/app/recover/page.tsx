@@ -71,10 +71,17 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
       ...(hasOtherActiveAdmin ? ["TOTP_ADMIN", "EMAIL_ADMIN"] as const : []),
       ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])];
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
+  const now = new Date();
   const candidate = params?.switch === "1" && params.requestId && candidateKey
-    ? await getAccountRecoveryRequestId(candidateKey, new Date(), expectedRole)
+    ? await getAccountRecoveryRequestId(candidateKey, now, expectedRole)
     : null;
   const confirmRecoverySwitch = Boolean(candidate && params?.requestId && candidate.id === params.requestId);
+  const activeRequestId = proven?.requestId ?? (requestKey
+    ? requestKey === candidateKey
+      ? candidate?.id
+      : (await getAccountRecoveryRequestId(requestKey, now, expectedRole))?.id
+    : undefined);
+  const hasOtherActiveRecovery = Boolean(candidate && activeRequestId && activeRequestId !== candidate.id);
   const csrf = {
     request: createCsrfToken({ scope: "recovery-request" }),
     adminRequest: createCsrfToken({ scope: "recovery-admin-request" }),
@@ -133,7 +140,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
         </> : null}
 
         {confirmRecoverySwitch ? <RecoverySwitchForm csrf={csrf.open} csrfFieldName={CSRF_FORM_FIELD_NAME}
-          requestId={candidate!.id} purpose={candidate!.purpose} hasExistingRecovery={Boolean(requestKey)} /> : null}
+          requestId={candidate!.id} purpose={candidate!.purpose} hasOtherActiveRecovery={hasOtherActiveRecovery} /> : null}
         {params?.requestId && !state && !multiState && !confirmRecoverySwitch ? <p className="form-error" role="alert">Este link de recuperação não é mais válido. Se a sua solicitação já foi aprovada, use o link mais recente enviado por e-mail. Caso contrário, <a href="/recover">solicite novas instruções.</a></p> : null}
         {multiState?.status === "PENDING" && params?.requestId ? <RecoveryProofStage
           csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={params.requestId}

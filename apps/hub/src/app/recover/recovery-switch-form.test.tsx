@@ -13,7 +13,7 @@ test("legacy link switch remains disabled in SSR until the shared Web Lock callb
       csrfFieldName="csrfToken"
       requestId="legacy-request"
       purpose="RECOVERY"
-      hasExistingRecovery={false}
+      hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /name="csrfToken" value="csrf-test"/u);
     assert.match(markup, /name="requestId" value="legacy-request"/u);
@@ -36,9 +36,10 @@ test("invitation link confirmation uses activation language", () => {
       csrfFieldName="csrfToken"
       requestId="invitation-request"
       purpose="INVITATION"
-      hasExistingRecovery={false}
+      hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /Confirme a abertura deste convite para ativar sua conta/u);
+    assert.doesNotMatch(markup, /Outro link est\u00e1 aberto/u);
     assert.match(markup, /Continuar ativa\u00e7\u00e3o/u);
   } finally {
     if (prior) Object.defineProperty(globalThis, "React", prior);
@@ -55,7 +56,7 @@ test("recovery link confirmation keeps recovery language", () => {
       csrfFieldName="csrfToken"
       requestId="recovery-request"
       purpose="RECOVERY"
-      hasExistingRecovery={false}
+      hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /Confirme a abertura deste link para continuar a recupera\u00e7\u00e3o/u);
     assert.match(markup, /Continuar recupera\u00e7\u00e3o/u);
@@ -65,7 +66,7 @@ test("recovery link confirmation keeps recovery language", () => {
   }
 });
 
-test("invitation switch does not label existing browser progress as recovery", () => {
+test("invitation warning uses neutral browser progress language", () => {
   const prior = Object.getOwnPropertyDescriptor(globalThis, "React");
   Object.defineProperty(globalThis, "React", { configurable: true, value: React });
   try {
@@ -74,7 +75,7 @@ test("invitation switch does not label existing browser progress as recovery", (
       csrfFieldName="csrfToken"
       requestId="invitation-request"
       purpose="INVITATION"
-      hasExistingRecovery
+      hasOtherActiveRecovery
     />);
     assert.match(markup, /Continuar com este convite vai encerrar o progresso atual neste navegador/u);
     assert.doesNotMatch(markup, /progresso atual de recupera\u00e7\u00e3o/u);

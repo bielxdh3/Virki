@@ -5,12 +5,12 @@ import { switchRecoveryAction, type RecoverySwitchActionState } from "./actions"
 
 const initialState: RecoverySwitchActionState = { status: "idle" };
 
-export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, hasExistingRecovery }: {
+export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, hasOtherActiveRecovery }: {
   csrf: string;
   csrfFieldName: string;
   requestId: string;
   purpose: "INVITATION" | "RECOVERY";
-  hasExistingRecovery: boolean;
+  hasOtherActiveRecovery: boolean;
 }) {
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => { setHydrated(true); }, []);
@@ -37,7 +37,7 @@ export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, ha
     }
   }, initialState);
 
-  const status = hasExistingRecovery
+  const status = hasOtherActiveRecovery
     ? purpose === "INVITATION"
       ? "Outro link está aberto nesta sessão. Continuar com este convite vai encerrar o progresso atual neste navegador."
       : "Outro link está aberto nesta sessão. Continuar com este link vai encerrar o progresso atual de recuperação neste navegador."
