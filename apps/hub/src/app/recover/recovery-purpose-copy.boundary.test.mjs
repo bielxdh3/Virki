@@ -5,8 +5,19 @@ import test from "node:test";
 
 const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const switchForm = readFileSync(new URL("./recovery-switch-form.tsx", import.meta.url), "utf8");
+const completionForm = readFileSync(new URL("./recovery-completion-form.tsx", import.meta.url), "utf8");
 const security = readFileSync(new URL("../../../../../packages/auth/src/security.ts", import.meta.url), "utf8");
 const email = readFileSync(new URL("../../../../../packages/auth/src/email.ts", import.meta.url), "utf8");
+
+test("unsupported-browser alert distinguishes invitation activation from recovery", () => {
+  const alert = completionForm.match(/state\.status === "browser-error" \? <p className="form-error" role="alert">([^\n]+)<\/p>/u)?.[1];
+  assert.ok(alert, "the unsupported-browser fallback remains an accessible alert");
+  const message = (purpose) => alert.startsWith("{")
+    ? runInNewContext(alert.slice(1, -1), { purpose })
+    : alert;
+  assert.equal(message("INVITATION"), "Não foi possível ativar sua conta neste navegador. Use uma versão atualizada com acesso seguro (HTTPS).");
+  assert.equal(message("RECOVERY"), "Não foi possível concluir a recuperação neste navegador. Use uma versão atualizada com acesso seguro (HTTPS).");
+});
 
 test("active recovery warning compares trusted request IDs and reuses the candidate lookup", async () => {
   const activeRequestIdExpression = page.match(/const activeRequestId = ([\s\S]*?);/u)?.[1];
