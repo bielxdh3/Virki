@@ -15,12 +15,17 @@ const hubMode = process.env.VIRKI_E2E_HUB_MODE === "production" ? "production" :
 const sessionCookieName = getSessionCookieName({ NODE_ENV: process.env.VIRKI_E2E_HUB_MODE === "production" ? "production" : "development" });
 const e2eDatabaseUrl = process.env.VIRKI_E2E_DATABASE_URL?.trim();
 
-async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string, expectedRequestId: string): Promise<void> {
+async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string, expectedRequestId: string, purpose: "INVITATION" | "RECOVERY"): Promise<void> {
   // A legacy GET is discovery only. Neither opening an invitation nor opening
   // a legacy recovery URL may replace an authorizing browser bearer until the
   // visitor explicitly adopts the candidate through the CSRF-bound action.
   await expect(page).toHaveURL(`${portalUrl}/recover?requestId=${expectedRequestId}&switch=1`);
-  await expect(page.getByRole("status")).toContainText("Nenhuma recuperação foi substituída ao visualizar o link.");
+  const invitation = purpose === "INVITATION";
+  const switchButton = page.getByRole("button", { name: invitation ? "Continuar ativação" : "Continuar com este link", exact: true });
+  await expect(page.getByRole("heading", { level: 1, name: invitation ? "Ativar sua conta" : "Recuperar conta", exact: true })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(invitation
+    ? "Confirme a abertura deste convite para ativar sua conta."
+    : "Nenhuma recuperação foi substituída ao visualizar o link.");
   const primaryName = hubMode === "production" ? "__Host-virki_recovery" : "virki_recovery_v2";
   const candidateName = hubMode === "production" ? "__Host-virki_recovery_candidate" : "virki_recovery_candidate";
   const before = await page.context().cookies(portalUrl);
@@ -29,7 +34,7 @@ async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string,
   expect(before.find(cookie => cookie.name === candidateName)?.value,
     "the discovery cookie must identify exactly the delivered link").toBe(requestKey);
 
-  await page.getByRole("button", { name: "Continuar com este link", exact: true }).click();
+  await switchButton.click();
   try {
     await expect(page).toHaveURL(`${portalUrl}/recover?requestId=${expectedRequestId}`, { timeout: 10_000 });
   } catch {
@@ -42,7 +47,7 @@ async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string,
       hasErrorParam: current.searchParams.has("error"),
       primaryIsApprovedKey: afterClick.find(cookie => cookie.name === primaryName)?.value === requestKey,
       candidateStillPresent: afterClick.find(cookie => cookie.name === candidateName)?.value === requestKey,
-      switchButtonVisible: await page.getByRole("button", { name: "Continuar com este link", exact: true }).isVisible().catch(() => false),
+      switchButtonVisible: await switchButton.isVisible().catch(() => false),
       genericErrorVisible: await page.locator('p.form-error[role="alert"]').isVisible().catch(() => false)
     })}`);
   }
@@ -305,7 +310,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
     spoofedUrl.searchParams.set("purpose", "RECOVERY");
     const page = await context.newPage();
     await page.goto(spoofedUrl.toString());
-    await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id);
+    await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id, "INVITATION");
     await expect(page.getByRole("heading", { level: 1, name: "Ativar sua conta", exact: true })).toBeVisible();
     await expect(page.getByText("Bem-vindo ao Virki! Defina uma senha para ativar sua conta. O convite é válido por 72 horas e pode ser usado uma vez.", { exact: true })).toBeVisible();
     const passwordInput = page.getByLabel("Criar senha", { exact: true });
@@ -366,7 +371,7 @@ test("approved USER recovery keeps recovery copy and rejects a short password on
 
     const page = await context.newPage();
     await page.goto(actionUrl);
-    await explicitlyAdoptLegacyRecoveryLink(page, requestKey, recovery.id);
+    await explicitlyAdoptLegacyRecoveryLink(page, requestKey, recovery.id, "RECOVERY");
     await expect(page.getByRole("heading", { level: 1, name: "Recuperar conta", exact: true })).toBeVisible();
     await expect(page.getByRole("status")).toContainText("Defina uma nova senha para concluir o acesso à sua conta.");
     const passwordInput = page.getByLabel("Nova senha", { exact: true });

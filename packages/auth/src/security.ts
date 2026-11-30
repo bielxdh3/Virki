@@ -1222,7 +1222,7 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
       // administrative credential is never changed here.
       secondFactorMethod: "EMAIL" as const
     } });
-    await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-password-changed:${request.id}`, kind: "PASSWORD_CHANGED", recipientEmail: replacementRequired ? current.recoveryNewEmail! : current.user.email, locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "", ...(current.purpose === "INVITATION" ? { accountPurpose: current.purpose } : {}) }, protectedValues: {} } });
+    await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-password-changed:${request.id}`, kind: current.purpose === "INVITATION" ? "ACCOUNT_ACTIVATED" : "PASSWORD_CHANGED", recipientEmail: replacementRequired ? current.recoveryNewEmail! : current.user.email, locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "" }, protectedValues: {} } });
     if (replacementRequired) {
       // Notify the original inbox of a mailbox takeover without revealing the
       // replacement address, reset token or any OTP.

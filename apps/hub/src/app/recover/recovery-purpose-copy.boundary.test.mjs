@@ -121,14 +121,14 @@ test("initial invitation confirmation takes its purpose from persisted server st
 test("genuine recovery confirmation keeps recovery language", () => {
   assert.match(switchForm, /purpose === "INVITATION"[\s\S]*?Confirme a abertura deste convite/u);
   assert.match(switchForm, /Confirme a abertura deste link para continuar a recupera\u00e7\u00e3o/u);
-  assert.match(switchForm, /Continuar recupera\u00e7\u00e3o/u);
+  assert.match(switchForm, /"Continuar ativa\u00e7\u00e3o" : "Continuar com este link"/u);
 });
 
 test("first-password notification uses invitation purpose while recovery keeps password-change copy", () => {
   const consume = security.slice(security.indexOf("export async function consumeApprovedAccountRecovery("));
   assert.match(consume, /purpose: true/u);
-  assert.match(consume, /current\.purpose === "INVITATION" \? \{ accountPurpose: current\.purpose \}/u);
-  assert.match(email, /accountPurpose === "INVITATION"/u);
+  assert.match(consume, /kind: current\.purpose === "INVITATION" \? "ACCOUNT_ACTIVATED" : "PASSWORD_CHANGED"/u);
+  assert.match(email, /kind === "ACCOUNT_ACTIVATED"/u);
   assert.match(email, /Conta ativada/u);
   assert.match(email, /Senha alterada/u);
 });

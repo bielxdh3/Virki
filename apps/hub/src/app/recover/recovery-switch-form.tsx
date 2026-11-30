@@ -53,6 +53,6 @@ export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, ha
     <input type="hidden" name="requestId" value={requestId} />
     <p role="status">{status}</p>
     {state.status === "error" ? <p className="form-error" role="alert">{error}</p> : null}
-    <button className="button-primary" type="submit" disabled={!hydrated || pending}>{pending ? "Trocando link…" : purpose === "INVITATION" ? "Continuar ativação" : "Continuar recuperação"}</button>
+    <button className="button-primary" type="submit" disabled={!hydrated || pending}>{pending ? "Trocando link…" : purpose === "INVITATION" ? "Continuar ativação" : "Continuar com este link"}</button>
   </form>;
 }

@@ -59,7 +59,7 @@ test("recovery link confirmation keeps recovery language", () => {
       hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /Confirme a abertura deste link para continuar a recupera\u00e7\u00e3o/u);
-    assert.match(markup, /Continuar recupera\u00e7\u00e3o/u);
+    assert.match(markup, />Continuar com este link<\/button>/u);
   } finally {
     if (prior) Object.defineProperty(globalThis, "React", prior);
     else Reflect.deleteProperty(globalThis, "React");
