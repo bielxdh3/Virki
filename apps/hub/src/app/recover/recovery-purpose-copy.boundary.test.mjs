@@ -28,6 +28,27 @@ test("active recovery warning compares trusted request IDs and reuses the candid
   assert.equal(lookups, 0, "same key must not trigger a duplicate legacy lookup");
   assert.equal(runInNewContext(otherActiveExpression, { candidate, activeRequestId: sameId }), false);
 
+  let absentCandidateLookups = 0;
+  const absentCandidateId = await resolveActiveRequestId({
+    proven: null, requestKey: "ordinary-recovery-key", candidateKey: "candidate-key", candidate: null,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => {
+      absentCandidateLookups++;
+      return { id: "ordinary-recovery-request" };
+    }
+  });
+  assert.equal(absentCandidateId, undefined, "without a candidate, no active ID is needed for a switch warning");
+  assert.equal(absentCandidateLookups, 0, "ordinary recovery pages must not perform the switch-only lookup");
+
+  const sameIdDifferentKey = await resolveActiveRequestId({
+    proven: null, requestKey: "different-key", candidateKey: "candidate-key", candidate,
+    now: new Date(), expectedRole: "USER",
+    getAccountRecoveryRequestId: async () => ({ id: candidate.id })
+  });
+  assert.equal(sameIdDifferentKey, candidate.id);
+  assert.equal(runInNewContext(otherActiveExpression, { candidate, activeRequestId: sameIdDifferentKey }), false,
+    "different cookie keys for the same request must not show an other-link warning");
+
   const differentId = await resolveActiveRequestId({
     proven: null, requestKey: "other-key", candidateKey: "candidate-key", candidate,
     now: new Date(), expectedRole: "USER",

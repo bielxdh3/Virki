@@ -76,11 +76,13 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
     ? await getAccountRecoveryRequestId(candidateKey, now, expectedRole)
     : null;
   const confirmRecoverySwitch = Boolean(candidate && params?.requestId && candidate.id === params.requestId);
-  const activeRequestId = proven?.requestId ?? (requestKey
-    ? requestKey === candidateKey
-      ? candidate?.id
-      : (await getAccountRecoveryRequestId(requestKey, now, expectedRole))?.id
-    : undefined);
+  const activeRequestId = candidate
+    ? (proven?.requestId ?? (requestKey
+      ? requestKey === candidateKey
+        ? candidate.id
+        : (await getAccountRecoveryRequestId(requestKey, now, expectedRole))?.id
+      : undefined))
+    : undefined;
   const hasOtherActiveRecovery = Boolean(candidate && activeRequestId && activeRequestId !== candidate.id);
   const csrf = {
     request: createCsrfToken({ scope: "recovery-request" }),
