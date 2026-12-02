@@ -8,6 +8,8 @@ export const ELEVATION_SCOPES = [
 
 export type ElevationScope = (typeof ELEVATION_SCOPES)[number];
 
+export const SUPER_ELEVATION_SCOPE = "ADMIN_SUPER_ELEVATION";
+
 export const ELEVATION_SCOPE_ACTIONS = {
   ACCOUNT_STATE_CHANGE: { label: "Account state change", ui: true },
   PROJECT_ACCESS_CHANGE: { label: "Project access change", ui: true },

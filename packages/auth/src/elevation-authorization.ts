@@ -1,5 +1,5 @@
 import type { Prisma } from "@virki/database";
-import type { ElevationScope } from "./elevation-scopes";
+import { SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
 
 export class AdministrationMutationError extends Error {
   constructor() {
@@ -48,7 +48,8 @@ export async function requireSecurityElevationInTransaction(
   // Lock the proof too, so revocation and the protected mutation have one order.
   const lockedRows = await transaction.$queryRaw<Array<{ id: string; credentialKeyVersion: number | null }>>`
     SELECT "id", "credentialKeyVersion" FROM "SecurityElevation"
-    WHERE "userId" = ${userId} AND "sessionId" = ${sessionId} AND "scope" = ${scope}
+    WHERE "userId" = ${userId} AND "sessionId" = ${sessionId}
+      AND ("scope" = ${scope} OR "scope" = ${SUPER_ELEVATION_SCOPE})
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
     FOR UPDATE
@@ -61,7 +62,8 @@ export async function requireSecurityElevationInTransaction(
   await assertAdminSessionCurrentInTransaction(transaction, userId, sessionId, checkedAt);
   const activeRows = await transaction.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "SecurityElevation"
-    WHERE "userId" = ${userId} AND "sessionId" = ${sessionId} AND "scope" = ${scope}
+    WHERE "userId" = ${userId} AND "sessionId" = ${sessionId}
+      AND ("scope" = ${scope} OR "scope" = ${SUPER_ELEVATION_SCOPE})
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
       AND "credentialKeyVersion" = ${credential.keyVersion}
@@ -105,7 +107,8 @@ export async function assertSecurityElevationCurrentAfterWrite(
         JOIN "Session" s ON s."id" = e."sessionId" AND s."userId" = e."userId"
         JOIN "User" u ON u."id" = e."userId"
       WHERE e."id" = ${revokedByThisMutationElevationId}
-        AND e."userId" = ${userId} AND e."sessionId" = ${sessionId} AND e."scope" = ${scope}
+        AND e."userId" = ${userId} AND e."sessionId" = ${sessionId}
+        AND (e."scope" = ${scope} OR e."scope" = ${SUPER_ELEVATION_SCOPE})
         AND e."status" = 'REVOKED'::"SecurityElevationStatus" AND e."revokedAt" IS NOT NULL
         AND (e."manualUntilRevoked" = TRUE OR e."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))
         AND e."credentialKeyVersion" + 1 = c."keyVersion"
@@ -123,7 +126,8 @@ export async function assertSecurityElevationCurrentAfterWrite(
       JOIN "AdministrativeCredential" c ON c."userId" = e."userId"
       JOIN "Session" s ON s."id" = e."sessionId" AND s."userId" = e."userId"
       JOIN "User" u ON u."id" = e."userId"
-    WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId} AND e."scope" = ${scope}
+    WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId}
+      AND (e."scope" = ${scope} OR e."scope" = ${SUPER_ELEVATION_SCOPE})
       AND e."status" = 'ACTIVE'::"SecurityElevationStatus" AND e."revokedAt" IS NULL
       AND (e."manualUntilRevoked" = TRUE OR e."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))
       AND (${maximumProofAgeMs === null}::boolean OR e."activatedAt" > (clock_timestamp() AT TIME ZONE 'UTC') - (${maximumProofAgeMs ?? 0}::integer * INTERVAL '1 millisecond'))
