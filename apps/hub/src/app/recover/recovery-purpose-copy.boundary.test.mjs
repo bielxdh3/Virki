@@ -19,6 +19,16 @@ test("unsupported-browser alert distinguishes invitation activation from recover
   assert.equal(message("RECOVERY"), "Não foi possível concluir a recuperação neste navegador. Use uma versão atualizada com acesso seguro (HTTPS).");
 });
 
+test("completion status distinguishes invitation activation from account recovery", () => {
+  const status = completionForm.match(/state\.status === "completed" \? <p role="status">([^\n]+)<\/p>/u)?.[1];
+  assert.ok(status, "the completion message remains exposed as an accessible status");
+  const message = (purpose) => status.startsWith("{")
+    ? runInNewContext(status.slice(1, -1), { purpose })
+    : status;
+  assert.equal(message("INVITATION"), "Conta ativada. Abrindo sua conta…");
+  assert.equal(message("RECOVERY"), "Recuperação concluída. Abrindo sua conta…");
+});
+
 test("active recovery warning compares trusted request IDs and reuses the candidate lookup", async () => {
   const activeRequestIdExpression = page.match(/const activeRequestId = ([\s\S]*?);/u)?.[1];
   const otherActiveExpression = page.match(/const hasOtherActiveRecovery = ([\s\S]*?);/u)?.[1];
