@@ -40,7 +40,8 @@ export async function requireSecurityElevationInTransaction(
   userId: string,
   sessionId: string,
   scope: ElevationScope,
-  now: Date
+  now: Date,
+  allowSuperElevation = true
 ): Promise<string> {
   await lockAdminSessionInTransaction(transaction, userId, sessionId, now);
   const credential = await lockAdministrativeCredentialInTransaction(transaction, userId);
@@ -49,7 +50,7 @@ export async function requireSecurityElevationInTransaction(
   const lockedRows = await transaction.$queryRaw<Array<{ id: string; credentialKeyVersion: number | null }>>`
     SELECT "id", "credentialKeyVersion" FROM "SecurityElevation"
     WHERE "userId" = ${userId} AND "sessionId" = ${sessionId}
-      AND ("scope" = ${scope} OR "scope" = ${SUPER_ELEVATION_SCOPE})
+      AND ("scope" = ${scope} OR (${allowSuperElevation}::boolean AND "scope" = ${SUPER_ELEVATION_SCOPE}))
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
     FOR UPDATE
@@ -63,7 +64,7 @@ export async function requireSecurityElevationInTransaction(
   const activeRows = await transaction.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "SecurityElevation"
     WHERE "userId" = ${userId} AND "sessionId" = ${sessionId}
-      AND ("scope" = ${scope} OR "scope" = ${SUPER_ELEVATION_SCOPE})
+      AND ("scope" = ${scope} OR (${allowSuperElevation}::boolean AND "scope" = ${SUPER_ELEVATION_SCOPE}))
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
       AND "credentialKeyVersion" = ${credential.keyVersion}
@@ -91,7 +92,8 @@ export async function assertSecurityElevationCurrentAfterWrite(
   sessionId: string,
   scope: ElevationScope,
   revokedByThisMutationElevationId?: string,
-  maximumProofAgeMs: number | null = null
+  maximumProofAgeMs: number | null = null,
+  requiredActiveElevationId?: string
 ): Promise<void> {
   await assertAdminSessionCurrentInTransaction(transaction, userId, sessionId, new Date());
   // Changing the ADMIN password deliberately rotates the credential key and
@@ -127,7 +129,8 @@ export async function assertSecurityElevationCurrentAfterWrite(
       JOIN "Session" s ON s."id" = e."sessionId" AND s."userId" = e."userId"
       JOIN "User" u ON u."id" = e."userId"
     WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId}
-      AND (e."scope" = ${scope} OR e."scope" = ${SUPER_ELEVATION_SCOPE})
+      AND (e."scope" = ${scope} OR (${requiredActiveElevationId === undefined}::boolean AND e."scope" = ${SUPER_ELEVATION_SCOPE}))
+      AND (${requiredActiveElevationId === undefined}::boolean OR e."id" = ${requiredActiveElevationId ?? ""})
       AND e."status" = 'ACTIVE'::"SecurityElevationStatus" AND e."revokedAt" IS NULL
       AND (e."manualUntilRevoked" = TRUE OR e."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))
       AND (${maximumProofAgeMs === null}::boolean OR e."activatedAt" > (clock_timestamp() AT TIME ZONE 'UTC') - (${maximumProofAgeMs ?? 0}::integer * INTERVAL '1 millisecond'))

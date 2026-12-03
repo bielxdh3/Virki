@@ -146,17 +146,18 @@ async function checkActiveUser(userId: string, sessionId?: string, role: Passkey
 // the normal password and configured TOTP. Long-lived/manual elevations cannot
 // be reused as a standing authority to add a recovery factor.
 async function requireFreshAdminPasskeyElevation(tx: Prisma.TransactionClient, userId: string, sessionId: string) {
-  await requireSecurityElevationInTransaction(tx, userId, sessionId, "ADMIN_CREDENTIAL_CHANGE", new Date());
+  const proofId = await requireSecurityElevationInTransaction(tx, userId, sessionId, "ADMIN_CREDENTIAL_CHANGE", new Date(), false);
   const checkedAt = new Date();
   const credential = await tx.administrativeCredential.findUnique({ where: { userId }, select: { keyVersion: true, status: true, revokedAt: true } });
   if (!credential || credential.status !== "ACTIVE" || credential.revokedAt || credential.keyVersion < 1) throw FAILURE;
   const recent = await tx.securityElevation.count({ where: {
-    userId, sessionId, scope: "ADMIN_CREDENTIAL_CHANGE", status: "ACTIVE", revokedAt: null,
+    id: proofId, userId, sessionId, scope: "ADMIN_CREDENTIAL_CHANGE", status: "ACTIVE", revokedAt: null,
     credentialKeyVersion: credential.keyVersion,
     activatedAt: { gt: new Date(checkedAt.getTime() - 10 * 60_000), lte: checkedAt },
     OR: [{ manualUntilRevoked: true }, { expiresAt: { gt: checkedAt } }]
   } });
   if (recent < 1) throw FAILURE;
+  return proofId;
 }
 
 async function consumeChallenge(challenge: string, ceremony: "REGISTRATION" | "AUTHENTICATION", token: string, sessionId: string | null, rpID: string, origin: string, now = new Date()) {
@@ -297,7 +298,7 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
   const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
   await prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
-    if (role === "ADMIN") await requireFreshAdminPasskeyElevation(tx, userId, sessionId);
+    const passkeyElevationId = role === "ADMIN" ? await requireFreshAdminPasskeyElevation(tx, userId, sessionId) : undefined;
     if (row.expiresAt <= new Date()) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
     if ((await registrationProofBinding(tx, userId, role)).digest !== row.proofHash) throw FAILURE;
@@ -311,7 +312,8 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
     await lockLiveSession(tx, userId, sessionId);
     if ((await registrationProofBinding(tx, userId, role)).digest !== row.proofHash) throw FAILURE;
     if (row.expiresAt <= new Date()) throw FAILURE;
-    if (role === "ADMIN") await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId, "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000);
+    if (passkeyElevationId) await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId,
+      "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000, passkeyElevationId);
   });
 }
 
@@ -411,7 +413,7 @@ export async function mutatePasskey(userId: string, sessionId: string, id: strin
   if (!user.passwordHash || !await verifyPassword(user.passwordHash, password)) throw FAILURE;
   await prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
-    if (role === "ADMIN") await requireFreshAdminPasskeyElevation(tx, userId, sessionId);
+    const passkeyElevationId = role === "ADMIN" ? await requireFreshAdminPasskeyElevation(tx, userId, sessionId) : undefined;
     const lockedUser = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
     if (!lockedUser?.passwordHash || lockedUser.passwordHash !== user.passwordHash) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
@@ -423,6 +425,7 @@ export async function mutatePasskey(userId: string, sessionId: string, id: strin
     if (result.count !== 1) throw FAILURE;
     await writeAuditLogInTransaction(tx, { eventType: operation === "rename" ? "PASSKEY_RENAMED" : "PASSKEY_REVOKED", result: "SUCCESS", actorUserId: userId, resource: "identity.passkey" });
     await lockLiveSession(tx, userId, sessionId);
-    if (role === "ADMIN") await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId, "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000);
+    if (passkeyElevationId) await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId,
+      "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000, passkeyElevationId);
   });
 }
