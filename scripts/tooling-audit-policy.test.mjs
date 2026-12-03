@@ -72,6 +72,31 @@ test("timeout, spawn error, empty, malformed, and non-report output fail closed"
   }
 });
 
+test("timeout diagnostics identify only the fixed audit scope and sanitized syscall", () => {
+  const result = interpretNpmAuditResult({
+    error: Object.assign(new Error("SENSITIVE_PRIVATE_PATH"), {
+      code: "ETIMEDOUT",
+      syscall: "spawnSync SENSITIVE_PRIVATE_PATH"
+    }),
+    status: null,
+    stdout: "",
+    stderr: "SENSITIVE_PRIVATE_PATH"
+  });
+  assert.deepEqual(result, {
+    status: "unavailable",
+    reason: "process-timeout",
+    diagnostic: { code: "ETIMEDOUT", syscall: "spawnSync", scope: "all-dependencies" }
+  });
+  assert.equal(JSON.stringify(result).includes("SENSITIVE_PRIVATE_PATH"), false);
+
+  const productionResult = interpretNpmAuditResult({
+    error: Object.assign(new Error("SENSITIVE_PRIVATE_PATH"), { code: "ETIMEDOUT", syscall: "spawnSync" }),
+    status: null,
+    stdout: ""
+  }, { omitDev: true });
+  assert.equal(productionResult.diagnostic.scope, "production-only");
+});
+
 test("a legitimate advisory cannot be masked by audit exit status 1", () => {
   const vulnerable = copy(accepted);
   vulnerable.vulnerabilities["test-private-path"] = { name: "test-private-path", severity: "high" };

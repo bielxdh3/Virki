@@ -104,7 +104,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // registry audit gate. Deterministic tests call the pure exported parser.
   const execution = runAudit();
   if (execution.status !== "reported") {
-    console.log(JSON.stringify({ ok: false, status: "unavailable", reason: execution.reason }));
+    console.log(JSON.stringify({
+      ok: false,
+      status: "unavailable",
+      reason: execution.reason,
+      ...(execution.diagnostic ? { diagnostic: execution.diagnostic } : {})
+    }));
     process.exitCode = 1;
   } else {
     let productionReachable = false;
@@ -143,11 +148,23 @@ function plainRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function interpretNpmAuditResult(result) {
-  if (result?.error) return {
-    status: "unavailable",
-    reason: result.error.code === "ETIMEDOUT" ? "process-timeout" : "execution-error"
-  };
+export function interpretNpmAuditResult(result, { omitDev = false } = {}) {
+  if (result?.error) {
+    const timedOut = result.error.code === "ETIMEDOUT";
+    return {
+      status: "unavailable",
+      reason: timedOut ? "process-timeout" : "execution-error",
+      ...(timedOut ? {
+        diagnostic: {
+          code: "ETIMEDOUT",
+          syscall: typeof result.error.syscall === "string" && /^spawnSync(?: |$)/u.test(result.error.syscall)
+            ? "spawnSync"
+            : "other",
+          scope: omitDev ? "production-only" : "all-dependencies"
+        }
+      } : {})
+    };
+  }
   if (typeof result?.stdout !== "string" || !result.stdout.trim()) {
     return { status: "unavailable", reason: "empty-output" };
   }
@@ -193,7 +210,7 @@ function runAudit({ omitDev = false } = {}) {
     timeout: AUDIT_PROCESS_TIMEOUT_MS,
     killSignal: "SIGTERM"
   });
-  return interpretNpmAuditResult(result);
+  return interpretNpmAuditResult(result, { omitDev });
 }
 
 function readCurrentVersions() {
