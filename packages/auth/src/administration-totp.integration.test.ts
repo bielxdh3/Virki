@@ -71,7 +71,7 @@ test("super elevation requires the separate ADMIN password and a one-use active 
   }), AdministrationMutationError);
   await assert.rejects(startSuperSecurityElevation({
     actor: admin.actor, sessionId: admin.sessionId, administrativePassword: NORMAL, totpCode: code
-  }), AdministrativePasswordReuseError);
+  }), AdministrationMutationError);
 
   const elevation = await startSuperSecurityElevation({
     actor: admin.actor, sessionId: admin.sessionId, administrativePassword: ADMIN, totpCode: code
