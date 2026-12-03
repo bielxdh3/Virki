@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -70,6 +71,21 @@ test("timeout, spawn error, empty, malformed, and non-report output fail closed"
     assert.equal(result.reason, reason);
     assert.equal(JSON.stringify(result).includes("SENSITIVE_DATA"), false);
   }
+});
+
+test("timeout diagnostics expose fixed code and syscall enums without captured stderr", () => {
+  const child = spawnSync(process.execPath, ["-e", "process.stderr.write('SENSITIVE_TIMEOUT_TEST_MARKER'); setTimeout(() => {}, 10_000);"], {
+    encoding: "utf8", timeout: 250, killSignal: "SIGTERM", windowsHide: true
+  });
+  assert.equal(child.error?.code, "ETIMEDOUT");
+
+  const result = interpretNpmAuditResult(child);
+  assert.deepEqual(result, {
+    status: "unavailable",
+    reason: "process-timeout",
+    diagnostic: { code: "ETIMEDOUT", syscall: "spawnSync" }
+  });
+  assert.equal(JSON.stringify(result).includes("SENSITIVE_TIMEOUT_TEST_MARKER"), false);
 });
 
 test("a legitimate advisory cannot be masked by audit exit status 1", () => {
