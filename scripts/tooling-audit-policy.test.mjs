@@ -127,6 +127,13 @@ test("keeps the bounded process timeout long enough for npm audit endpoint fallb
   assert.ok(processTimeout > fetchTimeout * 2);
 });
 
+test("pins audited tooling dependencies to versions patched for current advisories", () => {
+  assert.equal(rootPackage.overrides?.minimatch, "11.0.8");
+  assert.equal(rootPackage.overrides?.["cross-spawn"], "7.1.0");
+  assert.equal(lockfile.packages["node_modules/minimatch"]?.version, "11.0.8");
+  assert.equal(lockfile.packages["node_modules/cross-spawn"]?.version, "7.1.0");
+});
+
 test("policy command cannot replace live audit with an environment-provided JSON fixture", () => {
   const source = readFileSync(new URL("./tooling-audit-policy.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env\.VIRKI_TOOLING_AUDIT_JSON/u);
