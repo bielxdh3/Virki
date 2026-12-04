@@ -7,7 +7,7 @@ import { hashOidcIdentifier } from "./oidc-secrets";
 import { ELEVATION_SCOPES, SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
 import { AdministrationMutationError, assertAdminSessionCurrentInTransaction, assertSecurityElevationCurrentAfterWrite, lockAdminSessionInTransaction, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 
-export { ELEVATION_SCOPES, ELEVATION_SCOPE_ACTIONS, SUPER_ELEVATION_SCOPE, UI_ELEVATION_SCOPES } from "./elevation-scopes";
+export { ELEVATION_SCOPES, ELEVATION_SCOPE_ACTIONS, UI_ELEVATION_SCOPES } from "./elevation-scopes";
 export type { ElevationScope } from "./elevation-scopes";
 export { AdministrationMutationError, assertAdminSessionCurrentInTransaction, assertSecurityElevationCurrentAfterWrite, lockAdminSessionInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 

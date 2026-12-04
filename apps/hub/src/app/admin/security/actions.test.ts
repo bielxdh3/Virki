@@ -189,7 +189,16 @@ test("super elevation UI requires ACTIVE TOTP and only the separate ADMIN proof"
   assert.match(superControls, /name="administrativePassword"/u);
   assert.match(superControls, /name="totpCode" inputMode="numeric" autoComplete="one-time-code"/u);
   assert.doesNotMatch(superControls, /name="normalPassword"|name="code"|name="requestKey"/u);
-  assert.match(controlsText, /item\.scope === SUPER_ELEVATION_SCOPE \? "[^"]+"/u);
+  assert.match(controlsText, /item\.scope === SUPER_ELEVATION_SCOPE \? "Todas as permissões de elevação"/u);
+  assert.match(superControls, /<h3>Elevação completa da sessão<\/h3>/u);
+  assert.doesNotMatch(superControls, /\p{L}\?\p{L}/u, "UI copy must keep its accented characters");
+  assert.match(controlsText, /Ative o TOTP na segurança da conta para usar a elevação completa\./u);
+});
+
+test("client security controls import only the client-safe elevation scope module", () => {
+  assert.match(controlsText, /import \{ SUPER_ELEVATION_SCOPE \} from "@virki\/auth\/elevation-scopes";/u);
+  assert.doesNotMatch(controlsText, /import \{[^}]*\bSUPER_ELEVATION_SCOPE\b[^}]*\} from "@virki\/auth\/administration"/u);
+  assert.doesNotMatch(controlsText, /^import \{(?![^}]*\btype\b)[^}]*\} from "@virki\/auth\/administration"/mu);
 });
 
 test("TOTP ADMIN credential recovery is only shown for ACTIVE factor and requires one-time-code acknowledgement", () => {
