@@ -56,8 +56,8 @@ export function RecoveryCompletionForm({ csrf, csrfFieldName, requestId, expecte
     <input type="hidden" name={csrfFieldName} value={csrf} />
     <input type="hidden" name="requestId" value={requestId} />
     {state.status === "password-error" ? <p className="form-error" role="alert">{passwordError}</p> : null}
-    {state.status === "browser-error" ? <p className="form-error" role="alert">Não foi possível concluir a recuperação neste navegador. Use uma versão atualizada com acesso seguro (HTTPS).</p> : null}
-    {state.status === "completed" ? <p role="status">Recuperação concluída. Abrindo sua conta…</p> : null}
+    {state.status === "browser-error" ? <p className="form-error" role="alert">{purpose === "INVITATION" ? "Não foi possível ativar sua conta neste navegador. Use uma versão atualizada com acesso seguro (HTTPS)." : "Não foi possível concluir a recuperação neste navegador. Use uma versão atualizada com acesso seguro (HTTPS)."}</p> : null}
+    {state.status === "completed" ? <p role="status">{purpose === "INVITATION" ? "Conta ativada. Abrindo sua conta…" : "Recuperação concluída. Abrindo sua conta…"}</p> : null}
     <label>{purpose === "INVITATION" ? "Criar senha" : "Nova senha"}<input type="password" name="newPassword" minLength={expectedRole === "ADMIN" ? 16 : 12} maxLength={256} pattern="[^\u0000-\u001f\u007f-\u009f]{12,256}" autoComplete="new-password" required /></label>
     <button className="button-primary" type="submit" disabled={!hydrated || pending || state.status === "completed"}>{pending ? "Salvando…" : purpose === "INVITATION" ? "Ativar conta" : "Concluir recuperação"}</button>
   </form>;

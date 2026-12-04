@@ -15,6 +15,7 @@ export type EmailMessageKind =
   | "ADMIN_CREDENTIAL_CHANGED"
   | "ELEVATION_CHANGED"
   | "ACCOUNT_INVITATION"
+  | "ACCOUNT_ACTIVATED"
   | "RECOVERY_EMAIL_REBIND"
   | "RECOVERY_EMAIL_REBIND_NOTICE";
 const EMAIL_OUTBOX_PAYLOAD_VERSION = 1;
@@ -326,6 +327,7 @@ export function renderEmailMessage(
     ADMIN_CREDENTIAL_CHANGED: { "pt-BR": "Credencial administrativa atualizada", en: "Administrative credential updated" },
     ELEVATION_CHANGED: { "pt-BR": "Elevação de segurança atualizada", en: "Security elevation updated" },
     ACCOUNT_INVITATION: { "pt-BR": "Convite para o Virki", en: "Virki invitation" },
+    ACCOUNT_ACTIVATED: { "pt-BR": "Conta ativada", en: "Account activated" },
     RECOVERY_EMAIL_REBIND: { "pt-BR": "Confirme seu novo e-mail", en: "Verify your new email" },
     RECOVERY_EMAIL_REBIND_NOTICE: { "pt-BR": "E-mail da conta alterado", en: "Account email changed" },
   };
@@ -333,10 +335,15 @@ export function renderEmailMessage(
   const action = payload.actionUrl ? `\n${payload.actionUrl}` : "";
   const code = payload.code ? `\nCódigo: ${payload.code}` : "";
 
+  const accountActivated = kind === "ACCOUNT_ACTIVATED";
+  const subject = subjectByKind[kind][locale];
+
   return {
     to: payload.recipientEmail ?? "",
-    subject: subjectByKind[kind][locale],
-    text: `${greeting}\n${subjectByKind[kind][locale]}${code}${action}`
+    subject,
+    text: `${greeting}\n${accountActivated
+      ? locale === "pt-BR" ? "Sua conta no Virki foi ativada." : "Your Virki account is active."
+      : subject}${code}${action}`
   };
 }
 
