@@ -254,7 +254,7 @@ async function issueSuperElevationInTransaction(transaction: Prisma.TransactionC
     eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS", actorUserId: input.userId,
     actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId),
     resource: "identity.elevation", message: "Administrative super elevation activated.",
-    metadata: { scope: SUPER_ELEVATION_SCOPE, requestRef: hashAuditIdentifier(input.requestKey), factor: input.factor }
+    metadata: { scope: SUPER_ELEVATION_SCOPE, requestRef: hashAuditIdentifier(input.requestKey), verificationFactor: input.factor }
   });
   return absoluteExpiresAt;
 }

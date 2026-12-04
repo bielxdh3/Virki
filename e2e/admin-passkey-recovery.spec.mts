@@ -932,7 +932,7 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
       where: { actorUserId: owner.id, eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS" }, select: { metadata: true }
     })).filter(row => (row.metadata as { scope?: unknown } | null)?.scope === "ADMIN_SUPER_ELEVATION");
     expect(audits).toHaveLength(1);
-    expect((audits[0]!.metadata as { factor?: unknown }).factor).toBe("webauthn");
+    expect((audits[0]!.metadata as { verificationFactor?: unknown }).verificationFactor).toBe("webauthn");
     const challenges = await db.passkeyChallenge.findMany({ where: { userId: owner.id, ceremony: "ADMIN_SUPER_ELEVATION" } });
     expect(challenges).toHaveLength(1);
     expect(challenges[0]!.consumedAt, "the super elevation challenge must be consumed once").not.toBeNull();
