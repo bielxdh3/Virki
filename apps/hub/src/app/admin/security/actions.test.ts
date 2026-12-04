@@ -11,6 +11,7 @@ const boundaries = [
   { action: "startCredentialSetupAction", fields: ["normalPassword"], credentialOperation: "startAdministrativeCredentialSetup" },
   { action: "completeCredentialSetupAction", fields: ["newPassword", "confirmPassword"], credentialOperation: "completeAdministrativeCredentialSetup" },
   { action: "startElevationAction", fields: ["normalPassword", "administrativePassword"], credentialOperation: "startSecurityElevation" },
+  { action: "startSuperElevationAction", fields: ["administrativePassword", "totpCode"], credentialOperation: "startSuperSecurityElevation" },
   { action: "changeAdminPasswordAction", fields: ["newPassword"], credentialOperation: "changeAdministrativePassword" },
   { action: "recoverAdminCredentialAction", fields: ["normalPassword", "newPassword"], credentialOperation: "recoverAdministrativeCredential" },
   { action: "startAdminEmailRecoveryAction", fields: ["normalPassword"], credentialOperation: "startAdministrativeEmailRecovery" },
@@ -165,6 +166,30 @@ test("ADMIN TOTP recovery confirms password and uses authenticated hub mutation 
   assert.match(guardSource, /hasSameOrigin\(requestHeaders\)/u);
   assert.match(guardSource, /validateSessionCsrfTokenFor\(sessionToken, csrf, getAdminCsrfScope\(source\)\)/u);
   assert.match(guardSource, /getCurrentSession\(\)/u);
+});
+
+test("super elevation uses the guarded ADMIN session and a one-step TOTP proof", () => {
+  const action = functionNamed("startSuperElevationAction");
+  const operation = callsNamed(action, "startSuperSecurityElevation")[0];
+  const guard = callsNamed(action, "requireAdminMutation")[0];
+  assert.ok(operation && guard);
+  assert.equal(guard.arguments[0]?.getText(sourceFile), "formData");
+  assert.equal(guard.arguments[1]?.getText(sourceFile), '"admin-super-elevation"');
+  assert.ok(guard.end < operation.pos, "CSRF, Origin, session, role and selected perimeter checks must precede the grant");
+  assert.equal(callsNamed(action, "verifySecurityElevation").length, 0, "TOTP is consumed when the bounded grant is issued");
+});
+
+test("super elevation UI requires ACTIVE TOTP and only the separate ADMIN proof", () => {
+  const start = controlsText.indexOf("<form action={superAction}");
+  const close = controlsText.indexOf("</form>", start);
+  assert.ok(start >= 0 && close > start, "super elevation must have a dedicated proof form");
+  const superControls = controlsText.slice(start, close);
+  assert.match(controlsText, /credentialReady && totpActive/u);
+  assert.match(controlsText, /const \[superState, superAction, superPending\]/u);
+  assert.match(superControls, /name="administrativePassword"/u);
+  assert.match(superControls, /name="totpCode" inputMode="numeric" autoComplete="one-time-code"/u);
+  assert.doesNotMatch(superControls, /name="normalPassword"|name="code"|name="requestKey"/u);
+  assert.match(controlsText, /item\.scope === SUPER_ELEVATION_SCOPE \? "[^"]+"/u);
 });
 
 test("TOTP ADMIN credential recovery is only shown for ACTIVE factor and requires one-time-code acknowledgement", () => {

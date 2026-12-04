@@ -13,6 +13,7 @@ import {
   startAdministrativeCredentialSetup,
   startAdministrativeEmailRecovery,
   startSecurityElevation,
+  startSuperSecurityElevation,
   verifySecurityElevation,
   assertAdminSessionCurrentInTransaction,
   lockAdminSessionInTransaction,
@@ -84,6 +85,30 @@ export async function startElevationAction(_state: SecurityFormState, formData: 
     const request = await startSecurityElevation({ actor: session.user, sessionId: session.id, normalPassword, administrativePassword, scope, duration, locale: "pt-BR" });
     return { status: "started", requestKey: request.requestKey, scope };
   } catch (error) { await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session); return { status: passwordStatus(error), scope }; }
+  });
+}
+
+export async function startSuperElevationAction(_state: SecurityFormState, formData: FormData): Promise<SecurityFormState> {
+  return withHubAuditRequest(async () => {
+    const administrativePassword = readBoundedFormString(formData, "administrativePassword", PASSWORD_INPUT_MAX_LENGTH);
+    const totpCode = readBoundedFormString(formData, "totpCode", 6);
+    const session = await requireAdminMutation(formData, "admin-super-elevation");
+    if (administrativePassword === null || totpCode === null) {
+      await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
+      return { status: "error" };
+    }
+    if (!/^\d{6}$/u.test(totpCode)) {
+      await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
+      return { status: "error" };
+    }
+    try {
+      await startSuperSecurityElevation({ actor: session.user, sessionId: session.id, administrativePassword, totpCode });
+      revalidatePath("/admin/security");
+      return { status: "complete" };
+    } catch (error) {
+      await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
+      return { status: passwordStatus(error) };
+    }
   });
 }
 
