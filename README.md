@@ -11,10 +11,16 @@
 
 Virki provides identity, authentication and SSO, security, project entry access, and audit for external projects. It authenticates users and controls entry; each project owns its own experience and permissions.
 
+- **Invitation-based onboarding**: new USER accounts receive a one-time link and choose their own password.
+- **Strong sign-in**: password plus email code or TOTP, passkeys for USER accounts, and revocable remembered browsers.
+- **Account recovery**: self-service recovery with email proof, recovery codes, and ADMIN review where required.
+- **SSO for external projects**: OIDC authorization code + PKCE, with entry granted per user and per project.
+- **Audit**: structured, sanitized audit trail with an ADMIN investigation view.
+
 ## Surfaces
 
 - `biel.dev.br` — minimal public page and portal entry.
-- `portal.biel.dev.br` — authenticated USER portal with a **Projetos** landing page and OIDC endpoints. The USER portal is not the ADMIN Hub; the current implementation lists only enabled projects with active grants.
+- `portal.biel.dev.br` — authenticated USER portal with OIDC endpoints. Its **Projetos** landing page lists the enabled projects the user has been granted, and **Minha conta** manages the account email, TOTP and recovery codes, passkeys, and remembered devices. The USER portal is not the ADMIN Hub.
 - `hub.biel.dev.br` — ADMIN control plane behind Cloudflare Access and Virki authentication.
 
 The ADMIN navigation is Contas, Acessos, Segurança, Auditoria, and Conexões. Stored roles are ADMIN and USER. Project access is granted explicitly to users; Virki has no project roles.
@@ -36,7 +42,7 @@ The ADMIN navigation is Contas, Acessos, Segurança, Auditoria, and Conexões. S
    |      +-- Virki USER login/session (NO Cloudflare Access)
    |      |       |
    |      |       v
-   |      |    Projetos (currently: enabled + granted only)
+   |      |    Projetos (enabled + granted)
    |      |       +-- authorized --> External project / OIDC
    |      |
    |      +-- Account security
@@ -61,37 +67,11 @@ The ADMIN navigation is Contas, Acessos, Segurança, Auditoria, and Conexões. S
 
 The diagram intentionally shows **logical host routes and access checks, not transport infrastructure**. The production public site and Hub application bind to loopback; the OIDC issuer and database have no host-published ports. **The USER portal does not pass through Cloudflare Access**; its account pages require a Virki USER session. **Only the ADMIN hostname** requires Cloudflare Access, in addition to a Virki ADMIN session. The issuer is reachable through the portal's private OIDC proxy, not a directly exposed port.
 
-This is a **diagram of the currently configured routing and implemented portal**, not proof that a production deployment has passed acceptance. Details: [architecture](docs/architecture.md), [security](docs/security.md), and [deployment](docs/deployment.md).
-
-### Project visibility — intended behavior (not yet implemented)
-
-After entering from the public site and authenticating on `portal.biel.dev.br`, a USER should land on the **Projetos** section. The intended catalog distinguishes **visibility** (whether a project is listed) from **authorization** (whether entry is granted):
-
-| State | USER portal behavior |
-|---|---|
-| **Visible + authorized** | List the project with **Acessar**; the backend still verifies the active grant before OIDC authorization. |
-| **Visible + unauthorized** | List the project as **Sem acesso**, without an actionable launch link or authorization. |
-| **Hidden** | Do not list the project or disclose its details to the USER, even if the project exists. |
-
-```text
-      Intended USER project catalog (NOT IMPLEMENTED)
-                          |
-                    Project hidden?
-                     /          \
-                   Yes          No
-                    |            |
-               Not listed    Active grant?
-                               /       \
-                             Yes       No
-                              |         |
-                           Acessar   Sem acesso
-```
-
-**Implementation status:** `apps/hub/src/app/page.tsx` currently queries only enabled connections with active `UserProjectGrant` records. `ProjectConnection` has an `enabled` flag but no independent public/hidden visibility setting in the Prisma schema. Therefore the visible-but-unauthorized and hidden classifications are **requirements, not shipped UI or database features**. This README change does not implement them or relax authorization. The ADMIN Hub at `hub.biel.dev.br` remains a separate, protected surface.
+Details: [architecture](docs/architecture.md), [security](docs/security.md), and [deployment](docs/deployment.md).
 
 ## Local development
 
-Requirements: Node.js 22.13 or later within Node 22, npm 10 or later, Docker Compose, and PostgreSQL.
+Requirements: Node.js 22.13 or later within Node 22, npm 10.9.3 or later within npm 10, Docker Compose, and PostgreSQL.
 
 1. Install with `npm ci`.
 2. Copy `.env.example` to `.env` and set private local values. Use a separate development database.
@@ -120,7 +100,7 @@ Production is a gated **native Linux / SSH** workflow, not a development-server 
 | `npm run deploy:prod` | Deploy only after all exact-source and host/migration gates pass. |
 | `npm run health:prod` | Verify service health and access boundaries after an accepted release. |
 
-The complete command reference, remote configuration, recovery, maintenance, first-install and data-safety requirements are in [Operations](docs/operations.md) and [Deployment](docs/deployment.md). Dated README status notes are preserved in [the October 2026 archive](docs/validation/readme-october-2026-status-snapshot.md).
+The complete command reference, remote configuration, recovery, maintenance, first-install and data-safety requirements are in [Operations](docs/operations.md) and [Deployment](docs/deployment.md).
 
 ## Validation
 
