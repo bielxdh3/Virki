@@ -853,7 +853,7 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
   }
 });
 
-test("Chromium ADMIN: super elevation with passkey needs the separate administrative password, is bound to the session and cannot be replayed", async ({ browser }) => {
+test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative password, is bound to the session and cannot be replayed", async ({ browser }) => {
   test.setTimeout(120_000);
   const { db } = await requireHarness();
   let removeAuthenticator: (() => Promise<void>) | undefined;
@@ -938,7 +938,8 @@ test("Chromium ADMIN: super elevation with passkey needs the separate administra
     expect(challenges[0]!.consumedAt, "the super elevation challenge must be consumed once").not.toBeNull();
 
     // 3. Replaying the captured signed finish request with its original
-    // browser binding must be refused because the challenge was consumed.
+    // browser binding and a valid CSRF token must still be refused: the
+    // challenge was consumed and the authenticator counter cannot repeat.
     await current.context.addCookies([{ name: "virki_passkey_browser", value: browserCookie!, domain: "hub.localhost", path: "/api/passkeys",
       httpOnly: true, secure: true, sameSite: "Strict" }]);
     const replayStatus = await current.page.evaluate(async body => (await fetch("/api/passkeys", {
