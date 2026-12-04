@@ -12,7 +12,8 @@ export const EXPECTED_TOOLING_VERSIONS = {
 
 const expectedCounts = { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 };
 const expectedVulnerabilities = {};
-const AUDIT_PROCESS_TIMEOUT_MS = 45_000;
+// npm audit may fall back from its bulk endpoint to the slower Quick Audit endpoint.
+const AUDIT_PROCESS_TIMEOUT_MS = 90_000;
 const MAX_EXCEPTION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const severityKeys = Object.keys(expectedCounts);
 

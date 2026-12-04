@@ -120,11 +120,18 @@ test("only a valid complete npm audit report from a successful command is accept
   ]);
 });
 
+test("keeps the bounded process timeout long enough for npm audit endpoint fallback", () => {
+  const source = readFileSync(new URL("./tooling-audit-policy.mjs", import.meta.url), "utf8");
+  const processTimeout = Number(source.match(/const AUDIT_PROCESS_TIMEOUT_MS = ([\d_]+);/u)?.[1]?.replaceAll("_", ""));
+  const fetchTimeout = Number(npmAuditArguments().find((arg) => arg.startsWith("--fetch-timeout="))?.split("=")[1]);
+  assert.ok(processTimeout > fetchTimeout * 2);
+});
+
 test("policy command cannot replace live audit with an environment-provided JSON fixture", () => {
   const source = readFileSync(new URL("./tooling-audit-policy.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env\.VIRKI_TOOLING_AUDIT_JSON/u);
   assert.match(source, /timeout: AUDIT_PROCESS_TIMEOUT_MS/u);
-  assert.match(source, /const AUDIT_PROCESS_TIMEOUT_MS = 45_000/u);
+  assert.match(source, /const AUDIT_PROCESS_TIMEOUT_MS = 90_000/u);
   assert.match(source, /const execution = runAudit\(\)/u);
 });
 
@@ -163,12 +170,13 @@ test("patched Prisma Config is a source-identical, licensed local package with f
   const packagePath = new URL("../vendor/prisma-config-6.19.3/package.json", import.meta.url);
   const manifest = JSON.parse(readFileSync(packagePath, "utf8"));
   const source = readFileSync(new URL("../vendor/prisma-config-6.19.3/dist/index.js", import.meta.url));
+  const normalizedSource = source.toString("utf8").replace(/\r\n/gu, "\n");
   const license = readFileSync(new URL("../vendor/prisma-config-6.19.3/LICENSE", import.meta.url), "utf8");
   assert.equal(manifest.name, "@prisma/config");
   assert.equal(manifest.version, "6.19.3");
   assert.equal(manifest.license, "Apache-2.0");
   assert.match(license, /Apache License/u);
-  assert.equal(createHash("sha256").update(source).digest("hex"),
+  assert.equal(createHash("sha256").update(normalizedSource).digest("hex"),
     "92e63036b4da306abcb5fa4cfaa3a5b87508268e4f773f2b7638a061bf500a64",
     "the vendor fork must not change upstream executed JavaScript");
   assert.equal(manifest.dependencies?.["deepmerge-ts"], "8.0.2");
