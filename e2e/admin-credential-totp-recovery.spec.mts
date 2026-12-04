@@ -306,7 +306,7 @@ test("ADMIN separate credential: normal password + active TOTP rotates codes, de
     await elevationStart.locator('input[name="administrativePassword"]').fill(oldAdminPassword);
     await elevationStart.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
     await expect(elevationStart.getByRole("alert")).toContainText("Não foi possível solicitar");
-    await expect(elevationSection.getByRole("button", { name: "Ativar elevação" })).toHaveCount(0);
+    await expect(elevationSection.getByRole("button", { name: "Ativar elevação", exact: true })).toHaveCount(0);
     // The failed useActionState response may rerender the form with its first
     // default scope. Re-select the explicit privileged scope on the actual
     // successful submission instead of accepting ACCOUNT_STATE_CHANGE.
