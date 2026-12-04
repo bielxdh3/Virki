@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
 import { provisionInvitedUserAccount } from "./account-invitation";
 import { hashAuditIdentifier } from "./audit";
+import { decryptEmailPayload, renderEmailMessage } from "./email";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
 import {
   approveAccountRecovery,
@@ -329,6 +330,11 @@ test("concurrent recovery completion changes the credential once and records one
   const auditRows = await prisma.auditLog.findMany({ where: { eventType: "ACCOUNT_RECOVERY_CONSUMED", resource: "identity.recovery" }, select: { metadata: true } });
   assert.equal(auditRows.filter((row) => (row.metadata as { requestRef?: string } | null)?.requestRef === hashAuditIdentifier(approved.requestId)).length, 1);
   assert.equal(await prisma.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "PASSWORD_CHANGED" } }), 1);
+  const notice = await prisma.emailOutboxMessage.findFirst({ where: { recipientEmail: owner.email, kind: "PASSWORD_CHANGED" }, select: { locale: true, payload: true } });
+  assert.ok(notice);
+  assert.equal(renderEmailMessage("PASSWORD_CHANGED", "pt-BR", {
+    ...decryptEmailPayload(notice.payload), recipientEmail: owner.email
+  }).subject, "Senha alterada");
   await assert.rejects(consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "third-concurrent-recovery-password", now));
 });
 

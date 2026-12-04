@@ -71,10 +71,19 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
       ...(hasOtherActiveAdmin ? ["TOTP_ADMIN", "EMAIL_ADMIN"] as const : []),
       ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])];
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
+  const now = new Date();
   const candidate = params?.switch === "1" && params.requestId && candidateKey
-    ? await getAccountRecoveryRequestId(candidateKey, new Date(), expectedRole)
+    ? await getAccountRecoveryRequestId(candidateKey, now, expectedRole)
     : null;
   const confirmRecoverySwitch = Boolean(candidate && params?.requestId && candidate.id === params.requestId);
+  const activeRequestId = candidate
+    ? (proven?.requestId ?? (requestKey
+      ? requestKey === candidateKey
+        ? candidate.id
+        : (await getAccountRecoveryRequestId(requestKey, now, expectedRole))?.id
+      : undefined))
+    : undefined;
+  const hasOtherActiveRecovery = Boolean(candidate && activeRequestId && activeRequestId !== candidate.id);
   const csrf = {
     request: createCsrfToken({ scope: "recovery-request" }),
     adminRequest: createCsrfToken({ scope: "recovery-admin-request" }),
@@ -101,7 +110,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
     <main className="auth-page">
       <section className="auth-panel" aria-labelledby="recover-title">
         <p className="eyebrow">Virki</p>
-        <h1 id="recover-title">{state?.purpose === "INVITATION" ? "Ativar sua conta" : expectedRole === "ADMIN" ? "Recuperar acesso administrativo" : "Recuperar conta"}</h1>
+        <h1 id="recover-title">{(state?.purpose ?? (confirmRecoverySwitch ? candidate?.purpose : undefined)) === "INVITATION" ? "Ativar sua conta" : expectedRole === "ADMIN" ? "Recuperar acesso administrativo" : "Recuperar conta"}</h1>
         {legacyRequestKey ? <>
           <p>Este link precisa ser aberto em uma etapa segura antes de continuar.</p>
           <form className="form-stack" action={openRecoveryAction}>
@@ -132,12 +141,8 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
           {params?.sent ? <p role="status">Se a conta puder ser recuperada, você receberá instruções no e-mail cadastrado.</p> : null}
         </> : null}
 
-        {confirmRecoverySwitch ? <>
-          <p role="status">{requestKey
-            ? "Outro link está aberto nesta sessão. Continuar com este link vai encerrar o progresso atual de recuperação neste navegador."
-            : "Confirme a abertura deste link para continuar a recuperação. Nenhuma recuperação foi substituída ao visualizar o link."}</p>
-          <RecoverySwitchForm csrf={csrf.open} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={candidate!.id} />
-        </> : null}
+        {confirmRecoverySwitch ? <RecoverySwitchForm csrf={csrf.open} csrfFieldName={CSRF_FORM_FIELD_NAME}
+          requestId={candidate!.id} purpose={candidate!.purpose} hasOtherActiveRecovery={hasOtherActiveRecovery} /> : null}
         {params?.requestId && !state && !multiState && !confirmRecoverySwitch ? <p className="form-error" role="alert">Este link de recuperação não é mais válido. Se a sua solicitação já foi aprovada, use o link mais recente enviado por e-mail. Caso contrário, <a href="/recover">solicite novas instruções.</a></p> : null}
         {multiState?.status === "PENDING" && params?.requestId ? <RecoveryProofStage
           csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={params.requestId}

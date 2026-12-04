@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { evaluateToolingAudit, interpretNpmAuditResult, npmAuditArguments, summarizeToolingAuditReport, EXPECTED_TOOLING_VERSIONS, TEMPORARY_TOOLING_ADVISORY_EXCEPTION } from "./tooling-audit-policy.mjs";
+import { evaluateToolingAudit, interpretNpmAuditResult, npmAuditArguments, summarizeToolingAuditReport, EXPECTED_TOOLING_VERSIONS } from "./tooling-audit-policy.mjs";
 
 const accepted = JSON.parse(readFileSync(new URL("./fixtures/tooling-audit/accepted.json", import.meta.url), "utf8"));
 const rootPackage = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -13,6 +14,22 @@ const runtimeDockerfiles = [
   readFileSync(new URL("../infra/Dockerfile", import.meta.url), "utf8"),
   readFileSync(new URL("../infra/Dockerfile.prod", import.meta.url), "utf8")
 ];
+
+test("pinned source comparison normalizes CRLF only and preserves other byte changes", () => {
+  const lf = Buffer.from("const fixture = 'inert';\n", "utf8");
+  const crlf = Buffer.from("const fixture = 'inert';\r\n", "utf8");
+  const changed = Buffer.from("const fixture = 'changed';\r\n", "utf8");
+  const loneCarriageReturn = Buffer.from("const fixture = 'inert';\r", "utf8");
+  const hash = (source) => createHash("sha256").update(source).digest("hex");
+
+  assert.equal(hash(normalizeCheckoutLineEndings(crlf)), hash(lf));
+  assert.notEqual(hash(normalizeCheckoutLineEndings(changed)), hash(lf));
+  assert.notEqual(hash(normalizeCheckoutLineEndings(loneCarriageReturn)), hash(lf));
+});
+
+function normalizeCheckoutLineEndings(source) {
+  return Buffer.from(source.toString("latin1").replace(/\r\n/gu, "\n"), "latin1");
+}
 
 function copy(value) {
   return JSON.parse(JSON.stringify(value));
@@ -70,6 +87,21 @@ test("timeout, spawn error, empty, malformed, and non-report output fail closed"
     assert.equal(result.reason, reason);
     assert.equal(JSON.stringify(result).includes("SENSITIVE_DATA"), false);
   }
+});
+
+test("timeout diagnostics expose fixed code and syscall enums without captured stderr", () => {
+  const child = spawnSync(process.execPath, ["-e", "process.stderr.write('SENSITIVE_TIMEOUT_TEST_MARKER'); setTimeout(() => {}, 10_000);"], {
+    encoding: "utf8", timeout: 250, killSignal: "SIGTERM", windowsHide: true
+  });
+  assert.equal(child.error?.code, "ETIMEDOUT");
+
+  const result = interpretNpmAuditResult(child);
+  assert.deepEqual(result, {
+    status: "unavailable",
+    reason: "process-timeout",
+    diagnostic: { code: "ETIMEDOUT", syscall: "spawnSync" }
+  });
+  assert.equal(JSON.stringify(result).includes("SENSITIVE_TIMEOUT_TEST_MARKER"), false);
 });
 
 test("a legitimate advisory cannot be masked by audit exit status 1", () => {
@@ -143,7 +175,7 @@ test("patched Prisma Config is a source-identical, licensed local package with f
   assert.equal(manifest.version, "6.19.3");
   assert.equal(manifest.license, "Apache-2.0");
   assert.match(license, /Apache License/u);
-  assert.equal(createHash("sha256").update(source).digest("hex"),
+  assert.equal(createHash("sha256").update(normalizeCheckoutLineEndings(source)).digest("hex"),
     "92e63036b4da306abcb5fa4cfaa3a5b87508268e4f773f2b7638a061bf500a64",
     "the vendor fork must not change upstream executed JavaScript");
   assert.equal(manifest.dependencies?.["deepmerge-ts"], "8.0.2");
@@ -189,7 +221,7 @@ test("keeps Node engines, type declarations, CI and runtime images on Node 22", 
   assert.deepEqual([...new Set(imageMajors)], ["22"]);
 });
 
-function buildPicomatchExceptionReport() {
+function buildPicomatchAuditReport() {
   const report = copy(accepted);
   report.vulnerabilities = {
     picomatch: {
@@ -211,50 +243,11 @@ function buildPicomatchExceptionReport() {
   return report;
 }
 
-test("temporary GHSA-fc5q-39xc-vjpf exception has <=14-day window, risk record, and removal condition", () => {
-  const createdMs = Date.parse(TEMPORARY_TOOLING_ADVISORY_EXCEPTION.createdAt);
-  const expiresMs = Date.parse(TEMPORARY_TOOLING_ADVISORY_EXCEPTION.expiresAt);
-  assert.ok(Number.isFinite(createdMs) && Number.isFinite(expiresMs) && expiresMs > createdMs);
-  assert.ok(expiresMs - createdMs <= 14 * 24 * 60 * 60 * 1000);
-  assert.equal(TEMPORARY_TOOLING_ADVISORY_EXCEPTION.advisoryId, "GHSA-fc5q-39xc-vjpf");
-  assert.ok(TEMPORARY_TOOLING_ADVISORY_EXCEPTION.acceptedRisk.length > 20);
-  assert.ok(TEMPORARY_TOOLING_ADVISORY_EXCEPTION.removalCondition.length > 20);
-});
-
-test("temporary exception allows only exact dev-only GHSA-fc5q-39xc-vjpf chain before expiry", () => {
-  const report = buildPicomatchExceptionReport();
-  const valid = evaluateToolingAudit(report, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: false, now: new Date("2026-11-18T12:00:00Z") });
-  assert.equal(valid.ok, true);
-  assert.equal(valid.temporaryException, "GHSA-fc5q-39xc-vjpf");
-
-  // Negative: expired
-  const expired = evaluateToolingAudit(report, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: false, now: new Date("2026-12-02T00:00:01Z") });
-  assert.equal(expired.ok, false);
-
-  // Negative: reachable from production
-  const prod = evaluateToolingAudit(report, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: true, now: new Date("2026-11-18T12:00:00Z") });
-  assert.equal(prod.ok, false);
-
-  // Negative: omitted productionReachable fails closed for temporary exception
-  const omittedProd = evaluateToolingAudit(report, { versions: EXPECTED_TOOLING_VERSIONS, now: new Date("2026-11-18T12:00:00Z") });
-  assert.equal(omittedProd.ok, false);
-  assert.equal(summarizeToolingAuditReport(report, EXPECTED_TOOLING_VERSIONS, { now: new Date("2026-11-18T12:00:00Z") }).ok, false);
-
-  // Negative: different advisory on picomatch
-  const otherAdvisory = buildPicomatchExceptionReport();
-  otherAdvisory.vulnerabilities.picomatch.via.push({ name: "picomatch", url: "https://github.com/advisories/GHSA-0000-0000-0000", severity: "high", range: "<=4.0.7" });
-  assert.equal(evaluateToolingAudit(otherAdvisory, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: false, now: new Date("2026-11-18T12:00:00Z") }).ok, false);
-
-  // Negative: unrelated package outside allowed dev chain
-  const extraPkg = buildPicomatchExceptionReport();
-  extraPkg.vulnerabilities.lodash = { name: "lodash", severity: "high", isDirect: false, via: ["picomatch"] };
-  extraPkg.metadata.vulnerabilities.high = 10;
-  extraPkg.metadata.vulnerabilities.total = 10;
-  assert.equal(evaluateToolingAudit(extraPkg, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: false, now: new Date("2026-11-18T12:00:00Z") }).ok, false);
-
-  // Negative: critical vulnerability present
-  const withCritical = buildPicomatchExceptionReport();
-  withCritical.metadata.vulnerabilities.critical = 1;
-  withCritical.metadata.vulnerabilities.total = 10;
-  assert.equal(evaluateToolingAudit(withCritical, { versions: EXPECTED_TOOLING_VERSIONS, productionReachable: false, now: new Date("2026-11-18T12:00:00Z") }).ok, false);
+test("withdrawn picomatch advisory is still rejected by the audit policy", () => {
+  const report = buildPicomatchAuditReport();
+  const result = evaluateToolingAudit(report, {
+    versions: EXPECTED_TOOLING_VERSIONS,
+    productionReachable: false
+  });
+  assert.equal(result.ok, false);
 });
