@@ -192,13 +192,44 @@ test("super elevation UI requires ACTIVE TOTP and only the separate ADMIN proof"
   assert.match(controlsText, /item\.scope === SUPER_ELEVATION_SCOPE \? "Todas as permissões de elevação"/u);
   assert.match(superControls, /<h3>Elevação completa da sessão<\/h3>/u);
   assert.doesNotMatch(superControls, /\p{L}\?\p{L}/u, "UI copy must keep its accented characters");
-  assert.match(controlsText, /Ative o TOTP na segurança da conta para usar a elevação completa\./u);
+  assert.match(controlsText, /Ative o TOTP na segurança da conta ou cadastre uma passkey deste hub para usar a elevação completa\./u);
 });
 
 test("client security controls import only the client-safe elevation scope module", () => {
   assert.match(controlsText, /import \{ SUPER_ELEVATION_SCOPE \} from "@virki\/auth\/elevation-scopes";/u);
   assert.doesNotMatch(controlsText, /import \{[^}]*\bSUPER_ELEVATION_SCOPE\b[^}]*\} from "@virki\/auth\/administration"/u);
   assert.doesNotMatch(controlsText, /^import \{(?![^}]*\btype\b)[^}]*\} from "@virki\/auth\/administration"/mu);
+});
+
+test("passkey super elevation is offered only with an enrolled Hub passkey and asks only the separate ADMIN proof", () => {
+  const passkeyText = readFileSync(new URL("./super-elevation-passkey.tsx", import.meta.url), "utf8");
+  const pageText = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+  assert.match(pageText, /passkeyAvailable=\{adminPasskeysEnabled && adminPasskeys\.length > 0\}/u);
+  assert.match(controlsText, /\{credentialReady && passkeyAvailable && <SuperElevationPasskey csrf=\{csrf\} \/>\}/u);
+  assert.match(passkeyText, /^"use client";/u);
+  assert.doesNotMatch(passkeyText, /from "@virki\/auth/u, "the client form must not import server modules");
+  assert.match(passkeyText, /name="administrativePassword"/u);
+  assert.doesNotMatch(passkeyText, /normalPassword|totpCode|name="code"/u);
+  assert.match(passkeyText, /action: "admin-super-elevation-options", administrativePassword/u);
+  assert.match(passkeyText, /action: "admin-super-elevation-verify", response/u);
+  assert.match(passkeyText, /csrfToken: csrf/u);
+  assert.match(passkeyText, /<h3>Elevação completa com passkey<\/h3>/u);
+  assert.doesNotMatch(passkeyText.slice(passkeyText.indexOf("return <form")), /\p{L}\?\p{L}/u, "UI copy must keep its accented characters");
+});
+
+test("passkey super elevation route actions require the protected ADMIN session and CSRF before the ceremony", () => {
+  const routeText = readFileSync(new URL("../../api/passkeys/route.ts", import.meta.url), "utf8");
+  for (const [action, call] of [
+    ["admin-super-elevation-options", "startSuperSecurityElevationPasskey"],
+    ["admin-super-elevation-verify", "finishSuperSecurityElevationPasskey"]
+  ]) {
+    const branch = routeText.indexOf(`if (action === "${action}")`);
+    assert.ok(branch >= 0, `${action} needs a dedicated branch`);
+    const guard = routeText.indexOf("await requireProtectedSessionForRequest()", branch);
+    const operation = routeText.indexOf(call, branch);
+    assert.ok(guard > branch && operation > guard, `${action} must load the session and check CSRF before ${call}`);
+    assert.match(routeText.slice(operation, operation + 160), /actor: session\.user, sessionId: session\.id/u);
+  }
 });
 
 test("TOTP ADMIN credential recovery is only shown for ACTIVE factor and requires one-time-code acknowledgement", () => {

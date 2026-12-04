@@ -5,6 +5,8 @@ import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, hashAuditSes
 import { prisma, type Prisma } from "@virki/database";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { ELEVATION_SCOPES, SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
+import { generateAuthenticationOptions, verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
+import { expectedPasskeyRP, hashPasskeyBrowserToken, hashPasskeyChallenge, readClientChallenge } from "./passkeys";
 import { AdministrationMutationError, assertAdminSessionCurrentInTransaction, assertSecurityElevationCurrentAfterWrite, lockAdminSessionInTransaction, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 
 export { ELEVATION_SCOPES, ELEVATION_SCOPE_ACTIONS, UI_ELEVATION_SCOPES } from "./elevation-scopes";
@@ -215,20 +217,9 @@ export async function startSuperSecurityElevation(input: {
     });
     if (consumed.count !== 1) throw new AdministrationMutationError();
 
-    const absoluteExpiresAt = new Date(checkedAt.getTime() + 60 * 60_000);
-    await transaction.securityElevation.create({
-      data: {
-        requestKey, userId: input.actor.id, sessionId: input.sessionId,
-        protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: lockedCredential.keyVersion,
-        scope: SUPER_ELEVATION_SCOPE, challengeHash: hashSecurityCode(requestKey), status: "ACTIVE",
-        manualUntilRevoked: false, expiresAt: absoluteExpiresAt, activatedAt: checkedAt, createdAt: checkedAt
-      }
-    });
-    await writeAuditLogInTransaction(transaction, {
-      eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS", actorUserId: input.actor.id,
-      actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId),
-      resource: "identity.elevation", message: "Administrative super elevation activated.",
-      metadata: { scope: SUPER_ELEVATION_SCOPE, requestRef: hashAuditIdentifier(requestKey) }
+    const absoluteExpiresAt = await issueSuperElevationInTransaction(transaction, {
+      userId: input.actor.id, sessionId: input.sessionId, requestKey,
+      credentialKeyVersion: lockedCredential.keyVersion, checkedAt, factor: "totp"
     });
 
     const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
@@ -236,6 +227,175 @@ export async function startSuperSecurityElevation(input: {
     if (absoluteExpiresAt <= committedAt || verifyTotpCode(secret, input.totpCode, committedAt, factor.lastUsedStep) !== usedStep) {
       throw new AdministrationMutationError();
     }
+    return absoluteExpiresAt;
+  }, { isolationLevel: "Serializable" });
+
+  return { requestKey, expiresAt };
+}
+
+const SUPER_ELEVATION_TTL_MS = 60 * 60_000;
+const SUPER_ELEVATION_PASSKEY_CEREMONY = "ADMIN_SUPER_ELEVATION";
+const SUPER_ELEVATION_PASSKEY_TTL_MS = 5 * 60_000;
+const MAX_ADMIN_PASSKEYS = 20;
+
+async function issueSuperElevationInTransaction(transaction: Prisma.TransactionClient, input: {
+  userId: string; sessionId: string; requestKey: string; credentialKeyVersion: number; checkedAt: Date; factor: "totp" | "webauthn";
+}): Promise<Date> {
+  const absoluteExpiresAt = new Date(input.checkedAt.getTime() + SUPER_ELEVATION_TTL_MS);
+  await transaction.securityElevation.create({
+    data: {
+      requestKey: input.requestKey, userId: input.userId, sessionId: input.sessionId,
+      protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: input.credentialKeyVersion,
+      scope: SUPER_ELEVATION_SCOPE, challengeHash: hashSecurityCode(input.requestKey), status: "ACTIVE",
+      manualUntilRevoked: false, expiresAt: absoluteExpiresAt, activatedAt: input.checkedAt, createdAt: input.checkedAt
+    }
+  });
+  await writeAuditLogInTransaction(transaction, {
+    eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS", actorUserId: input.userId,
+    actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId),
+    resource: "identity.elevation", message: "Administrative super elevation activated.",
+    metadata: { scope: SUPER_ELEVATION_SCOPE, requestRef: hashAuditIdentifier(input.requestKey), factor: input.factor }
+  });
+  return absoluteExpiresAt;
+}
+
+function requireAdminPasskeysEnabled() {
+  if (process.env.VIRKI_PASSKEYS_ENABLED !== "true" || process.env.VIRKI_ADMIN_PASSKEYS_ENABLED !== "true") throw new AdministrationMutationError();
+}
+
+// Binds a passkey ceremony to the ADMIN, the session, the normal password and
+// the exact administrative credential generation that were proven when the
+// challenge was issued. Any password change, credential rotation or session
+// switch before the assertion invalidates it.
+function superElevationPasskeyProof(userId: string, sessionId: string, normalPasswordHash: string, credential: { keyVersion: number; passwordHash: string }): string {
+  return hashPasskeyChallenge(JSON.stringify(["admin-super-elevation-passkey-v1", userId, sessionId, normalPasswordHash, credential.keyVersion, credential.passwordHash]));
+}
+
+// First step of a super elevation proven by an ADMIN passkey of this Hub. The
+// separate administrative password is verified here; the passkey assertion,
+// with user verification, is the second factor checked by the finish step.
+export async function startSuperSecurityElevationPasskey(input: {
+  actor: { id: string; role: string };
+  sessionId: string;
+  administrativePassword: string;
+  browserToken: string;
+  host: string;
+  now?: Date;
+}) {
+  const now = input.now ?? new Date();
+  requireAdminPasskeysEnabled();
+  const admin = await requireAdminSession(input.actor, input.sessionId, now);
+  if (!isDatabaseId(input.actor.id) || !isDatabaseId(input.sessionId) ||
+      typeof input.administrativePassword !== "string" || !input.administrativePassword || input.administrativePassword.length > 256) {
+    throw new AdministrationMutationError();
+  }
+  const browserHash = hashPasskeyBrowserToken(input.browserToken);
+  const { rpID, origin } = expectedPasskeyRP(process.env, input.host, "ADMIN");
+  await consumeAdminElevationStartAttempt(input.actor.id, now);
+
+  const credential = await prisma.administrativeCredential.findUnique({
+    where: { userId: input.actor.id },
+    select: { passwordHash: true, status: true, keyVersion: true, revokedAt: true }
+  });
+  if (!admin.passwordHash || credential?.status !== "ACTIVE" || credential.revokedAt ||
+      !Number.isSafeInteger(credential.keyVersion) || credential.keyVersion < 1 ||
+      !await verifyPassword(credential.passwordHash, input.administrativePassword)) {
+    throw new AdministrationMutationError();
+  }
+  if (await verifyPassword(admin.passwordHash, input.administrativePassword)) throw new AdministrativePasswordReuseError();
+
+  const passkeys = await prisma.passkeyCredential.findMany({
+    where: { userId: input.actor.id, rpID, revokedAt: null },
+    select: { credentialId: true, transports: true }, take: MAX_ADMIN_PASSKEYS
+  });
+  if (passkeys.length === 0) throw new AdministrationMutationError();
+  const options = await generateAuthenticationOptions({
+    rpID, userVerification: "required", timeout: SUPER_ELEVATION_PASSKEY_TTL_MS,
+    allowCredentials: passkeys.map((passkey) => ({ id: passkey.credentialId, transports: passkey.transports as never }))
+  });
+  await prisma.passkeyChallenge.create({ data: {
+    challengeHash: hashPasskeyChallenge(options.challenge), ceremony: SUPER_ELEVATION_PASSKEY_CEREMONY,
+    browserHash, userId: input.actor.id, sessionId: input.sessionId, rpID, origin,
+    proofHash: superElevationPasskeyProof(input.actor.id, input.sessionId, admin.passwordHash, credential),
+    expiresAt: new Date(Date.now() + SUPER_ELEVATION_PASSKEY_TTL_MS)
+  } });
+  return options;
+}
+
+export async function finishSuperSecurityElevationPasskey(input: {
+  actor: { id: string; role: string };
+  sessionId: string;
+  browserToken: string;
+  response: AuthenticationResponseJSON;
+  host: string;
+  now?: Date;
+}): Promise<{ requestKey: string; expiresAt: Date }> {
+  const now = input.now ?? new Date();
+  requireAdminPasskeysEnabled();
+  await requireAdminSession(input.actor, input.sessionId, now);
+  if (!isDatabaseId(input.actor.id) || !isDatabaseId(input.sessionId)) throw new AdministrationMutationError();
+  const browserHash = hashPasskeyBrowserToken(input.browserToken);
+  const challenge = readClientChallenge(input.response?.response?.clientDataJSON, "webauthn.get");
+  if (!challenge || typeof input.response?.id !== "string" || !/^[A-Za-z0-9_-]{8,1400}$/u.test(input.response.id)) throw new AdministrationMutationError();
+  const { rpID, origin } = expectedPasskeyRP(process.env, input.host, "ADMIN");
+
+  const ceremony = await prisma.passkeyChallenge.findUnique({ where: { challengeHash: hashPasskeyChallenge(challenge) } });
+  if (!ceremony || ceremony.ceremony !== SUPER_ELEVATION_PASSKEY_CEREMONY || ceremony.browserHash !== browserHash ||
+      ceremony.userId !== input.actor.id || ceremony.sessionId !== input.sessionId || ceremony.rpID !== rpID ||
+      ceremony.origin !== origin || !ceremony.proofHash || ceremony.consumedAt || ceremony.expiresAt <= new Date()) {
+    throw new AdministrationMutationError();
+  }
+  const passkey = await prisma.passkeyCredential.findUnique({ where: { credentialId: input.response.id } });
+  if (!passkey || passkey.userId !== input.actor.id || passkey.rpID !== rpID || passkey.revokedAt ||
+      passkey.counter > BigInt(Number.MAX_SAFE_INTEGER)) throw new AdministrationMutationError();
+  const userHandle = input.response.response.userHandle;
+  if (userHandle !== undefined && userHandle !== null && userHandle !== Buffer.from(passkey.userId, "utf8").toString("base64url")) throw new AdministrationMutationError();
+  let verified: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
+  try {
+    verified = await verifyAuthenticationResponse({
+      response: input.response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+      credential: { id: passkey.credentialId, publicKey: new Uint8Array(passkey.publicKey), counter: Number(passkey.counter), transports: passkey.transports as never }
+    });
+  } catch { throw new AdministrationMutationError(); }
+  if (!verified.verified || !verified.authenticationInfo.userVerified ||
+      (verified.authenticationInfo.credentialDeviceType === "multiDevice") !== passkey.backupEligible) throw new AdministrationMutationError();
+  const newCounter = BigInt(verified.authenticationInfo.newCounter);
+  if (newCounter < passkey.counter || (passkey.counter > 0n && newCounter <= passkey.counter)) throw new AdministrationMutationError();
+
+  const requestKey = randomBytes(24).toString("base64url");
+  const expiresAt = await prisma.$transaction(async (transaction) => {
+    const claimed = await transaction.passkeyChallenge.updateMany({
+      where: { id: ceremony.id, ceremony: SUPER_ELEVATION_PASSKEY_CEREMONY, consumedAt: null, expiresAt: { gt: new Date() },
+        userId: input.actor.id, sessionId: input.sessionId, browserHash, proofHash: ceremony.proofHash },
+      data: { consumedAt: new Date() }
+    });
+    if (claimed.count !== 1) throw new AdministrationMutationError();
+    await lockAdminSessionInTransaction(transaction, input.actor.id, input.sessionId, now);
+    const currentAdmin = await transaction.user.findUnique({ where: { id: input.actor.id }, select: { passwordHash: true, role: true, isActive: true, accountStatus: true } });
+    const lockedCredential = await lockAdministrativeCredentialInTransaction(transaction, input.actor.id);
+    if (!currentAdmin?.passwordHash || currentAdmin.role !== "ADMIN" || !currentAdmin.isActive || currentAdmin.accountStatus !== "ACTIVE" ||
+        lockedCredential?.status !== "ACTIVE" || lockedCredential.revokedAt ||
+        !Number.isSafeInteger(lockedCredential.keyVersion) || lockedCredential.keyVersion < 1 ||
+        superElevationPasskeyProof(input.actor.id, input.sessionId, currentAdmin.passwordHash, lockedCredential) !== ceremony.proofHash) {
+      throw new AdministrationMutationError();
+    }
+    // Compare-and-swap on revision and counter: a concurrent assertion or a
+    // revocation of this passkey makes this grant fail.
+    const used = await transaction.passkeyCredential.updateMany({
+      where: { id: passkey.id, userId: input.actor.id, rpID, revokedAt: null, revision: passkey.revision, counter: passkey.counter },
+      data: { counter: newCounter, revision: { increment: 1 }, lastUsedAt: new Date(), backupState: verified.authenticationInfo.credentialBackedUp }
+    });
+    if (used.count !== 1) throw new AdministrationMutationError();
+
+    const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
+    await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, checkedAt);
+    const absoluteExpiresAt = await issueSuperElevationInTransaction(transaction, {
+      userId: input.actor.id, sessionId: input.sessionId, requestKey,
+      credentialKeyVersion: lockedCredential.keyVersion, checkedAt, factor: "webauthn"
+    });
+    const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
+    await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, committedAt);
+    if (absoluteExpiresAt <= committedAt || ceremony.expiresAt <= committedAt) throw new AdministrationMutationError();
     return absoluteExpiresAt;
   }, { isolationLevel: "Serializable" });
 

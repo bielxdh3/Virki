@@ -112,6 +112,10 @@ export function passkeysEnabledForRequest(surface: string, host: string, env: Re
 export function createPasskeyBrowserToken(): string { return randomBytes(32).toString("base64url"); }
 export function hashPasskeyChallenge(challenge: string): string { return createHash("sha256").update(challenge).digest("hex"); }
 function browserDigest(token: string): string { return hashPasskeyChallenge(`browser:${token}`); }
+export function hashPasskeyBrowserToken(token: string): string {
+  requireBrowserToken(token);
+  return browserDigest(token);
+}
 
 export function readClientChallenge(encoded: string, type: "webauthn.get" | "webauthn.create"): string | null {
   try {
