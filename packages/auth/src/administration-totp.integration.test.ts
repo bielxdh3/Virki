@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
-import { AdministrativePasswordReuseError, AdministrationMutationError, hasActiveSecurityElevation, recoverAdministrativeCredentialWithTotp, regenerateAdministrativeRecoveryCodes, startSecurityElevation, verifySecurityElevation } from "./administration";
+import { AdministrativePasswordReuseError, AdministrationMutationError, hasActiveSecurityElevation, recoverAdministrativeCredentialWithTotp, regenerateAdministrativeRecoveryCodes, requireSecurityElevationInTransaction, revokeSecurityElevation, startSecurityElevation, startSuperSecurityElevation, verifySecurityElevation } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { hashPassword, verifyPassword } from "./index";
 import { createTotpSecret, encryptTotpSecret, getLoginCeremonyFailureStage, hashRecoveryCode, startLoginCeremony, verifyLoginEmailCode, verifyLoginTotpCode } from "./security";
@@ -60,6 +60,57 @@ function recover(admin: Awaited<ReturnType<typeof createAdmin>>, code = totpAt(a
     totpCode: code, newPassword
   });
 }
+
+test("super elevation requires the separate ADMIN password and a one-use active TOTP step", integrationOptions, async () => {
+  const admin = await createAdmin();
+  const code = totpAt(admin.secret);
+  const start = Date.now();
+
+  await assert.rejects(startSuperSecurityElevation({
+    actor: admin.actor, sessionId: admin.sessionId, administrativePassword: "wrong-administrative-password", totpCode: code
+  }), AdministrationMutationError);
+  await assert.rejects(startSuperSecurityElevation({
+    actor: admin.actor, sessionId: admin.sessionId, administrativePassword: NORMAL, totpCode: code
+  }), AdministrationMutationError);
+
+  const elevation = await startSuperSecurityElevation({
+    actor: admin.actor, sessionId: admin.sessionId, administrativePassword: ADMIN, totpCode: code
+  });
+  assert.ok(elevation.expiresAt.getTime() >= start + 60 * 60_000);
+  assert.ok(elevation.expiresAt.getTime() <= Date.now() + 60 * 60_000);
+  const proof = await prisma.$transaction((transaction) =>
+    requireSecurityElevationInTransaction(transaction, admin.userId, admin.sessionId, "ACCOUNT_STATE_CHANGE", new Date())
+  );
+  assert.equal(typeof proof, "string");
+
+  for (const scope of [
+    "ACCOUNT_STATE_CHANGE", "PROJECT_ACCESS_CHANGE", "PROJECT_CONNECTION_MANAGE",
+    "ADMIN_CREDENTIAL_CHANGE", "ADMIN_RECOVERY_REGENERATE"
+  ]) {
+    assert.equal(await hasActiveSecurityElevation(admin.userId, admin.sessionId, scope), true, `${scope} is covered`);
+  }
+
+  const otherSession = await prisma.session.create({
+    data: { userId: admin.userId, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY) }
+  });
+  assert.equal(await hasActiveSecurityElevation(admin.userId, otherSession.id, "ACCOUNT_STATE_CHANGE"), false);
+  await assert.rejects(startSuperSecurityElevation({
+    actor: admin.actor, sessionId: admin.sessionId, administrativePassword: ADMIN, totpCode: code
+  }), AdministrationMutationError, "a TOTP step cannot be replayed to start another aggregate grant");
+
+  await revokeSecurityElevation(admin.actor, admin.sessionId, elevation.requestKey);
+  for (const scope of ["ACCOUNT_STATE_CHANGE", "ADMIN_RECOVERY_REGENERATE"]) {
+    assert.equal(await hasActiveSecurityElevation(admin.userId, admin.sessionId, scope), false, `${scope} is denied after revocation`);
+  }
+});
+
+test("super elevation rejects an account without an active configured TOTP factor", integrationOptions, async () => {
+  const admin = await createAdmin(false);
+  await assert.rejects(startSuperSecurityElevation({
+    actor: admin.actor, sessionId: admin.sessionId, administrativePassword: ADMIN, totpCode: totpAt(admin.secret)
+  }), AdministrationMutationError);
+  assert.equal(await hasActiveSecurityElevation(admin.userId, admin.sessionId, "ACCOUNT_STATE_CHANGE"), false);
+});
 
 test("TOTP recovery rotates only the administrative password, invalidates artifacts, keeps normal login/TOTP active", integrationOptions, async () => {
   const admin = await createAdmin();

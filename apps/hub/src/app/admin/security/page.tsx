@@ -30,6 +30,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
     adminPasskeysEnabled ? listUserPasskeys(session.user.id, "ADMIN", requestHost(requestHeaders)) : Promise.resolve([]),
     prisma.user.findUnique({ where: { id: session.user.id }, select: { secondFactorMethod: true, totpFactor: { select: { status: true, confirmedAt: true } } } })
   ]);
+  const totpActive = factor?.secondFactorMethod === "TOTP" && factor.totpFactor?.status === "ACTIVE" && Boolean(factor.totpFactor.confirmedAt);
   return <main className="admin-main" id="admin-content" tabIndex={-1}>
     <header className="page-header"><div><p className="eyebrow">Administração</p><h1>Segurança</h1><p>Credencial separada, elevação por sessão e recuperação administrativa.</p></div></header>
     {params.status === "credential"
@@ -37,13 +38,13 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
       : params.status && <p className="form-success" role="status">Alteração concluída.</p>}{params.error && <p className="form-error" role="alert">A ação não foi concluída. Tente novamente.</p>}
     <CredentialSetup
       csrf={csrf}
-      totpActive={factor?.secondFactorMethod === "TOTP" && factor.totpFactor?.status === "ACTIVE" && Boolean(factor.totpFactor.confirmedAt)}
+      totpActive={totpActive}
       activeCredential={credential?.status === "ACTIVE" ? {
         keyVersion: credential.keyVersion,
         updatedAt: formatDateTime(credential.updatedAt)
       } : undefined}
     />
-    <ElevationControls csrf={csrf} credentialReady={credential?.status === "ACTIVE"} active={activeElevations.map((item) => ({ ...item, expiresAt: item.expiresAt.toISOString() }))} />
+    <ElevationControls csrf={csrf} credentialReady={credential?.status === "ACTIVE"} totpActive={totpActive} active={activeElevations.map((item) => ({ ...item, expiresAt: item.expiresAt.toISOString() }))} />
     {adminPasskeysEnabled ? <PasskeyManager role="ADMIN" nativePerimeter={isNativeHubPerimeterEnabled()} csrfToken={csrf} requiresTotp={factor?.secondFactorMethod === "TOTP"} initialPasskeys={adminPasskeys.map(({ createdAt, lastUsedAt, ...item }) => ({ ...item, createdAt: createdAt.toISOString(), lastUsedAt: lastUsedAt?.toISOString() ?? null }))} /> : null}
     <section className="surface"><h2>Recuperação de contas ({recoveryRequests.length})</h2><p className="muted">Pedidos expirados, não verificados ou da sua própria conta não aparecem aqui. Aprovar autoriza a recuperação apenas após a prova exigida; é necessária elevação ativa e a aprovação não pode ser feita pelo titular.</p>
       {recoveryRequests.length === 0 ? <p className="muted">Nenhum pedido pendente.</p> : <div className="row-list">{recoveryRequests.map((request) => <article className="list-row" key={request.id}><div className="row-main"><strong>{request.user.displayName || request.user.emailNormalized}</strong><span>{request.user.role === "ADMIN" ? "Administrador" : "Usuário"} · {request.user.emailNormalized} · expira {formatDateTime(request.expiresAt)}</span><RecoveryReviewDetails request={request} /></div>{recoveryNeedsAdministrativeReview(request) ? <form action={approveRecoveryAction}><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><input type="hidden" name="requestId" value={request.id} /><button className="button-primary" type="submit">Aprovar recuperação</button></form> : null}</article>)}</div>}

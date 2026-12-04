@@ -4,7 +4,7 @@ import { decryptTotpSecret, generateRecoveryCode, generateNumericCode, hashRecov
 import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, hashAuditSessionReference, hashPassword, verifyPassword, writeAuditLogInTransaction, type AuditLogInput } from "./index";
 import { prisma, type Prisma } from "@virki/database";
 import { hashOidcIdentifier } from "./oidc-secrets";
-import { ELEVATION_SCOPES, type ElevationScope } from "./elevation-scopes";
+import { ELEVATION_SCOPES, SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
 import { AdministrationMutationError, assertAdminSessionCurrentInTransaction, assertSecurityElevationCurrentAfterWrite, lockAdminSessionInTransaction, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 
 export { ELEVATION_SCOPES, ELEVATION_SCOPE_ACTIONS, UI_ELEVATION_SCOPES } from "./elevation-scopes";
@@ -148,6 +148,100 @@ export async function startSecurityElevation(input: {
   return { requestKey, manualUntilRevoked: duration.manualUntilRevoked, expiresAt: duration.expiresAt };
 }
 
+/** Grant every existing ADMIN elevation scope for at most one hour using a fresh ADMIN password and TOTP step. */
+export async function startSuperSecurityElevation(input: {
+  actor: { id: string; role: string };
+  sessionId: string;
+  administrativePassword: string;
+  totpCode: string;
+  now?: Date;
+}): Promise<{ requestKey: string; expiresAt: Date }> {
+  const now = input.now ?? new Date();
+  const admin = await requireAdminSession(input.actor, input.sessionId, now);
+  if (!isDatabaseId(input.actor.id) || !isDatabaseId(input.sessionId) ||
+      typeof input.administrativePassword !== "string" || input.administrativePassword.length > 256 ||
+      typeof input.totpCode !== "string" || !/^\d{6}$/.test(input.totpCode)) {
+    throw new AdministrationMutationError();
+  }
+  await consumeAdminElevationStartAttempt(input.actor.id, now);
+
+  const credential = await prisma.administrativeCredential.findUnique({
+    where: { userId: input.actor.id },
+    select: { passwordHash: true, status: true, keyVersion: true, revokedAt: true }
+  });
+  if (!admin.passwordHash || credential?.status !== "ACTIVE" || credential.revokedAt ||
+      !Number.isSafeInteger(credential.keyVersion) || credential.keyVersion < 1 ||
+      !await verifyPassword(credential.passwordHash, input.administrativePassword)) {
+    throw new AdministrationMutationError();
+  }
+  if (await verifyPassword(admin.passwordHash, input.administrativePassword)) throw new AdministrativePasswordReuseError();
+
+  const requestKey = randomBytes(24).toString("base64url");
+  const expiresAt = await prisma.$transaction(async (transaction) => {
+    await lockAdminSessionInTransaction(transaction, input.actor.id, input.sessionId, now);
+    const currentAdmin = await transaction.user.findUnique({
+      where: { id: input.actor.id },
+      select: { passwordHash: true, secondFactorMethod: true }
+    });
+    const lockedCredential = await lockAdministrativeCredentialInTransaction(transaction, input.actor.id);
+    if (!currentAdmin?.passwordHash || currentAdmin.passwordHash !== admin.passwordHash ||
+        currentAdmin.secondFactorMethod !== "TOTP" || lockedCredential?.status !== "ACTIVE" ||
+        lockedCredential.revokedAt || lockedCredential.keyVersion !== credential.keyVersion ||
+        lockedCredential.passwordHash !== credential.passwordHash) throw new AdministrationMutationError();
+
+    const lockedFactors = await transaction.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "TotpFactor" WHERE "userId" = ${input.actor.id} FOR UPDATE
+    `;
+    if (lockedFactors.length !== 1) throw new AdministrationMutationError();
+    const factor = await transaction.totpFactor.findUnique({
+      where: { userId: input.actor.id },
+      select: { id: true, status: true, confirmedAt: true, secretCiphertext: true, keyVersion: true, lastUsedStep: true }
+    });
+    if (factor?.status !== "ACTIVE" || !factor.confirmedAt ||
+        !Number.isSafeInteger(factor.keyVersion) || factor.keyVersion < 1) throw new AdministrationMutationError();
+
+    const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
+    await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, checkedAt);
+    const secret = decryptTotpSecret(factor.secretCiphertext);
+    const usedStep = verifyTotpCode(secret, input.totpCode, checkedAt, factor.lastUsedStep);
+    if (usedStep === null) throw new AdministrationMutationError();
+    const consumed = await transaction.totpFactor.updateMany({
+      where: {
+        id: factor.id, status: "ACTIVE", confirmedAt: factor.confirmedAt,
+        keyVersion: factor.keyVersion, secretCiphertext: factor.secretCiphertext,
+        lastUsedStep: factor.lastUsedStep
+      },
+      data: { lastUsedStep: usedStep }
+    });
+    if (consumed.count !== 1) throw new AdministrationMutationError();
+
+    const absoluteExpiresAt = new Date(checkedAt.getTime() + 60 * 60_000);
+    await transaction.securityElevation.create({
+      data: {
+        requestKey, userId: input.actor.id, sessionId: input.sessionId,
+        protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: lockedCredential.keyVersion,
+        scope: SUPER_ELEVATION_SCOPE, challengeHash: hashSecurityCode(requestKey), status: "ACTIVE",
+        manualUntilRevoked: false, expiresAt: absoluteExpiresAt, activatedAt: checkedAt, createdAt: checkedAt
+      }
+    });
+    await writeAuditLogInTransaction(transaction, {
+      eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS", actorUserId: input.actor.id,
+      actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId),
+      resource: "identity.elevation", message: "Administrative super elevation activated.",
+      metadata: { scope: SUPER_ELEVATION_SCOPE, requestRef: hashAuditIdentifier(requestKey) }
+    });
+
+    const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
+    await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, committedAt);
+    if (absoluteExpiresAt <= committedAt || verifyTotpCode(secret, input.totpCode, committedAt, factor.lastUsedStep) !== usedStep) {
+      throw new AdministrationMutationError();
+    }
+    return absoluteExpiresAt;
+  }, { isolationLevel: "Serializable" });
+
+  return { requestKey, expiresAt };
+}
+
 export async function verifySecurityElevation(input: { actor: { id: string; role: string }; sessionId: string; requestKey: string; code: string; now?: Date }): Promise<void> {
   const now = input.now ?? new Date();
   await requireAdminSession(input.actor, input.sessionId, now);
@@ -218,7 +312,8 @@ export async function hasActiveSecurityElevation(userId: string, sessionId: stri
     JOIN "User" u ON u."id" = e."userId"
     JOIN "Session" s ON s."id" = e."sessionId" AND s."userId" = u."id"
     JOIN "AdministrativeCredential" c ON c."userId" = u."id"
-    WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId} AND e."scope" = ${scope}
+    WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId}
+      AND (e."scope" = ${scope} OR e."scope" = ${SUPER_ELEVATION_SCOPE})
       AND e."status" = 'ACTIVE'::"SecurityElevationStatus"
       AND e."revokedAt" IS NULL
       AND e."credentialKeyVersion" = c."keyVersion"

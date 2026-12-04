@@ -204,13 +204,45 @@ test("initial elevation selects the live matching proof instead of an earlier ex
     "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", new Date()), "live-proof");
 });
 
+test("ADMIN passkey pre-write elevation guard can require the direct scope", async () => {
+  const queries: { sql: string; values: unknown[] }[] = [];
+  const transaction = {
+    $queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = parts.join("");
+      queries.push({ sql, values });
+      if (sql.includes('FROM "User" WHERE "id"')) return [{ id: "admin-id" }];
+      if (sql.includes('FROM "User" u JOIN "Session"')) return [{ id: "session-id" }];
+      if (sql.includes('FROM "AdministrativeCredential"')) return [{
+        passwordHash: "fixture", keyVersion: 3, status: "ACTIVE", revokedAt: null
+      }];
+      if (sql.includes('FROM "SecurityElevation"') && sql.includes("FOR UPDATE")) return [
+        { id: "direct-proof", credentialKeyVersion: 3 }
+      ];
+      if (sql.includes('FROM "SecurityElevation"')) return [{ id: "direct-proof" }];
+      throw new Error(`Unexpected SQL: ${sql}`);
+    }
+  };
+
+  assert.equal(await requireSecurityElevationInTransaction(transaction as never,
+    "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", new Date(), false), "direct-proof");
+  const elevationQueries = queries.filter(({ sql }) => sql.includes('FROM "SecurityElevation"'));
+  assert.equal(elevationQueries.length, 2);
+  for (const { sql, values } of elevationQueries) {
+    assert.match(sql, /"scope" = .*::boolean AND "scope"/u);
+    assert.ok(values.includes(false), "the direct-scope guard must disable super-elevation fallback");
+  }
+});
+
 test("late ADMIN elevation fence accepts a live locked proof, but rejects an expired consumed credential-change proof", async () => {
-  const queries: string[] = [];
+  type LateGuard = (tx: never, userId: string, sessionId: string, scope: string, revokedId?: string,
+    maxProofAgeMs?: number | null, requiredActiveElevationId?: string) => Promise<void>;
+  const guard = elevationAuthorization.assertSecurityElevationCurrentAfterWrite as unknown as LateGuard;
+  const queries: { sql: string; values: unknown[] }[] = [];
   let allow = true;
   const transaction = {
     $queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
       const sql = parts.join("");
-      queries.push(sql);
+      queries.push({ sql, values });
       if (sql.includes('FROM "User" u JOIN "Session"')) return [{ id: "session-id" }];
       if (sql.includes('FROM "SecurityElevation"')) {
         if (values.includes("proof-id")) {
@@ -230,12 +262,20 @@ test("late ADMIN elevation fence accepts a live locked proof, but rejects an exp
     transaction as never, "admin-id", "session-id", "ADMIN_RECOVERY_REGENERATE"));
   await assert.doesNotReject(elevationAuthorization.assertSecurityElevationCurrentAfterWrite(
     transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", undefined, 600_000));
+  await assert.doesNotReject(guard(transaction as never, "admin-id", "session-id",
+    "ADMIN_CREDENTIAL_CHANGE", undefined, 600_000, "direct-proof"));
+  const directProofQuery = queries.find(({ values }) => values.includes("direct-proof"));
+  assert.ok(directProofQuery, "the late check must bind the proof returned by the pre-write guard");
+  assert.match(directProofQuery.sql, /e\."scope" = [\s\S]*e\."id" =/u,
+    "the late check must keep the exact requested scope and proof identity");
+  assert.ok(directProofQuery.values.includes("ADMIN_CREDENTIAL_CHANGE"));
+  assert.ok(directProofQuery.values.includes(600_000), "the same ten-minute freshness limit must remain active");
   await assert.doesNotReject(elevationAuthorization.assertSecurityElevationCurrentAfterWrite(
     transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", "proof-id"));
   allow = false;
   await assert.rejects(elevationAuthorization.assertSecurityElevationCurrentAfterWrite(
     transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", "proof-id"), AdministrationMutationError);
-  assert.ok(queries.some(sql => sql.includes("clock_timestamp()")), "late check must use live database time");
+  assert.ok(queries.some(({ sql }) => sql.includes("clock_timestamp()")), "late check must use live database time");
 });
 
 test("ADMIN credential changes, recovery code rotation and recovery approvals recheck elevation after final audit", () => {
@@ -295,8 +335,23 @@ test("ADMIN server actions and passkey mutations keep a late authorization fence
       segment.lastIndexOf("await writeAuditLogInTransaction("), actions[i]);
   }
   const passkeys = readFileSync(new URL("./passkeys.ts", import.meta.url), "utf8");
-  const guards = passkeys.match(/assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId, "ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000\)/gu) ?? [];
-  assert.equal(guards.length, 2, "both ADMIN passkey registration and mutation must recheck proof freshness");
+  const freshGuardStart = passkeys.indexOf("async function requireFreshAdminPasskeyElevation(");
+  const freshGuardEnd = passkeys.indexOf("\nasync function ", freshGuardStart + 1);
+  const freshGuard = passkeys.slice(freshGuardStart, freshGuardEnd);
+  assert.match(freshGuard, /const proofId = await requireSecurityElevationInTransaction\([\s\S]*?false\)/u);
+  assert.match(freshGuard, /count\(\{\s*where:\s*\{\s*id:\s*proofId,/u);
+  assert.match(freshGuard, /scope:\s*"ADMIN_CREDENTIAL_CHANGE"[\s\S]*activatedAt:\s*\{\s*gt:\s*new Date\(checkedAt\.getTime\(\) - 10 \* 60_000\)/u);
+  assert.match(freshGuard, /return proofId/u);
+  for (const [start, end] of [
+    ["export async function finishPasskeyRegistration(", "export async function startPasskeyAuthentication("],
+    ["export async function mutatePasskey(", "\n}"]
+  ]) {
+    const begin = passkeys.indexOf(start);
+    const finish = passkeys.indexOf(end, begin + start.length);
+    const body = passkeys.slice(begin, finish >= 0 ? finish : undefined);
+    assert.match(body, /const passkeyElevationId = role === "ADMIN" \? await requireFreshAdminPasskeyElevation\(tx, userId, sessionId\) : undefined;/u);
+    assert.match(body, /assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId,\s*"ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000, passkeyElevationId\)/u);
+  }
 });
 
 test("initial ADMIN credential setup, elevation activation and backup recovery recheck proofs after audit", () => {
