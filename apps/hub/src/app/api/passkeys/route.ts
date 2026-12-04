@@ -18,6 +18,7 @@ import {
   startPasskeyAuthentication,
   startPasskeyRegistration
 } from "@virki/auth/passkeys";
+import { finishSuperSecurityElevationPasskey, startSuperSecurityElevationPasskey } from "@virki/auth/administration";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 
 export const dynamic = "force-dynamic";
@@ -110,10 +111,13 @@ export async function POST(request: Request) {
     return session;
   }
   try {
-    if (action === "login-options" || action === "register-options" || action === "admin-register-options") {
+    if (action === "login-options" || action === "register-options" || action === "admin-register-options" || action === "admin-super-elevation-options") {
       const browserToken = createPasskeyBrowserToken();
       let options;
-      if (action === "register-options" || action === "admin-register-options") {
+      if (action === "admin-super-elevation-options") {
+        const session = await requireProtectedSessionForRequest();
+        options = await startSuperSecurityElevationPasskey({ actor: session.user, sessionId: session.id, administrativePassword: property(body, "administrativePassword"), browserToken, host });
+      } else if (action === "register-options" || action === "admin-register-options") {
         const session = await requireProtectedSessionForRequest();
         options = await startPasskeyRegistration(session.user.id, session.id, property(body, "password"), browserToken, host, property(body, "totpCode", 6), role);
       } else {
@@ -133,6 +137,15 @@ export async function POST(request: Request) {
       const session = await finishPasskeyAuthentication(browserToken, assertion, host);
       const response = guardedJson({ success: true });
       response.cookies.set(SESSION_COOKIE_NAME, session.token, getSessionCookieOptions(session.expiresAt));
+      discardBrowserCookie(response);
+      return response;
+    }
+
+    if (action === "admin-super-elevation-verify") {
+      const session = await requireProtectedSessionForRequest();
+      const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
+      await finishSuperSecurityElevationPasskey({ actor: session.user, sessionId: session.id, browserToken, response: body.response as AuthenticationResponseJSON, host });
+      const response = guardedJson({ success: true });
       discardBrowserCookie(response);
       return response;
     }

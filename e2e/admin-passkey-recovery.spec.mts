@@ -852,3 +852,106 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
     await db.$disconnect();
   }
 });
+
+test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative password, is bound to the session and cannot be replayed", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const { db } = await requireHarness();
+  let removeAuthenticator: (() => Promise<void>) | undefined;
+  let context: BrowserContext | undefined;
+  try {
+    const owner = await createOwner(db);
+    const current = await newHubContext(browser);
+    context = current.context;
+    const session = await attachSession(current.context, db, owner.id);
+    removeAuthenticator = await installVirtualAuthenticator(current.context, current.page);
+    await registerOwnedHubPasskey(current.page, db, owner);
+
+    const superRows = () => db.securityElevation.findMany({
+      where: { userId: owner.id, sessionId: session.id, scope: "ADMIN_SUPER_ELEVATION" }
+    });
+    const passkeyApi = (request: Request, action: string) => new URL(request.url()).pathname === "/api/passkeys" &&
+      request.method() === "POST" && request.postDataJSON()?.action === action;
+    const openForm = async () => {
+      await current.page.goto(`${hub}/admin/security`);
+      await expect(current.page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
+      const form = current.page.locator("section.surface")
+        .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
+        .locator('form[data-super-elevation="passkey"]');
+      await expect(form.getByRole("heading", { name: "Elevação completa com passkey", exact: true })).toBeVisible();
+      return form;
+    };
+    // A fresh document mounts a hydrated controlled form; retry real input
+    // until React enables the submit button, as fillEnabledEnrollmentForm does.
+    const submit = async (form: ReturnType<Page["locator"]>, administrativePassword: string) => {
+      const input = form.getByLabel("Senha administrativa separada", { exact: true });
+      const button = form.getByRole("button", { name: "Ativar com passkey por até uma hora", exact: true });
+      await expect.poll(async () => {
+        await input.fill(administrativePassword, { timeout: 3_000 });
+        return (await input.inputValue()) === administrativePassword && await button.isEnabled();
+      }, { message: "React-controlled super elevation field must enable the real button", timeout: 6_000,
+        intervals: [100, 250, 500] }).toBe(true);
+      await button.click({ timeout: 6_000 });
+    };
+
+    // 1. A wrong separate administrative password is rejected before any ceremony.
+    const wrongForm = await openForm();
+    const deniedOptions = current.page.waitForResponse(response =>
+      passkeyApi(response.request(), "admin-super-elevation-options"), { timeout: 10_000 });
+    await submit(wrongForm, `wrong-${randomUUID()}`);
+    expect((await deniedOptions).status(), "a wrong administrative password must be rejected by the API").toBeGreaterThanOrEqual(400);
+    await expect(wrongForm.getByRole("alert")).toContainText("Não foi possível ativar");
+    expect(await superRows()).toHaveLength(0);
+    expect(await db.passkeyChallenge.count({ where: { userId: owner.id, ceremony: "ADMIN_SUPER_ELEVATION" } })).toBe(0);
+
+    // 2. The correct password plus the real virtual-authenticator assertion.
+    const form = await openForm();
+    const optionsResponse = current.page.waitForResponse(response =>
+      passkeyApi(response.request(), "admin-super-elevation-options"), { timeout: 10_000 });
+    const verifyRequest = current.page.waitForRequest(request =>
+      passkeyApi(request, "admin-super-elevation-verify"), { timeout: 30_000 });
+    await submit(form, owner.administrativePassword);
+    const options = await optionsResponse;
+    expect(options.status()).toBe(200);
+    // Keep the ceremony's browser binding so the replay below is refused by
+    // the consumed challenge, not merely by the discarded cookie.
+    const browserCookie = (await options.headerValues("set-cookie"))
+      .map(header => /^virki_passkey_browser=([A-Za-z0-9_-]{43});/u.exec(header)?.[1]).find(Boolean);
+    const captured = await verifyRequest;
+    expect(browserCookie, "the super elevation ceremony must be bound to a browser cookie").toBeTruthy();
+    const verifyBody = captured.postDataJSON() as Record<string, unknown>;
+    await expect(current.page).toHaveURL(`${hub}/admin/security?status=super-elevation#admin-content`);
+    const rows = await superRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "ACTIVE", userId: owner.id, sessionId: session.id });
+    expect(rows[0]!.activatedAt).not.toBeNull();
+    expect(rows[0]!.expiresAt.getTime() - rows[0]!.activatedAt!.getTime()).toBeLessThanOrEqual(60 * 60_000);
+    await expect(current.page.locator("section.surface")
+      .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
+      .locator("article.list-row").filter({ hasText: "Todas as permissões de elevação" })).toBeVisible();
+    const audits = (await db.auditLog.findMany({
+      where: { actorUserId: owner.id, eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS" }, select: { metadata: true }
+    })).filter(row => (row.metadata as { scope?: unknown } | null)?.scope === "ADMIN_SUPER_ELEVATION");
+    expect(audits).toHaveLength(1);
+    expect((audits[0]!.metadata as { verificationFactor?: unknown }).verificationFactor).toBe("webauthn");
+    const challenges = await db.passkeyChallenge.findMany({ where: { userId: owner.id, ceremony: "ADMIN_SUPER_ELEVATION" } });
+    expect(challenges).toHaveLength(1);
+    expect(challenges[0]!.consumedAt, "the super elevation challenge must be consumed once").not.toBeNull();
+
+    // 3. Replaying the captured signed finish request with its original
+    // browser binding and a valid CSRF token must still be refused: the
+    // challenge was consumed and the authenticator counter cannot repeat.
+    await current.context.addCookies([{ name: "virki_passkey_browser", value: browserCookie!, domain: "hub.localhost", path: "/api/passkeys",
+      httpOnly: true, secure: true, sameSite: "Strict" }]);
+    const replayStatus = await current.page.evaluate(async body => (await fetch("/api/passkeys", {
+      method: "POST", headers: { "content-type": "application/json" }, cache: "no-store",
+      credentials: "same-origin", body: JSON.stringify(body)
+    })).status, verifyBody);
+    expect(replayStatus, "a consumed challenge must not verify twice").toBe(403);
+    expect(await superRows()).toHaveLength(1);
+  } finally {
+    await removeAuthenticator?.().catch(() => undefined);
+    await context?.close().catch(() => undefined);
+    // Audit-linked ADMIN rows stay until the disposable database is destroyed.
+    await db.$disconnect();
+  }
+});
