@@ -15,6 +15,22 @@ const runtimeDockerfiles = [
   readFileSync(new URL("../infra/Dockerfile.prod", import.meta.url), "utf8")
 ];
 
+test("pinned source comparison normalizes CRLF only and preserves other byte changes", () => {
+  const lf = Buffer.from("const fixture = 'inert';\n", "utf8");
+  const crlf = Buffer.from("const fixture = 'inert';\r\n", "utf8");
+  const changed = Buffer.from("const fixture = 'changed';\r\n", "utf8");
+  const loneCarriageReturn = Buffer.from("const fixture = 'inert';\r", "utf8");
+  const hash = (source) => createHash("sha256").update(source).digest("hex");
+
+  assert.equal(hash(normalizeCheckoutLineEndings(crlf)), hash(lf));
+  assert.notEqual(hash(normalizeCheckoutLineEndings(changed)), hash(lf));
+  assert.notEqual(hash(normalizeCheckoutLineEndings(loneCarriageReturn)), hash(lf));
+});
+
+function normalizeCheckoutLineEndings(source) {
+  return Buffer.from(source.toString("latin1").replace(/\r\n/gu, "\n"), "latin1");
+}
+
 function copy(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -159,7 +175,7 @@ test("patched Prisma Config is a source-identical, licensed local package with f
   assert.equal(manifest.version, "6.19.3");
   assert.equal(manifest.license, "Apache-2.0");
   assert.match(license, /Apache License/u);
-  assert.equal(createHash("sha256").update(source).digest("hex"),
+  assert.equal(createHash("sha256").update(normalizeCheckoutLineEndings(source)).digest("hex"),
     "92e63036b4da306abcb5fa4cfaa3a5b87508268e4f773f2b7638a061bf500a64",
     "the vendor fork must not change upstream executed JavaScript");
   assert.equal(manifest.dependencies?.["deepmerge-ts"], "8.0.2");
