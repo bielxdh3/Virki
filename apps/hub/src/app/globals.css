@@ -93,6 +93,10 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .conflict-summary ul { margin: 0; padding-left: 1.2rem; }
 .conflict-summary li { overflow-wrap: anywhere; }
 .public-panel { width: min(100%, 620px); padding: clamp(1.5rem, 5vw, 3rem); }
+.public-brand { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem; }
+.public-brand img { width: 52px; height: 52px; flex: 0 0 52px; }
+.public-brand .eyebrow { margin-bottom: 0.35rem; }
+.public-brand h1 { margin: 0; }
 .public-panel h1 { margin: 0 0 0.75rem; font-size: clamp(2rem, 7vw, 3.5rem); }
 .project-list { display: grid; gap: 0.25rem; margin: 1.5rem 0; }
 .project-link { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 64px; padding: 0.75rem 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; }
