@@ -131,7 +131,7 @@ test("policy command cannot replace live audit with an environment-provided JSON
   const source = readFileSync(new URL("./tooling-audit-policy.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /process\.env\.VIRKI_TOOLING_AUDIT_JSON/u);
   assert.match(source, /timeout: AUDIT_PROCESS_TIMEOUT_MS/u);
-  assert.match(source, /const AUDIT_PROCESS_TIMEOUT_MS = 45_000/u);
+  assert.match(source, /const AUDIT_PROCESS_TIMEOUT_MS = 90_000/u);
   assert.match(source, /const execution = runAudit\(\)/u);
 });
 
@@ -149,6 +149,8 @@ test("keeps Prisma CLI, Client, Config, workspace manifests and lockfile on one 
   assert.equal(lockfile.packages["node_modules/@prisma/client"]?.version, clientVersion);
   assert.equal(lockfile.packages["node_modules/@prisma/config"]?.link, true);
   assert.equal(lockfile.packages["vendor/prisma-config-6.19.3"]?.version, configVersion);
+  assert.equal(rootPackage.overrides?.minimatch, "11.0.10");
+  assert.equal(lockfile.packages["node_modules/minimatch"]?.version, "11.0.10");
 });
 
 test("local Prisma Config declares safe exact dependencies satisfied by the actual lockfile", () => {

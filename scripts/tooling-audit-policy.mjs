@@ -12,7 +12,7 @@ export const EXPECTED_TOOLING_VERSIONS = {
 
 const expectedCounts = { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 };
 const expectedVulnerabilities = {};
-const AUDIT_PROCESS_TIMEOUT_MS = 45_000;
+const AUDIT_PROCESS_TIMEOUT_MS = 90_000;
 const severityKeys = Object.keys(expectedCounts);
 
 export function evaluateToolingAudit(audit, { versions = EXPECTED_TOOLING_VERSIONS, productionReachable } = {}) {

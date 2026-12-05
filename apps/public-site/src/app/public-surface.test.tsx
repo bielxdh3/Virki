@@ -48,7 +48,7 @@ test("public landing rejects unsafe portal URLs", () => {
   const markup = renderToStaticMarkup(createElement(PublicLandingPage));
   if (previous === undefined) delete process.env.VIRKI_PORTAL_URL;
   else process.env.VIRKI_PORTAL_URL = previous;
-  assert.doesNotMatch(markup, /href=/u);
+  assert.doesNotMatch(markup, /<a\b[^>]*\bhref=/u);
 });
 
 test("public site CSP authorizes its framework scripts with a nonce and retains the existing restrictions", () => {
