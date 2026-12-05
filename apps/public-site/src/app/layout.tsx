@@ -6,7 +6,8 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Virki",
-  description: "Identidade e acesso para projetos privados."
+  description: "Identidade e acesso para projetos privados.",
+  icons: { icon: "/virki-mark.svg", apple: "/virki-mark.svg" }
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
