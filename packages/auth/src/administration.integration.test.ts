@@ -1448,7 +1448,7 @@ test("session cleanup rolls back deletions when its required audit insert fails"
 
   await assert.rejects(prisma.$transaction(async (transaction) => {
     const auditCreate = transaction.auditLog.create;
-    transaction.auditLog.create = (async () => { throw new Error("synthetic audit persistence failure"); }) as typeof auditCreate;
+    transaction.auditLog.create = (async () => { throw new Error("synthetic audit persistence failure"); }) as unknown as typeof auditCreate;
     try {
       await cleanupInactiveAuthenticationDataInTransaction(transaction, now);
     } finally {
