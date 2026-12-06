@@ -75,7 +75,7 @@ test("a main advance during preflight blocks the actual approval run before latc
     env: {
       VIRKI_AUTOMATED_DEPLOY_ENABLED: "true",
       GH_TOKEN: "DUMMY-TEST-TOKEN",
-      VIRKI_APPROVAL_STATE_FILE: "/tmp/virki-approval-state.json",
+      VIRKI_APPROVAL_STATE_FILE: "/var/lib/virki-test/virki-approval-state.json",
     },
     platform: "linux",
     release: "fixture-linux",
