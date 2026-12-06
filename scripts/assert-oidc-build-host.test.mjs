@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertOidcBuildHost, OIDC_REWRITE_SOURCES, OIDC_REWRITE_REGEX } from './assert-oidc-build-host.mjs';
+import { assertOidcBuildHost } from './assert-oidc-build-host.mjs';
 
 const productionHost = 'portal.biel.dev.br';
 const stagingHost = 'portal-pr88-temp-20261102.biel.dev.br';
-const routesFor = (host) => OIDC_REWRITE_SOURCES.map((source) => ({
+const pinnedRoutes = [
+  ['/.well-known/:path*', String.raw`^/\.well-known(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$`],
+  ['/auth', '^/auth(?:/)?$'],
+  ['/auth/:uid', '^/auth(?:/([^/]+?))(?:/)?$'],
+  ['/token', '^/token(?:/)?$'],
+  ['/token/revocation', '^/token/revocation(?:/)?$'],
+  ['/jwks', '^/jwks(?:/)?$'],
+  ['/me', '^/me(?:/)?$'],
+  ['/session/end', '^/session/end(?:/)?$'],
+  ['/session/end/:path*', String.raw`^/session/end(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$`],
+  ['/interaction/:path*', String.raw`^/interaction(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$`],
+  ['/resume/:path*', String.raw`^/resume(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))?(?:/)?$`],
+];
+const routesFor = (host) => pinnedRoutes.map(([source, regex]) => ({
   source, has: [{ type: 'host', value: host.replaceAll('.', String.raw`\.`) }],
-  regex: OIDC_REWRITE_REGEX[source],
+  regex,
   destination: `http://oidc-issuer:3003${source}`,
 }));
 const manifest = (host) => ({

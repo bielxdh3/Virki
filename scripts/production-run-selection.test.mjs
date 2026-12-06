@@ -34,6 +34,20 @@ test("ignores same-SHA runs from another branch or event", () => {
   assert.deepEqual(selected, { state: "success", id: "123" });
 });
 
+test("selects only the requested SHA and workflow even when foreign runs have larger run numbers", () => {
+  const foreignSha = selectLatestWorkflowRun([
+    run({ id: 999, head_sha: "f".repeat(40), run_number: 99, run_attempt: 1 }),
+    run({ id: 123, run_number: 13, run_attempt: 1 }),
+  ], "CI", sha);
+  assert.deepEqual(foreignSha, { state: "success", id: "123" });
+
+  const foreignWorkflow = selectLatestWorkflowRun([
+    run({ id: 998, name: "CodeQL", run_number: 98, run_attempt: 1 }),
+    run({ id: 123, run_number: 13, run_attempt: 1 }),
+  ], "CI", sha);
+  assert.deepEqual(foreignWorkflow, { state: "success", id: "123" });
+});
+
 test("fails closed when the latest exact main-push run failed after an older success", () => {
   const selected = selectLatestWorkflowRun([
     run({ id: 100, name: "CodeQL", run_number: 12, conclusion: "success" }),

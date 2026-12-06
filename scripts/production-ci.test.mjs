@@ -100,10 +100,11 @@ function publicationNeedsAreSafe(source) {
   if (!needs) return false;
   const members = needs[1].split(",").map((name) => name.trim());
   if (members.some((name) => !name) || new Set(members).size !== members.length) return false;
-  for (const dependency of ["validate", "authenticated-e2e", "email-worker-hol", "recovery-pg18", "production-audit", "tooling-policy"]) {
+  for (const dependency of ["identity", "validate", "authenticated-e2e", "email-worker-hol", "recovery-pg18", "production-audit", "tooling-policy"]) {
     if (!members.includes(dependency) || !jobs.has(dependency)) return false;
   }
   for (const [jobName, auditScript] of [
+    ["identity", "npm run identity:verify"],
     ["production-audit", "node scripts/production-dependency-audit.mjs"],
     ["tooling-policy", "node scripts/tooling-audit-policy.mjs"],
     ["email-worker-hol", "bash scripts/integration/worker-hol-ci.sh"],
@@ -220,6 +221,27 @@ test("release policy independently classifies exact-SHA CI and CodeQL outcomes",
   assert.equal(evaluateExactShaRelease([run({ headSha: "f".repeat(40) })], [run()], revision).status, "BLOCKED");
   assert.equal(evaluateExactShaRelease([run()], [run({ headSha: "f".repeat(40) })], revision).status, "BLOCKED");
   assert.equal(evaluateExactShaRelease([run()], [run({ event: "pull_request" })], revision).status, "BLOCKED");
+});
+
+test("latest eligible exact-SHA run breaks timestamp ties by database id and blocks malformed candidates", () => {
+  const tied = evaluateExactShaRelease([
+    run({ databaseId: 12345, conclusion: "success", createdAt: "2026-12-06T12:00:00Z" }),
+    run({ databaseId: 12346, conclusion: "failure", createdAt: "2026-12-06T12:00:00Z" }),
+  ], [run({ databaseId: 67890 })], revision);
+  assert.deepEqual(tied.ci, { status: "FAIL", runId: 12346 });
+  assert.equal(tied.status, "FAIL", "the higher database id is the newer run when timestamps tie");
+
+  const malformedTimestamp = evaluateExactShaRelease([
+    run({ databaseId: 12346, conclusion: "failure", createdAt: "not-a-timestamp" }),
+    run({ databaseId: 12345, conclusion: "success", createdAt: "2026-12-06T12:00:00Z" }),
+  ], [run({ databaseId: 67890 })], revision);
+  assert.equal(malformedTimestamp.status, "BLOCKED", "invalid ordering data must not be skipped in favor of an older pass");
+
+  const malformedId = evaluateExactShaRelease([
+    run({ databaseId: 0, conclusion: "failure", createdAt: "2026-12-06T12:01:00Z" }),
+    run({ databaseId: 12345, conclusion: "success", createdAt: "2026-12-06T12:00:00Z" }),
+  ], [run({ databaseId: 67890 })], revision);
+  assert.equal(malformedId.status, "BLOCKED", "invalid run identity must not be skipped");
 });
 
 test("CodeQL evidence selects the completed trusted publisher linked to the exact analysis run", () => {
@@ -433,7 +455,7 @@ test("a publisher log naming another CodeQL run cannot satisfy the exact-SHA evi
 
 test("private GHCR images publish only after exact main-push builds pass on both architectures", () => {
   assert.match(workflow, /production-images:[\s\S]*?if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/u);
-  assert.match(workflow, /needs: \[validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit\][\s\S]*?arch: amd64[\s\S]*?runner: ubuntu-latest[\s\S]*?arch: arm64[\s\S]*?runner: ubuntu-24\.04-arm/u);
+  assert.match(workflow, /needs: \[identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit\][\s\S]*?arch: amd64[\s\S]*?runner: ubuntu-latest[\s\S]*?arch: arm64[\s\S]*?runner: ubuntu-24\.04-arm/u);
   assert.match(workflow, /--target production[\s\S]*?--target migrator/u);
   assert.match(workflow, /VIRKI_BUILD_REVISION=\$\{\{ github\.sha \}\}[\s\S]*?docker image inspect[\s\S]*?node scripts\/production-runtime-smoke\.mjs/u);
   const migratorSmoke = workflow.indexOf("name: Production migrator image smoke");
@@ -453,6 +475,9 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.ok(workflow.includes("$ACCEPTED_SHA-$ACCEPTED_RUN_ID-images-$EXPECTED_ARCH"));
   assert.ok(!workflow.includes("docker save") && !workflow.includes("virki-production-images.tar.gz"));
   assert.ok(workflow.includes("Store exact-run image digests in private GHCR evidence"));
+  assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_ID="\$image_id"/gu) ?? []).length, 2);
+  assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_REVISION="\$image_revision"/gu) ?? []).length, 2);
+  assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_PLATFORM="\$image_platform"/gu) ?? []).length, 2);
   assert.ok(!workflow.includes("actions/upload-artifact"));
   assert.doesNotMatch(workflow, /uses: actions\/(?:checkout|setup-node)@v/u);
 });
@@ -501,7 +526,7 @@ test("main-push image attestations bind both published digests to the exact host
 test("GHCR publication requires successful audit and physical recovery PG18 jobs in GitHub Actions needs closure", () => {
   assert.equal(publicationNeedsAreSafe(workflow), true, "all mandatory audit and recovery jobs must complete successfully before GHCR publication");
 
-  for (const removed of ["tooling-policy", "production-audit", "validate", "authenticated-e2e", "email-worker-hol", "recovery-pg18"]) {
+  for (const removed of ["identity", "tooling-policy", "production-audit", "validate", "authenticated-e2e", "email-worker-hol", "recovery-pg18"]) {
     const mutated = workflow.replace(
       /^ {4}needs: \[[^\]\n]+\]$/mu,
       (line) => line.replace(new RegExp(removed + "(?:, )?|, " + removed, "u"), "")
@@ -513,9 +538,10 @@ test("GHCR publication requires successful audit and physical recovery PG18 jobs
   assert.equal(publicationNeedsAreSafe(workflow.replace("  tooling-policy:", "  renamed-tooling-policy:")), false);
   assert.equal(publicationNeedsAreSafe(workflow.replace("  email-worker-hol:", "  renamed-email-worker-hol:")), false);
   assert.equal(publicationNeedsAreSafe(workflow.replace("  recovery-pg18:", "  renamed-recovery-pg18:")), false);
+  assert.equal(publicationNeedsAreSafe(workflow.replace("  identity:", "  renamed-identity:")), false);
   assert.equal(publicationNeedsAreSafe(workflow.replace(
-    "    needs: [validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]",
-    "    needs: [validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]\n    if: always()"
+    "    needs: [identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]",
+    "    needs: [identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]\n    if: always()"
   )), false, "duplicate or bypassing job conditions must block publication");
   assert.equal(publicationNeedsAreSafe(workflow.replace(
     "        run: bash scripts/integration/worker-hol-ci.sh", "        run: echo skipped"
@@ -556,6 +582,17 @@ test("GHCR publication requires successful audit and physical recovery PG18 jobs
   )), false, "a soft-failed production audit must not authorize publishing");
 });
 
+test("Validate runs the passkey unit suite as a required CI step", () => {
+  const normalized = workflow.replace(/\r\n/gu, "\n");
+  const validate = normalized.match(/\n {2}validate:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
+  const start = validate.indexOf("- name: Passkey unit tests");
+  const next = validate.indexOf("\n      - name:", start + 1);
+  const step = start < 0 ? "" : validate.slice(start, next < 0 ? undefined : next);
+  assert.ok(start >= 0 && step.includes("run: npm run test:passkeys"));
+  assert.doesNotMatch(step, /^\s+(?:if:|continue-on-error:)/mu);
+  assert.match(packageScripts["test:passkeys"], /packages\/auth\/src\/passkeys\.test\.ts/u);
+});
+
 test("Docker safety inventory and native-image smoke checks are mandatory without weakening GHCR audit gates", () => {
   const normalized = workflow.replace(/\r\n/gu, "\n");
   const validate = normalized.match(/\n {2}validate:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
@@ -574,10 +611,10 @@ test("Docker safety inventory and native-image smoke checks are mandatory withou
     assert.match(env, /VIRKI_BUILD_ARCH: \$\{\{ matrix\.arch \}\}/u);
     assert.match(env, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
   }
-  for (const removed of ["production-audit", "tooling-policy", "email-worker-hol", "recovery-pg18"]) {
+  for (const removed of ["identity", "production-audit", "tooling-policy", "email-worker-hol", "recovery-pg18"]) {
     const bad = normalized.replace(
-      "needs: [validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]",
-      `needs: [validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]`.replace(
+      "needs: [identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]",
+      `needs: [identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]`.replace(
         new RegExp(`(?:, )?${removed}`, "u"), "")
     );
     assert.notEqual(bad, normalized, "the test mutation must actually remove its target");

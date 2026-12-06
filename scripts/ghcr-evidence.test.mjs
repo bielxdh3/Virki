@@ -92,7 +92,16 @@ for (const kind of ["codeql", "images"]) {
     try {
       assert.ok(existsSync(proof.contents));
       assert.ok(readFileSync(path.join(proof.contents, kind === "codeql" ? "report.sarif" : "virki-production-images.manifest"), "utf8"));
-      assert.ok(calls.some((call) => call.command === "docker" && call.args[0] === "pull"));
+      const expectedReference = `ghcr.io/bielxdh3/virki-evidence@${digest}`;
+      const pulled = calls.find((call) => call.command === "docker" && call.args[0] === "pull");
+      const inspected = calls.find((call) => call.command === "docker" && call.args[0] === "image" && call.args[1] === "inspect");
+      const created = calls.find((call) => call.command === "docker" && call.args[0] === "create");
+      const copied = calls.find((call) => call.command === "docker" && call.args[0] === "cp");
+      assert.deepEqual(pulled?.args, ["pull", expectedReference]);
+      assert.equal(inspected?.args[2], expectedReference);
+      assert.equal(created?.args.at(-1), expectedReference);
+      assert.equal(copied?.args[1], `${containerId}:/evidence/.`);
+      assert.equal(proof.reference, expectedReference);
       assert.ok(calls.some((call) => call.command === "docker" && call.args[0] === "rm"));
       assert.ok(!calls.some((call) => call.command === "docker" && call.args[0] === "run"));
       assert.ok(!existsSync(path.join(proof.directory, "auth")), "Credential cache must be removed before return.");

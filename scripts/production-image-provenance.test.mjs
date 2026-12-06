@@ -31,3 +31,18 @@ test("rejects foreign run, SHA, platform, digest, extra content and control byte
     assert.throws(() => verifyImageProvenance(source, options));
   }
 });
+
+test("rejects invalid expected identity even when evidence lines exactly match it", () => {
+  const matchingEvidence = ({ revision: claimedRevision, runId, platform }) =>
+    `revision=${claimedRevision}\nrun_id=${runId}\nplatform=${platform}\nruntime_digest=sha256:${"a".repeat(64)}\nmigrator_digest=sha256:${"b".repeat(64)}\n`;
+
+  for (const invalid of [
+    { revision: "not-a-revision", runId: 42, platform: "linux/amd64" },
+    { revision, runId: 0, platform: "linux/amd64" },
+    { revision, runId: 1.5, platform: "linux/amd64" },
+    { revision, runId: 42, platform: "windows/amd64" },
+  ]) {
+    const source = matchingEvidence(invalid);
+    assert.throws(() => verifyImageProvenance(source, invalid), `invalid metadata must fail independently: ${JSON.stringify(invalid)}`);
+  }
+});
