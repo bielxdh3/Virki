@@ -127,24 +127,37 @@ function demanageContainers(config) {
   return names.join("\n");
 }
 
-async function run() {
-  if (os.platform() !== "linux" || /microsoft/iu.test(os.release())) throw new Error("This agent runs only on native Linux.");
-  if (process.env.VIRKI_AUTOMATED_DEPLOY_ENABLED !== "true") {
+export async function run({
+  env = process.env,
+  platform = os.platform(),
+  release = os.release(),
+  execute = exec,
+  validateStateLocation: validateState = validateStateLocation,
+  readProductionConfig: getProductionConfig = readProductionConfig,
+  isValidProductionConfig: configIsValid = isValidProductionConfig,
+  readState: getState = readState,
+  assertInitialized: verifyInitialized = assertInitialized,
+  demanageContainers: getDemanageContainers = demanageContainers,
+  verifyRemoteMainHead: verifyMainHead = verifyRemoteMainHead,
+  writeDurableApprovalState: writeApprovalState = writeDurableApprovalState,
+} = {}) {
+  if (platform !== "linux" || /microsoft/iu.test(release)) throw new Error("This agent runs only on native Linux.");
+  if (env.VIRKI_AUTOMATED_DEPLOY_ENABLED !== "true") {
     throw new Error("Approval agent is disabled until first-install and ingress cutover are verified.");
   }
-  if (!process.env.GH_TOKEN) throw new Error("GitHub read credential is missing.");
-  const stateFile = process.env.VIRKI_APPROVAL_STATE_FILE;
-  validateStateLocation(stateFile);
-  const config = readProductionConfig();
-  if (!isValidProductionConfig(config)) throw new Error("Pinned production operator configuration is invalid.");
+  if (!env.GH_TOKEN) throw new Error("GitHub read credential is missing.");
+  const stateFile = env.VIRKI_APPROVAL_STATE_FILE;
+  validateState(stateFile);
+  const config = getProductionConfig();
+  if (!configIsValid(config)) throw new Error("Pinned production operator configuration is invalid.");
 
-  const encoded = exec("gh", ["api", pointerApi, "--jq", ".content"]);
+  const encoded = execute("gh", ["api", pointerApi, "--jq", ".content"]);
   const pointer = parseApprovedProductionPointer(
     Buffer.from(encoded.replace(/\s/gu, ""), "base64").toString("utf8")
   );
   // Prove that the pointer was written by a completed owner-triggered
   // workflow_dispatch on the exact commit, not by editing production.json.
-  const approvalRun = JSON.parse(exec("gh", [
+  const approvalRun = JSON.parse(execute("gh", [
     "api", "repos/bielxdh3/Virki/actions/runs/" + pointer.approval_run
   ]));
   if (approvalRun.id !== pointer.approval_run ||
@@ -157,47 +170,47 @@ async function run() {
       approvalRun.actor?.login !== "bielxdh3") {
     throw new Error("GitHub owner approval workflow provenance is unverified.");
   }
-  const state = readState(stateFile);
+  const state = getState(stateFile);
   if (planApprovedProductionAttempt(pointer, state) === "already-applied") {
     process.stdout.write("Approved Virki SHA was already deployed and recorded.\n");
     return;
   }
 
-  if (exec("git", ["remote", "get-url", "origin"]) !== remote ||
-    exec("git", ["branch", "--show-current"]) !== "main" ||
-    exec("git", ["status", "--porcelain"]) !== "") {
+  if (execute("git", ["remote", "get-url", "origin"]) !== remote ||
+    execute("git", ["branch", "--show-current"]) !== "main" ||
+    execute("git", ["status", "--porcelain"]) !== "") {
     throw new Error("Operator checkout must be clean main with canonical remote.");
   }
-  exec("git", ["fetch", "--no-tags", "origin", "main"]);
-  if (exec("git", ["rev-parse", "origin/main"]) !== pointer.source_commit) {
+  execute("git", ["fetch", "--no-tags", "origin", "main"]);
+  if (execute("git", ["rev-parse", "origin/main"]) !== pointer.source_commit) {
     throw new Error("Approval does not match current remote main.");
   }
-  exec("git", ["merge", "--ff-only", "origin/main"]);
-  if (exec("git", ["rev-parse", "HEAD"]) !== pointer.source_commit ||
-    exec("git", ["status", "--porcelain"]) !== "") {
+  execute("git", ["merge", "--ff-only", "origin/main"]);
+  if (execute("git", ["rev-parse", "HEAD"]) !== pointer.source_commit ||
+    execute("git", ["status", "--porcelain"]) !== "") {
     throw new Error("Operator source is not the exact approved revision.");
   }
 
   // The official preflight verifies exact-SHA CI, CodeQL SARIF digest evidence,
   // pinned SSH identity, Docker, Compose, free space and protected host files.
-  exec("npm", ["run", "preflight:prod"]);
-  assertInitialized(config);
-  const before = demanageContainers(config);
-  verifyRemoteMainHead(pointer.source_commit, (command, args) => exec(command, args));
+  execute("npm", ["run", "preflight:prod"]);
+  verifyInitialized(config);
+  const before = getDemanageContainers(config);
+  verifyMainHead(pointer.source_commit, (command, args) => execute(command, args));
 
   // Write before any mutation. A failed or interrupted attempt is latched and
   // cannot rerun automatically; recovery requires owner/operator review.
-  writeDurableApprovalState(stateFile, { sha: pointer.source_commit, status: "attempted" });
+  writeApprovalState(stateFile, { sha: pointer.source_commit, status: "attempted" });
   try {
-    exec("npm", ["run", "deploy:prod"]);
-    exec("npm", ["run", "health:prod", "--", "--expected", pointer.source_commit]);
-    if (demanageContainers(config) !== before) {
+    execute("npm", ["run", "deploy:prod"]);
+    execute("npm", ["run", "health:prod", "--", "--expected", pointer.source_commit]);
+    if (getDemanageContainers(config) !== before) {
       throw new Error("deManage container continuity check failed.");
     }
-    writeDurableApprovalState(stateFile, { sha: pointer.source_commit, status: "success" });
+    writeApprovalState(stateFile, { sha: pointer.source_commit, status: "success" });
     process.stdout.write("Virki deployment and local health checks succeeded at " + pointer.source_commit + ".\n");
   } catch {
-    writeDurableApprovalState(stateFile, { sha: pointer.source_commit, status: "failed" });
+    writeApprovalState(stateFile, { sha: pointer.source_commit, status: "failed" });
     throw new Error("Production deploy or health check failed. Agent latched; manual recovery required.");
   }
 }

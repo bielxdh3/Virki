@@ -18,12 +18,15 @@ function buildRunArgs(workflow, revision) {
 
 function latestEligibleRun(runs, expected) {
   if (!Array.isArray(runs)) return undefined;
-  return runs
-    .filter((run) => run && typeof run.headSha === "string" && run.headSha.toLowerCase() === expected && run.event === "push" && run.headBranch === "main")
+  const candidates = runs
+    .filter((run) => run && typeof run.headSha === "string" && run.headSha.toLowerCase() === expected && run.event === "push" && run.headBranch === "main");
+  if (candidates.some((run) => !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0 ||
+      typeof run.createdAt !== "string" || !Number.isFinite(Date.parse(run.createdAt)))) return undefined;
+  return candidates
     .sort((left, right) => {
       const leftTime = Date.parse(left.createdAt ?? "");
       const rightTime = Date.parse(right.createdAt ?? "");
-      return Number.isFinite(rightTime - leftTime) ? rightTime - leftTime : 0;
+      return rightTime - leftTime || right.databaseId - left.databaseId;
     })[0];
 }
 

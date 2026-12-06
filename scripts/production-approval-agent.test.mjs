@@ -3,8 +3,7 @@ import { test } from "node:test";
 import { existsSync, fstatSync, fsyncSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseApprovedProductionPointer, planApprovedProductionAttempt, withExclusiveAgentLock } from "./production-approval-agent.mjs";
-import { verifyRemoteMainHead } from "./production-main-head-check.mjs";
+import { parseApprovedProductionPointer, planApprovedProductionAttempt, run as runProductionApprovalAgent, withExclusiveAgentLock } from "./production-approval-agent.mjs";
 
 const approved = {
   version: 1, source_commit: "a".repeat(40), approved_by: "bielxdh3",
@@ -31,32 +30,66 @@ test("the agent never repeats or overwrites an unresolved production attempt", (
   assert.equal(planApprovedProductionAttempt(approved, { sha: "b".repeat(40), status: "success" }), "deploy");
 });
 
-test("a main advance during production preflight blocks the latch and deployment", () => {
-  const source = readFileSync(new URL("./production-approval-agent.mjs", import.meta.url), "utf8");
-  const preflightIndex = source.indexOf('exec("npm", ["run", "preflight:prod"])');
-  const finalHeadCheck = source.indexOf("verifyRemoteMainHead(pointer.source_commit,");
-  const attemptLatch = source.indexOf('writeDurableApprovalState(stateFile, { sha: pointer.source_commit, status: "attempted" })');
-  const deploy = source.indexOf('exec("npm", ["run", "deploy:prod"])');
-
-  assert.ok(preflightIndex >= 0 && finalHeadCheck > preflightIndex && attemptLatch > finalHeadCheck && deploy > attemptLatch);
-  assert.match(source.slice(finalHeadCheck, attemptLatch), /\(command, args\) => exec\(command, args\)/u);
-
+test("a main advance during preflight blocks the actual approval run before latch and deployment", async () => {
   let remoteMain = approved.source_commit;
   let latched = false;
   let deployed = false;
-  const advanceMainDuringPreflight = () => { remoteMain = "f".repeat(40); };
-  const continueDeployment = () => {
-    advanceMainDuringPreflight();
-    verifyRemoteMainHead(approved.source_commit, () => `${remoteMain}\trefs/heads/main\n`);
-    latched = true;
-    deployed = true;
+  const calls = [];
+  const approvedRun = {
+    id: approved.approval_run,
+    name: "Authorize Virki production release",
+    event: "workflow_dispatch",
+    status: "completed",
+    conclusion: "success",
+    head_branch: "main",
+    head_sha: approved.source_commit,
+    actor: { login: "bielxdh3" },
+  };
+  const execute = (command, args) => {
+    calls.push(`${command} ${args.join(" ")}`);
+    if (command === "gh" && args[0] === "api" && args[1] === "repos/bielxdh3/Virki/contents/production.json?ref=production") {
+      return Buffer.from(JSON.stringify(approved)).toString("base64");
+    }
+    if (command === "gh" && args[0] === "api" && args[1] === `repos/bielxdh3/Virki/actions/runs/${approved.approval_run}`) {
+      return JSON.stringify(approvedRun);
+    }
+    if (command === "git" && args[0] === "remote") return "https://github.com/bielxdh3/Virki.git";
+    if (command === "git" && args[0] === "branch") return "main";
+    if (command === "git" && args[0] === "status") return "";
+    if (command === "git" && args[0] === "fetch") return "";
+    if (command === "git" && args[0] === "rev-parse") return approved.source_commit;
+    if (command === "git" && args[0] === "merge") return "";
+    if (command === "git" && args[0] === "ls-remote") return `${remoteMain}\trefs/heads/main\n`;
+    if (command === "npm" && args[0] === "run" && args[1] === "preflight:prod") {
+      remoteMain = "f".repeat(40);
+      return "";
+    }
+    if (command === "npm" && args[0] === "run" && args[1] === "deploy:prod") {
+      deployed = true;
+      return "";
+    }
+    throw new Error(`Unexpected fixture command: ${command} ${args.join(" ")}`);
   };
 
-  assert.equal(verifyRemoteMainHead(approved.source_commit, () => `${remoteMain}\trefs/heads/main\n`), approved.source_commit);
-  assert.throws(
-    continueDeployment,
-    /main changed after approval preflight/u,
-  );
+  await assert.rejects(runProductionApprovalAgent({
+    env: {
+      VIRKI_AUTOMATED_DEPLOY_ENABLED: "true",
+      GH_TOKEN: "DUMMY-TEST-TOKEN",
+      VIRKI_APPROVAL_STATE_FILE: "/tmp/virki-approval-state.json",
+    },
+    platform: "linux",
+    release: "fixture-linux",
+    execute,
+    validateStateLocation: () => {},
+    readProductionConfig: () => ({}),
+    isValidProductionConfig: () => true,
+    readState: () => null,
+    assertInitialized: () => {},
+    demanageContainers: () => "fixture-container-a\nfixture-container-b\nfixture-container-c",
+    writeDurableApprovalState: () => { latched = true; },
+  }), /origin\/main changed after approval preflight/u);
+
+  assert.ok(calls.indexOf("npm run preflight:prod") < calls.findIndex((call) => call.startsWith("git ls-remote")));
   assert.equal(latched, false);
   assert.equal(deployed, false);
 });
