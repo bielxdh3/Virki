@@ -1,5 +1,5 @@
 import { createAuditRequestMetadata, getSessionByToken, hashAuditSessionReference, writeAuditLog, type AuditLogInput, type AuthenticatedSession } from "@virki/auth";
-import { writePreauthDenialAudit } from "./preauth-denial-audit";
+import { writeAdminAccountPreauthDenialAudit, writePreauthDenialAudit } from "./preauth-denial-audit";
 import { isNativeHubPerimeterEnabled } from "./hub-perimeter";
 import { getSurface } from "./surface";
 import { createBoundedDenialSessionLookup } from "./denial-session-lookup";
@@ -27,9 +27,10 @@ export async function writeLoginVerificationFailureAudit(
   });
 }
 
-// Fixed public login/recovery identifiers plus native Hub admin/account guard
-// sources. Only a verified ADMIN session avoids the native Hub audit budget: a
-// portal USER session cannot turn Hub Origin probes into unlimited writes.
+// Fixed public login/recovery identifiers and native Hub admin/account guard
+// sources use separate bounded budgets so login traffic cannot starve admin
+// security denials. Only a verified ADMIN session uses the unsampled audit path;
+// a portal USER session cannot turn Hub Origin probes into unlimited writes.
 const PUBLIC_PREAUTH_DENIAL_SOURCES = new Set([
   "login-origin", "login-csrf", "login-factor-origin", "login-factor-csrf", "logout-origin", "logout-csrf", "admin-passkeys-origin", "admin-passkeys-csrf",
   "login-verification-origin", "login-verification-csrf",
@@ -38,15 +39,23 @@ const PUBLIC_PREAUTH_DENIAL_SOURCES = new Set([
   "account-recovery-passkey-start", "account-recovery-passkey-verify", "account-recovery-complete"
 ]);
 
+function isNativeHubAdminAccountDenialSource(source: string): boolean {
+  return /^(?:admin|account)(?:-|$)/u.test(source);
+}
+
 function isNativeHubPreauthDenialSource(requestHeaders: Pick<Headers, "get">, source: string): boolean {
-  const sourceIsPreauth = PUBLIC_PREAUTH_DENIAL_SOURCES.has(source) || /^(?:admin|account)(?:-|$)/u.test(source);
+  const sourceIsPreauth = PUBLIC_PREAUTH_DENIAL_SOURCES.has(source) || isNativeHubAdminAccountDenialSource(source);
   return sourceIsPreauth && getSurface(requestHeaders) === "hub" && isNativeHubPerimeterEnabled();
 }
 
 export async function recordSecurityDenial(requestHeaders: Pick<Headers, "get">, source: string, reason: "csrf" | "role" | "rejected" | "unavailable", session?: AuthenticatedSession | null): Promise<void> {
   const eventType: AuditLogInput["eventType"] = reason === "csrf" ? "CSRF_DENIED" : reason === "role" ? "AUTHORIZATION_DENIED" : "SECURITY_PROOF_REJECTED";
-  const bestEffortAudit = session?.user.role !== "ADMIN" && isNativeHubPreauthDenialSource(requestHeaders, source)
-    ? writePreauthDenialAudit : writeAuditLog;
+  const bestEffortAudit =
+    session?.user.role === "ADMIN" || !isNativeHubPreauthDenialSource(requestHeaders, source)
+      ? writeAuditLog
+      : isNativeHubAdminAccountDenialSource(source)
+        ? writeAdminAccountPreauthDenialAudit
+        : writePreauthDenialAudit;
   await bestEffortAudit({
     eventType, result: "DENIED", reason,
     actorUserId: session?.user.id,

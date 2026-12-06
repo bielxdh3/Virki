@@ -48,3 +48,4 @@ export function createBoundedPreauthDenialAuditWriter(
 }
 
 export const writePreauthDenialAudit = createBoundedPreauthDenialAuditWriter(writeAuditLog);
+export const writeAdminAccountPreauthDenialAudit = createBoundedPreauthDenialAuditWriter(writeAuditLog);
