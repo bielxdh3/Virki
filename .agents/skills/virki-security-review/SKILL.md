@@ -29,7 +29,7 @@ Keep findings evidence-based and scoped. Do not print secrets or private product
 - Public site exposes no private account, project, audit, or operational data.
 - Docker publishes only intended loopback ports; database and issuer stay private.
 - Production migrations have a verified backup/restore path and exact source revision.
-- Production operations do not touch deManage, remove persistent data, expose ports, or weaken Access.
+- Production operations do not touch deManage, remove persistent data, expose ports, or bypass or weaken Cloudflare Access while the ADMIN perimeter is in `access` mode.
 
 ## Output
 
