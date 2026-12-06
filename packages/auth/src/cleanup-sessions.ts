@@ -1,6 +1,6 @@
 import { prisma } from "@virki/database";
 import { cleanupExpiredLoginRateLimits, cleanupInactiveSessions } from "./index";
-import { writeAuditLog } from "./audit";
+import { writeAuditLogRequired } from "./audit";
 import { runAuthCommand } from "./command-output";
 
 async function main() {
@@ -9,7 +9,7 @@ async function main() {
   // A no-op worker run must not pollute an otherwise virgin first-install DB
   // with an audit row before the initial administrator exists.
   if (deletedCount > 0 || deletedRateLimitCount > 0) {
-    await writeAuditLog({
+    await writeAuditLogRequired({
       eventType: "AUTH_SESSION_CLEANUP",
       result: "SUCCESS",
       resource: "session",

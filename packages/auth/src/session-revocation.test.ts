@@ -14,6 +14,9 @@ test("single and bulk session revocation use User-first row locks before Session
   const sessionLock = action.indexOf('FROM "Session"');
   const writer = action.indexOf("transaction.session.updateMany");
   assert.ok(userLock >= 0 && sessionLock > userLock && writer > sessionLock, "User lock must always precede Session lock/mutation");
+  const bulkSource = readFileSync(new URL("./session-revocation.ts", import.meta.url), "utf8");
+  const bulk = bulkSource.slice(bulkSource.indexOf("async function lockCurrentUserSession("), bulkSource.indexOf("async function assertCurrentUserSession("));
+  assert.match(bulk, /FROM "User"[\s\S]*?JOIN "Session"[\s\S]*?FOR UPDATE OF u, s/u, "bulk revoke must lock both the account and current session before changing sessions");
 });
 
 test("bulk revoke commits only other active rows and an audit event, then becomes idempotent", async () => {
@@ -27,9 +30,16 @@ test("bulk revoke commits only other active rows and an audit event, then become
   client.$transaction = (async (callback: (transaction: Prisma.TransactionClient) => Promise<number>) => {
     const rows = [current, other, expired].map((row) => ({ ...row }));
     const pending: Array<Record<string, unknown>> = [];
+    let currentSessionLocked = false;
     const transaction = {
-      $queryRaw: async () => [{ id: current.id }],
-      session: { findFirst: async () => ({ id: current.id }), updateMany: async ({ where, data }: { where: { userId: string; id: { not: string }; revokedAt: null; expiresAt: { gt: Date } }; data: { revokedAt: Date } }) => {
+      $queryRaw: async (strings: TemplateStringsArray) => {
+        const sql = strings.join("");
+        assert.match(sql, /FROM "User"[\s\S]*JOIN "Session"[\s\S]*FOR UPDATE OF u, s/u);
+        assert.equal(currentSessionLocked, false, "the current-session lock must be acquired once at transaction start");
+        currentSessionLocked = true;
+        return [{ id: current.id }];
+      },
+      session: { findFirst: async () => { assert.equal(currentSessionLocked, true, "the expiry check must follow the current-session lock"); return { id: current.id }; }, updateMany: async ({ where, data }: { where: { userId: string; id: { not: string }; revokedAt: null; expiresAt: { gt: Date } }; data: { revokedAt: Date } }) => {
         assert.equal(where.userId, "user-a");
         assert.equal(where.id.not, current.id);
         let count = 0;
@@ -83,10 +93,17 @@ test("bulk revoke rejects an expired current session even after its row is locke
   const client = prisma as unknown as { $transaction: typeof prisma.$transaction };
   const original = client.$transaction;
   client.$transaction = (async (callback: (transaction: Prisma.TransactionClient) => Promise<number>) => {
+    let currentSessionLocked = false;
     const transaction = {
-      $queryRaw: async () => [{ id: "current" }],
+      $queryRaw: async (strings: TemplateStringsArray) => {
+        const sql = strings.join("");
+        assert.match(sql, /FROM "User"[\s\S]*JOIN "Session"[\s\S]*FOR UPDATE OF u, s/u);
+        currentSessionLocked = true;
+        return [{ id: "current" }];
+      },
       session: {
         findFirst: async ({ where }: { where: { expiresAt: { gt: Date } } }) => {
+          assert.equal(currentSessionLocked, true, "current-session expiry must be checked after the lock");
           assert.ok(where.expiresAt.gt instanceof Date);
           return null;
         },

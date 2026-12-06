@@ -13,13 +13,19 @@ test("ingress replaces spoofed correlation and records Cloudflare denials withou
   const rows: unknown[] = [];
   prisma.auditLog.create = (async ({ data }: { data: unknown }) => { rows.push(data); return {}; }) as unknown as typeof original;
   try {
-    const denied = await evaluateProxyRequest(new NextRequest("https://hub.biel.dev.br/admin/audit?token=synthetic", { headers: { host: "hub.biel.dev.br", "x-request-id": "spoof", "x-virki-audit-request-id": "spoof", "cf-connecting-ip": "203.0.113.1" } }), { ...env, CLOUDFLARE_ACCESS_AUDIENCE: "test-audience", CLOUDFLARE_TEAM_DOMAIN: "https://access.invalid" });
+    const spoofedRequestId = "c2245041-0904-4fa1-a6a8-053df5241d90";
+    const denied = await evaluateProxyRequest(new NextRequest("https://hub.biel.dev.br/admin/audit?token=synthetic", { headers: { host: "hub.biel.dev.br", "x-request-id": spoofedRequestId, "x-virki-audit-request-id": spoofedRequestId, "cf-connecting-ip": "203.0.113.1" } }), { ...env, CLOUDFLARE_ACCESS_AUDIENCE: "test-audience", CLOUDFLARE_TEAM_DOMAIN: "https://access.invalid" });
     assert.equal(denied.status, 403);
     assert.equal(rows.length, 1);
     assert.match(JSON.stringify(rows), /ACCESS_JWT_MISSING/u);
     assert.doesNotMatch(JSON.stringify(rows), /spoof|synthetic|203\.0\.113/u);
-    const response = await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/login", { headers: { host: "portal.biel.dev.br", "x-virki-audit-request-id": "spoof" } }), env);
-    assert.match(response.headers.get("x-middleware-request-x-virki-audit-request-id") ?? "", /^[a-f0-9-]{36}$/u);
+    const denialRequestId = (rows[0] as { requestId?: unknown }).requestId;
+    assert.match(String(denialRequestId ?? ""), /^[a-f0-9-]{36}$/u);
+    assert.notEqual(denialRequestId, spoofedRequestId, "the caller-supplied ingress ID must not become audit request metadata");
+    const response = await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/login", { headers: { host: "portal.biel.dev.br", "x-virki-audit-request-id": spoofedRequestId } }), env);
+    const generatedRequestId = response.headers.get("x-middleware-request-x-virki-audit-request-id") ?? "";
+    assert.match(generatedRequestId, /^[a-f0-9-]{36}$/u);
+    assert.notEqual(generatedRequestId, spoofedRequestId, "the trusted ingress identifier must replace a syntactically valid caller value");
     assert.equal(response.headers.get("x-middleware-request-x-virki-audit-route"), "/login");
     assert.equal(response.headers.get("x-middleware-request-x-virki-audit-method"), "GET");
   } finally { prisma.auditLog.create = original; }

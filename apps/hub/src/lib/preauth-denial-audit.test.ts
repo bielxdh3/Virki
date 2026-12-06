@@ -16,10 +16,11 @@ test("anonymous denial audit has a finite per-process time-window budget and res
     now: () => clock, windowMs: 1_000, maxEvents: 4,
     warn: (message) => { warnings.push(message); }
   });
-  await Promise.all(Array.from({ length: 100 }, () => record(denial)));
+  const sentinels = { reason: "cookie-sentinel-7d91", resource: "203.0.113.77", metadata: { source: "password-sentinel-4ac2" } };
+  await Promise.all(Array.from({ length: 100 }, () => record({ ...denial, ...sentinels })));
   assert.equal(writes, 4, "a fast database must not turn invalid anonymous requests into unlimited inserts");
   assert.equal(warnings.length, 1, "audit drops should have one sanitized capacity warning per window");
-  assert.doesNotMatch(warnings.join(" "), /cookie|password|203\.0\.113/u);
+  assert.doesNotMatch(warnings.join(" "), /cookie-sentinel-7d91|password-sentinel-4ac2|203\.0\.113\.77/u);
 
   clock += 1_001;
   await record(denial);

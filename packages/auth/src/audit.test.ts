@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createAuditLogData, formatAuditEmailReference, hashAuditEmail, safePersistedAuditMetadata, sanitizeAuditMetadata, writeAuditLogInTransaction, type AuditMetadata, type AuditLogInput } from "./audit";
 
@@ -37,6 +38,15 @@ test("recovery-code consumption is categorized as security and stores only a saf
   assert.equal(data.category, "SECURITY");
   assert.deepEqual(data.metadata, { targetRef: "a".repeat(64) });
   assert.equal(JSON.stringify(data).includes("Recovery code:"), false);
+});
+
+test("maintenance audit writes fail closed and recent-audit paging has a total order", () => {
+  const cleanup = readFileSync(new URL("./cleanup-sessions.ts", import.meta.url), "utf8");
+  const recent = readFileSync(new URL("./audit-recent.ts", import.meta.url), "utf8");
+  assert.match(cleanup, /await writeAuditLogRequired\(/u, "session cleanup must surface a failed required audit insert");
+  assert.doesNotMatch(cleanup, /await writeAuditLog\(/u, "maintenance cleanup must not swallow the audit failure");
+  assert.match(recent, /orderBy:\s*\[\s*\{\s*createdAt:\s*"desc"\s*\},\s*\{\s*id:\s*"desc"\s*\}\s*\]/u,
+    "equal-timestamp audit rows need a unique ID tie-breaker for stable recent ordering");
 });
 
 test("audit persistence keeps useful nested references", async () => {

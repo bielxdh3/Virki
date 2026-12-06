@@ -5,7 +5,7 @@ import { recoveryPasskeyBinding, recoveryTotpBinding, startMultiMethodRecovery }
 import { hashEmailAddress } from "./security";
 
 type RivalKind = "pending-passkey" | "pending-totp" | "approved" | "invitation" | "none";
-type Scenario = { label: string; rival: RivalKind; invalidation?: "revoke" | "rotate"; creates: boolean; changedMailbox?: boolean };
+type Scenario = { label: string; rival: RivalKind; invalidation?: "revoke" | "rotate"; creates: boolean; changedMailbox?: boolean; expired?: boolean };
 
 const cases: Scenario[] = [
   { label: "revoked proven PASSKEY permits alternate recovery", rival: "pending-passkey", invalidation: "revoke", creates: true },
@@ -14,6 +14,7 @@ const cases: Scenario[] = [
   { label: "live proven PASSKEY still vetoes alternate recovery", rival: "pending-passkey", creates: false },
   { label: "live proven TOTP still vetoes alternate recovery", rival: "pending-totp", creates: false },
   { label: "APPROVED recovery is protected", rival: "approved", creates: false },
+  { label: "expired APPROVED recovery does not veto a new recovery", rival: "approved", creates: true, expired: true },
   { label: "APPROVED invitation is protected", rival: "invitation", creates: false },
   { label: "changed owner mailbox cannot accept stale original address", rival: "none", creates: false, changedMailbox: true }
 ];
@@ -46,7 +47,8 @@ for (const scenario of cases) {
       recoveryPasskeyCredentialId: scenario.rival === "pending-passkey" ? originalCredential.id : null,
       recoveryPasskeyBindingHash: scenario.rival === "pending-passkey" ? recoveryPasskeyBinding(originalCredential) : null,
       recoveryTotpUsedStep: scenario.rival === "pending-totp" ? 42 : null,
-      recoveryTotpBindingHash: scenario.rival === "pending-totp" ? recoveryTotpBinding(originalFactor) : null
+      recoveryTotpBindingHash: scenario.rival === "pending-totp" ? recoveryTotpBinding(originalFactor) : null,
+      expiresAt: scenario.expired ? new Date(now.getTime() - 1) : new Date(now.getTime() + 60_000)
     };
     const created: string[] = [];
     const transaction = {
@@ -60,9 +62,12 @@ for (const scenario of cases) {
       totpFactor: { findUnique: async () => factor },
       passkeyCredential: { findMany: async () => credential.revokedAt ? [] : [credential] },
       accountRecoveryRequest: {
-        findFirst: async ({ where, orderBy }: { where?: { status?: string | { in: string[] } }; orderBy?: { createdAt: string } }) => {
+        findFirst: async ({ where, orderBy }: { where?: { status?: string | { in: string[] }; expiresAt?: { gt: Date } }; orderBy?: { createdAt: string } }) => {
           if (orderBy) return { createdAt: new Date(now.getTime() - 61_000) };
-          if (where?.status === "APPROVED") return !isPending && scenario.rival !== "none" ? { id: rival.id } : null;
+          if (where?.status === "APPROVED") {
+            const matchesExpiry = !where.expiresAt || rival.expiresAt > where.expiresAt.gt;
+            return !isPending && scenario.rival !== "none" && matchesExpiry ? { id: rival.id } : null;
+          }
           return scenario.rival === "none" ? null : { id: rival.id };
         },
         findMany: async () => isPending ? [rival] : [],

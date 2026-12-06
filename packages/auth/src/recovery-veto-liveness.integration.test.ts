@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
-import { prisma } from "@virki/database";
+import { prisma, PrismaClient } from "@virki/database";
 import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { recoveryPasskeyBinding, recoveryTotpBinding, startMultiMethodRecovery } from "./recovery-methods";
 import { hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
+import { boundedRaceWait, holdAdminUserRow } from "./admin-credential-recovery-race-fixture";
 
-after(() => prisma.$disconnect());
+const lockObserver = new PrismaClient();
+after(async () => { await Promise.all([prisma.$disconnect(), lockObserver.$disconnect()]); });
 
 type Factor = "PASSKEY" | "TOTP";
 type Mutation = "unchanged" | "revoked" | "rotated";
@@ -111,3 +113,43 @@ for (const scenario of cases) {
       "a new request must not silently expire an existing approved or pending request");
   });
 }
+
+test("real PostgreSQL: concurrent recovery workers wait on the owner and both honor a live approval", integrationOptions, async () => {
+  const owner = await createTestUser({ label: "recovery-veto-race-owner", totpSecret: "JBSWY3DPEHPK3PXP" });
+  await createTestUser({ role: "ADMIN", label: "recovery-veto-race-reviewer" });
+  const initialTime = new Date();
+  const source = () => `2001:db8::${randomUUID().replaceAll("-", "").slice(0, 4)}`;
+  const original = await startMultiMethodRecovery(owner.email, "USER",
+    { proofs: ["TOTP"], adminReview: true }, "pt-BR", initialTime, source());
+  const existing = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: original.requestId } });
+  await prisma.accountRecoveryRequest.update({ where: { id: existing.id }, data: {
+    status: "APPROVED", approvedAt: initialTime, expiresAt: new Date(initialTime.getTime() + 30 * 60_000)
+  } });
+
+  const race = holdAdminUserRow(owner.id, lockObserver);
+  let attempts: Promise<PromiseSettledResult<{ requestId: string }>[]> | undefined;
+  let observedWaiters: number[] = [];
+  try {
+    const holderPid = await race.acquiredPid();
+    const retryAt = new Date(initialTime.getTime() + 61_000);
+    attempts = Promise.allSettled([
+      startMultiMethodRecovery(owner.email, "USER", { proofs: ["TOTP"], adminReview: true }, "pt-BR", retryAt, source()),
+      startMultiMethodRecovery(owner.email, "USER", { proofs: ["TOTP"], adminReview: true }, "pt-BR", retryAt, source())
+    ]);
+    observedWaiters = await race.observeTwoWaiters(holderPid);
+  } finally {
+    try { await race.release(); }
+    finally { if (attempts) await boundedRaceWait(attempts, "drain both recovery-veto workers"); }
+  }
+
+  assert.ok(new Set(observedWaiters).size >= 2, "two distinct PostgreSQL actors must be observed in the lock wait chain");
+  assert.ok(attempts);
+  const outcomes = await attempts;
+  assert.ok(outcomes.every((outcome) => outcome.status === "fulfilled"), "the live approved recovery must resolve both competing requests without a database failure");
+  const returnedIds = outcomes.map((outcome) => outcome.status === "fulfilled" ? outcome.value.requestId : "");
+  const rows = await prisma.accountRecoveryRequest.findMany({ where: { userId: owner.id }, select: { id: true, status: true } });
+  assert.equal(rows.length, 1, "neither worker may create a replacement while the approval remains live");
+  assert.deepEqual(rows, [{ id: existing.id, status: "APPROVED" }]);
+  assert.ok(returnedIds.every((id) => id !== existing.id && !rows.some((row) => row.id === id)),
+    "synthetic return IDs must not map to persisted replacement requests");
+});

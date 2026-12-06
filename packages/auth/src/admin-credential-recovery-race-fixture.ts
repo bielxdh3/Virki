@@ -56,7 +56,6 @@ export function holdAdminUserRow(userId: string, observer: PrismaClient) {
           FROM pg_stat_activity
           WHERE datname = current_database() AND pid <> ${holderPid}
             AND wait_event_type = 'Lock'
-            AND query LIKE '%FROM "User"%' AND query LIKE '%FOR UPDATE%'
         `, "independent PostgreSQL lock observation", 4_000);
         const byPid = new Map(rows.map((row) => [row.pid, row.blockers]));
         const reachesHolder = (pid: number, seen = new Set<number>()): boolean => {

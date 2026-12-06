@@ -12,6 +12,10 @@ const adminSecurityActions = readFileSync(path.join(repositoryRoot, "apps", "hub
 const invitation = readFileSync(path.join(repositoryRoot, "packages", "auth", "src", "account-invitation.ts"), "utf8");
 const security = readFileSync(path.join(repositoryRoot, "packages", "auth", "src", "security.ts"), "utf8");
 
+function withoutComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu, "");
+}
+
 function exportedFunction(source, name) {
   const start = source.indexOf(`export async function ${name}(`);
   assert.ok(start >= 0, `Missing exported function ${name}.`);
@@ -30,9 +34,9 @@ test("every inline elevated Hub mutation rechecks proof inside its transaction b
   ];
 
   for (const [name, scope, write] of cases) {
-    const body = exportedFunction(adminActions, name);
+    const body = withoutComments(exportedFunction(adminActions, name));
     const transaction = body.indexOf("prisma.$transaction(");
-    const authorization = body.indexOf(`requireSecurityElevationInTransaction(transaction, actor.user.id, actor.id, "${scope}"`);
+    const authorization = body.indexOf(`await requireSecurityElevationInTransaction(transaction, actor.user.id, actor.id, "${scope}"`);
     const mutation = body.indexOf(write);
     assert.ok(transaction >= 0 && authorization > transaction && mutation > authorization, `${name} must authorize inside its transaction before ${write}.`);
   }
@@ -67,9 +71,9 @@ test("project access service mutations retain their transactional elevation chec
     ["grantProjectAccess", "transaction.userProjectGrant.upsert"],
     ["revokeProjectAccess", "transaction.userProjectGrant.updateMany"],
   ]) {
-    const body = exportedFunction(administration, name);
+    const body = withoutComments(exportedFunction(administration, name));
     const transaction = body.indexOf("prisma.$transaction(");
-    const authorization = body.indexOf("requireSecurityElevationInTransaction(");
+    const authorization = body.indexOf("await requireSecurityElevationInTransaction(");
     const mutation = body.indexOf(write);
     assert.ok(transaction >= 0 && authorization > transaction && mutation > authorization, `${name} must authorize inside its transaction before ${write}.`);
   }
