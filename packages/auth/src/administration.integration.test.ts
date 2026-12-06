@@ -1437,7 +1437,14 @@ test("session cleanup rolls back deletions when its required audit insert fails"
   const admin = await setupAdmin();
   const now = new Date();
   const cleanupAuditCount = await prisma.auditLog.count({ where: { eventType: "AUTH_SESSION_CLEANUP", resource: "session" } });
+  const expiredLimiterHash = "0".repeat(64);
   await prisma.session.update({ where: { id: admin.sessionId }, data: { expiresAt: new Date(now.getTime() - 1) } });
+  await prisma.loginRateLimit.create({ data: {
+    identifierHash: expiredLimiterHash,
+    attempts: 1,
+    windowStartedAt: new Date(now.getTime() - DAY),
+    expiresAt: new Date(now.getTime() - 1)
+  } });
 
   await assert.rejects(prisma.$transaction(async (transaction) => {
     const auditCreate = transaction.auditLog.create;
@@ -1451,6 +1458,8 @@ test("session cleanup rolls back deletions when its required audit insert fails"
 
   assert.ok(await prisma.session.findUnique({ where: { id: admin.sessionId } }),
     "the expired session must remain when its cleanup audit cannot be persisted");
+  assert.ok(await prisma.loginRateLimit.findUnique({ where: { identifierHash: expiredLimiterHash } }),
+    "the expired rate-limit row must remain when its cleanup audit cannot be persisted");
   assert.equal(await prisma.auditLog.count({ where: { eventType: "AUTH_SESSION_CLEANUP", resource: "session" } }), cleanupAuditCount,
     "a failed cleanup transaction must not leave a success audit event");
 });
