@@ -40,11 +40,11 @@ test("recovery-code consumption is categorized as security and stores only a saf
   assert.equal(JSON.stringify(data).includes("Recovery code:"), false);
 });
 
-test("maintenance audit writes fail closed and recent-audit paging has a total order", () => {
+test("session cleanup is audited transactionally and recent-audit paging has a total order", () => {
   const cleanup = readFileSync(new URL("./cleanup-sessions.ts", import.meta.url), "utf8");
   const recent = readFileSync(new URL("./audit-recent.ts", import.meta.url), "utf8");
-  assert.match(cleanup, /await writeAuditLogRequired\(/u, "session cleanup must surface a failed required audit insert");
-  assert.doesNotMatch(cleanup, /await writeAuditLog\(/u, "maintenance cleanup must not swallow the audit failure");
+  assert.match(cleanup, /cleanupInactiveAuthenticationData\(/u, "session and rate-limit cleanup must use their atomic audited operation");
+  assert.doesNotMatch(cleanup, /writeAuditLog(?:Required)?\(/u, "the command must not audit after committing cleanup operations");
   assert.match(recent, /orderBy:\s*\[\s*\{\s*createdAt:\s*"desc"\s*\},\s*\{\s*id:\s*"desc"\s*\}\s*\]/u,
     "equal-timestamp audit rows need a unique ID tie-breaker for stable recent ordering");
 });

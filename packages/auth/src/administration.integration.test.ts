@@ -19,7 +19,7 @@ import {
   verifySecurityElevation
 } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
-import { cleanupInactiveSessions, hashAuditSessionReference, hashPassword, verifyPassword } from "./index";
+import { cleanupInactiveAuthenticationDataInTransaction, cleanupInactiveSessions, hashAuditSessionReference, hashPassword, verifyPassword } from "./index";
 import { createTotpSecret, generateNumericCode, generateRecoveryCode, hashEmailAddress, hashRecoveryCode, hashSecurityCode, startLoginCeremony, verifyLoginEmailCode } from "./security";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { boundedRaceWait, holdAdminUserRow, isExpectedRecoveryRaceRejection } from "./admin-credential-recovery-race-fixture";
@@ -1431,6 +1431,28 @@ test("session cleanup preserves elevation history but the orphan cannot authoriz
   assert.equal(await hasActiveSecurityElevation(admin.actor.id, admin.sessionId, "ADMIN_RECOVERY_REGENERATE", now), false);
   await assert.rejects(prisma.$transaction((transaction) => requireSecurityElevationInTransaction(transaction, admin.actor.id, admin.sessionId, "ADMIN_RECOVERY_REGENERATE", now)), AdministrationMutationError);
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "AUTH_SESSION_CLEANUP" } }), auditCount);
+});
+
+test("session cleanup rolls back deletions when its required audit insert fails", integrationOptions, async () => {
+  const admin = await setupAdmin();
+  const now = new Date();
+  const cleanupAuditCount = await prisma.auditLog.count({ where: { eventType: "AUTH_SESSION_CLEANUP", resource: "session" } });
+  await prisma.session.update({ where: { id: admin.sessionId }, data: { expiresAt: new Date(now.getTime() - 1) } });
+
+  await assert.rejects(prisma.$transaction(async (transaction) => {
+    const auditCreate = transaction.auditLog.create;
+    transaction.auditLog.create = (async () => { throw new Error("synthetic audit persistence failure"); }) as typeof auditCreate;
+    try {
+      await cleanupInactiveAuthenticationDataInTransaction(transaction, now);
+    } finally {
+      transaction.auditLog.create = auditCreate;
+    }
+  }), /synthetic audit persistence failure/u);
+
+  assert.ok(await prisma.session.findUnique({ where: { id: admin.sessionId } }),
+    "the expired session must remain when its cleanup audit cannot be persisted");
+  assert.equal(await prisma.auditLog.count({ where: { eventType: "AUTH_SESSION_CLEANUP", resource: "session" } }), cleanupAuditCount,
+    "a failed cleanup transaction must not leave a success audit event");
 });
 
 test("demoted admins cannot use active elevation or regenerate administrative codes", integrationOptions, async () => {

@@ -337,7 +337,12 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
     if (changed.count !== 1) throw FAILURE;
     await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_TOTP_VERIFIED", result: "SUCCESS", resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(requestId) } });
     await afterProof(tx, requestId, verificationNow);
-  }, { isolationLevel: "Serializable" });
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
+    // A concurrent factor rotation can invalidate this serializable snapshot;
+    // expose the same generic denial used for other stale recovery proofs.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") throw FAILURE;
+    throw error;
+  });
 }
 
 export async function startRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, expectedRole: AccountRecoveryRole, host = "portal.biel.dev.br") {

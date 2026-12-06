@@ -132,7 +132,7 @@ test("native Hub admin/account denials bound preauth session reads and audit wri
   let lookups = 0;
   let auditWrites = 0;
   let releaseLookup!: () => void;
-  let lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+  const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
   let releaseAudit!: () => void;
   let auditGate = new Promise<void>((resolve) => { releaseAudit = resolve; });
   const headers = new Headers({ host: "hub.example.invalid", origin: "https://untrusted.invalid" });

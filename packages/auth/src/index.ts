@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { hash, verify } from "@node-rs/argon2";
 import { prisma, type Prisma } from "@virki/database";
+import { writeAuditLogInTransaction as writeAuditLogInTransactionInternal } from "./audit";
 import { SESSION_COOKIE_NAME, SESSION_TTL_SECONDS } from "./constants";
 import { createLoginAccountRateLimitIdentifierHash, createLoginAttemptRateLimitIdentifierHash, createLoginRateLimitIdentifierHash, createRateLimitIdentifierHash, getLoginRateLimitRefundState, isTrustedClientAddress, scopeLoginRateLimitEmail } from "./rate-limit-config";
 
@@ -266,8 +267,32 @@ export async function clearLoginRateLimit(identifier: string): Promise<void> {
   });
 }
 
-export async function cleanupExpiredLoginRateLimits(now = new Date()): Promise<number> {
-  return pruneExpiredLoginRateLimits(now);
+export async function cleanupExpiredLoginRateLimits(now = new Date(), transaction?: Prisma.TransactionClient): Promise<number> {
+  return pruneExpiredLoginRateLimits(now, transaction);
+}
+
+export async function cleanupInactiveAuthenticationData(now = new Date()): Promise<{ deletedCount: number; deletedRateLimitCount: number }> {
+  return prisma.$transaction((transaction) => cleanupInactiveAuthenticationDataInTransaction(transaction, now));
+}
+
+export async function cleanupInactiveAuthenticationDataInTransaction(
+  transaction: Prisma.TransactionClient,
+  now = new Date()
+): Promise<{ deletedCount: number; deletedRateLimitCount: number }> {
+  const deletedCount = await cleanupInactiveSessions(now, transaction);
+  const deletedRateLimitCount = await pruneExpiredLoginRateLimits(now, transaction);
+  // Keep deletions and their required audit in one transaction so an audit
+  // persistence failure cannot leave an unrecorded cleanup committed.
+  if (deletedCount > 0 || deletedRateLimitCount > 0) {
+    await writeAuditLogInTransactionInternal(transaction, {
+      eventType: "AUTH_SESSION_CLEANUP",
+      result: "SUCCESS",
+      resource: "session",
+      message: "Inactive sessions cleaned up.",
+      metadata: { source: "sessions-cleanup", deletedCount, deletedRateLimitCount }
+    });
+  }
+  return { deletedCount, deletedRateLimitCount };
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -557,8 +582,9 @@ export async function revokeSessionToken(token: string): Promise<number> {
   return result.count;
 }
 
-export async function cleanupInactiveSessions(now = new Date()): Promise<number> {
-  const result = await prisma.session.deleteMany({
+export async function cleanupInactiveSessions(now = new Date(), transaction?: Prisma.TransactionClient): Promise<number> {
+  const client = transaction ?? prisma;
+  const result = await client.session.deleteMany({
     where: {
       OR: [
         { expiresAt: { lt: now } },
@@ -578,10 +604,11 @@ function getRateLimitWindowResetAt(windowStartedAt: Date): Date {
   return new Date(windowStartedAt.getTime() + LOGIN_RATE_LIMIT_WINDOW_MS);
 }
 
-async function pruneExpiredLoginRateLimits(now: Date): Promise<number> {
+async function pruneExpiredLoginRateLimits(now: Date, transaction?: Prisma.TransactionClient): Promise<number> {
   // Maintenance only: never run a full-table cleanup in a login request.
   // Bounded scans avoid holding an auth request behind unrelated expired entries.
-  const candidates = await prisma.loginRateLimit.findMany({
+  const client = transaction ?? prisma;
+  const candidates = await client.loginRateLimit.findMany({
     where: { expiresAt: { lte: now } },
     select: { identifierHash: true },
     orderBy: { identifierHash: "asc" },
@@ -589,11 +616,14 @@ async function pruneExpiredLoginRateLimits(now: Date): Promise<number> {
   });
   let deleted = 0;
   for (const { identifierHash } of candidates) {
-    deleted += await prisma.$transaction(async (transaction) => {
-      await lockLoginRateLimitIdentifier(transaction, identifierHash);
-      const result = await transaction.loginRateLimit.deleteMany({ where: { identifierHash, expiresAt: { lte: now } } });
+    const removeCandidate = async (currentTransaction: Prisma.TransactionClient) => {
+      await lockLoginRateLimitIdentifier(currentTransaction, identifierHash);
+      const result = await currentTransaction.loginRateLimit.deleteMany({ where: { identifierHash, expiresAt: { lte: now } } });
       return result.count;
-    });
+    };
+    deleted += transaction
+      ? await removeCandidate(transaction)
+      : await prisma.$transaction(removeCandidate);
   }
   return deleted;
 }

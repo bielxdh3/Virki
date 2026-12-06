@@ -128,7 +128,7 @@ test("real PostgreSQL: concurrent recovery workers wait on the owner and both ho
 
   const race = holdAdminUserRow(owner.id, lockObserver);
   let attempts: Promise<PromiseSettledResult<{ requestId: string }>[]> | undefined;
-  let observedWaiters: number[] = [];
+  let observedWaiters!: number[];
   try {
     const holderPid = await race.acquiredPid();
     const retryAt = new Date(initialTime.getTime() + 61_000);
