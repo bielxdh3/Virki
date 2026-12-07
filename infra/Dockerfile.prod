@@ -1,4 +1,4 @@
-FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS build
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS build
 
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -60,7 +60,7 @@ LABEL org.opencontainers.image.revision="${VIRKI_BUILD_REVISION}" \
 USER node:node
 CMD ["npm", "run", "prisma:migrate:deploy"]
 
-FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS production-dependencies
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS production-dependencies
 WORKDIR /app
 COPY package*.json ./
 COPY apps/public-site/package*.json ./apps/public-site/
@@ -72,7 +72,7 @@ COPY packages/oidc-node/package*.json ./packages/oidc-node/
 COPY vendor/prisma-config-6.19.3/ ./vendor/prisma-config-6.19.3/
 RUN npm ci --omit=dev --omit=peer --omit=optional --ignore-scripts --no-audit
 
-FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS production
+FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS production
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
