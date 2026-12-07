@@ -16,6 +16,7 @@ import {
 } from "./production-compose.mjs";
 import {
   parseVerifierArguments,
+  runRevisionVerification,
   verifyServiceRevisions,
 } from "./verify-production-revision.mjs";
 
@@ -56,7 +57,7 @@ test("production command and verifier parsers enforce bounded allowlists", () =>
   expectCode(() => parseProductionCommand(["down"]), "ARGUMENT_INVALID");
   expectCode(() => parseProductionCommand(["up", "--verbose"]), "ARGUMENT_INVALID");
 
-  assert.deepEqual(parseVerifierArguments([]), { expectedRevision: null });
+  expectCode(() => parseVerifierArguments([]), "REVISION_MISSING");
   assert.deepEqual(parseVerifierArguments(["--expected", validRevision]), {
     expectedRevision: validRevision,
   });
@@ -64,6 +65,15 @@ test("production command and verifier parsers enforce bounded allowlists", () =>
     expectedRevision: validRevision,
   });
   expectCode(() => parseVerifierArguments(["--revision", validRevision]), "ARGUMENT_INVALID");
+});
+
+test("revision verifier refuses to derive production target from the local checkout", () => {
+  let executed = false;
+  expectCode(() => runRevisionVerification([], () => {
+    executed = true;
+    return { status: 0, stdout: validRevision };
+  }), "REVISION_MISSING");
+  assert.equal(executed, false, "missing --expected must fail before consulting local Git");
 });
 
 test("legacy local production wrapper refuses to run on the development PC", () => {
