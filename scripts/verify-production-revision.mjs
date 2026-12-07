@@ -21,7 +21,7 @@ const composeArguments = [
 
 export function parseVerifierArguments(args) {
   if (args.length === 0) {
-    return { expectedRevision: null };
+    throw new ProductionRevisionError("REVISION_MISSING");
   }
 
   if (args.length === 1 && args[0].startsWith("--expected=")) {
@@ -117,25 +117,9 @@ export function verifyServiceRevisions({
   return { ok: valid, lines };
 }
 
-function resolveExpectedRevision(parsed, execute) {
-  if (parsed.expectedRevision) {
-    return parsed.expectedRevision;
-  }
-
-  const result = execute("git", ["rev-parse", "--verify", "HEAD"], {
-    cwd: repositoryRoot,
-  });
-  if (!commandSucceeded(result)) {
-    throw new ProductionRevisionError("COMMAND_FAILED");
-  }
-
-  return normalizeRevision(result.stdout.trim());
-}
-
 export function runRevisionVerification(args, execute = runCommand) {
   const parsed = parseVerifierArguments(args);
-  const expectedRevision = resolveExpectedRevision(parsed, execute);
-  return verifyServiceRevisions({ expectedRevision, execute });
+  return verifyServiceRevisions({ expectedRevision: parsed.expectedRevision, execute });
 }
 
 function isMainModule() {
