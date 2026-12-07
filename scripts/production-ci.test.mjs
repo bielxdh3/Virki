@@ -708,8 +708,8 @@ test("CI and CodeQL run on stacked cdx pull requests while production builds rem
 
 test("CodeQL analysis stays read-only and preserves SARIF for later trusted publication", () => {
   assert.match(codeqlWorkflow, /uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1/u);
-  assert.match(codeqlWorkflow, /uses: github\/codeql-action\/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4\.39\.4/u);
-  assert.match(codeqlWorkflow, /uses: github\/codeql-action\/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4\.39\.4/u);
+  assert.match(codeqlWorkflow, /uses: github\/codeql-action\/init@915412ff23e8b7659517e607487dbeae018f2934 # v4\.39\.5/u);
+  assert.match(codeqlWorkflow, /uses: github\/codeql-action\/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4\.39\.5/u);
   assert.doesNotMatch(codeqlWorkflow, /uses: [^\s]+@v\d/u);
   assert.match(codeqlWorkflow, /queries: security-extended/u);
   assert.match(codeqlWorkflow, /output: codeql-results[\s\S]*?upload: never/u);
