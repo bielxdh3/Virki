@@ -11,14 +11,14 @@ Keep findings evidence-based and scoped. Do not print secrets or private product
 
 1. Public page and unauthenticated protocol metadata.
 2. USER portal session and explicit project grant.
-3. ADMIN Cloudflare Access assertion and Virki ADMIN session.
+3. ADMIN perimeter selected by mode: Cloudflare Access assertion in `access` mode, or Virki ADMIN authentication in `native` mode.
 4. External relying application and its own local session.
 5. Private Compose network, database, and remote production host.
 
 ## Review checklist
 
 - Unknown hosts and anonymous protected routes fail closed.
-- ADMIN routes verify the Access JWT and Virki role server-side; missing or invalid Access is forbidden.
+- ADMIN routes enforce the selected perimeter and Virki role server-side: `access` mode requires a valid Access JWT; `native` mode must not add a second external Access gate and still requires Virki authentication and authorization.
 - USER access never inherits an ADMIN-only Access policy.
 - Session values are opaque, hashed at rest, host-only in cookies, revocable, and absent from logs.
 - Mutable actions enforce CSRF and fresh proof where required.
@@ -29,7 +29,7 @@ Keep findings evidence-based and scoped. Do not print secrets or private product
 - Public site exposes no private account, project, audit, or operational data.
 - Docker publishes only intended loopback ports; database and issuer stay private.
 - Production migrations have a verified backup/restore path and exact source revision.
-- Production operations do not touch deManage, remove persistent data, expose ports, or weaken Access.
+- Production operations do not touch deManage, remove persistent data, expose ports, or bypass or weaken Cloudflare Access while the ADMIN perimeter is in `access` mode.
 
 ## Output
 
