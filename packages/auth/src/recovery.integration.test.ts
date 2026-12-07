@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
 import { provisionInvitedUserAccount } from "./account-invitation";
 import { hashAuditIdentifier } from "./audit";
 import { decryptEmailPayload, renderEmailMessage } from "./email";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
+import { startMultiMethodRecovery, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import {
   approveAccountRecovery,
   consumeApprovedAccountRecovery,
+  createTotpSecret,
+  encryptTotpSecret,
   generateRecoveryCode,
   getAccountRecoveryRequestId,
   getAccountRecoveryState,
@@ -26,6 +29,27 @@ import { hashPassword, lockRateLimitIdentifierInTransaction, verifyPassword } fr
 // transactions contend for the three connections in the application pool.
 const lockObserver = new PrismaClient();
 after(async () => { await Promise.all([prisma.$disconnect(), lockObserver.$disconnect()]); });
+
+function totpAt(secret: string, at: Date): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const character of secret) {
+    buffer = (buffer << 5) | alphabet.indexOf(character);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((buffer >>> (bits - 8)) & 255);
+      bits -= 8;
+      buffer &= (1 << bits) - 1;
+    }
+  }
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at.getTime() / 30_000)));
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(counter).digest();
+  const offset = digest[digest.length - 1]! & 15;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
 
 async function openLatestRecovery(email: string, now: Date, role: "USER" | "ADMIN" = "USER") {
   const emails = (await queuedEmails(email)).filter((message) => message.kind === "ACCOUNT_RECOVERY");
@@ -140,6 +164,69 @@ test("ADMIN normal-account recovery revokes login TOTP while preserving its dist
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id }, select: { status: true } })).status, "REVOKED");
   assert.equal(await prisma.recoveryCode.count({ where: { userId: owner.id, codeHash: retainedCodeHash } }), 0);
   assert.equal(await prisma.administrativeCredential.count({ where: { userId: owner.id, status: "ACTIVE" } }), 1);
+});
+
+test("real PostgreSQL: recovery TOTP is rechecked against the factor after a User-lock wait", integrationOptions, async () => {
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ label: "recovery-totp-lock-race", totpSecret: secret });
+  const now = new Date();
+  const request = await startMultiMethodRecovery(owner.email, "USER",
+    { proofs: ["EMAIL", "TOTP"], adminReview: false }, "pt-BR", now, uniqueTrustedSource());
+  const challenge = (await queuedEmails(owner.email)).filter((message) => message.kind === "ACCOUNT_RECOVERY").at(-1)?.code;
+  assert.match(challenge ?? "", /^\d{6}$/u);
+  await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, challenge!, "USER", now);
+
+  const nextStepTime = new Date((Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1_000);
+  const staleCode = totpAt(secret, nextStepTime);
+  let rotatedSecret = createTotpSecret();
+  const nearbySteps = [-90_000, -60_000, -30_000, 0, 30_000, 60_000, 90_000];
+  for (let attempt = 0; nearbySteps.some((offset) => totpAt(rotatedSecret, new Date(nextStepTime.getTime() + offset)) === staleCode); attempt += 1) {
+    assert.ok(attempt < 5, "fixture secrets must produce a distinct code for the nearby verification steps");
+    rotatedSecret = createTotpSecret();
+  }
+  const rotatedCiphertext = encryptTotpSecret(rotatedSecret);
+
+  let signalLocked!: () => void;
+  const locked = new Promise<void>((resolve) => { signalLocked = resolve; });
+  let releaseHolder!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseHolder = resolve; });
+  let holderPid = 0;
+  const holder = prisma.$transaction(async (transaction) => {
+    const rows = await transaction.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid()::int AS pid`;
+    holderPid = rows[0]!.pid;
+    await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${owner.id} FOR UPDATE`;
+    signalLocked();
+    await gate;
+    await transaction.totpFactor.update({ where: { userId: owner.id }, data: {
+      secretCiphertext: rotatedCiphertext, keyVersion: { increment: 1 }, lastUsedStep: null
+    } });
+  }, { timeout: 30_000 });
+  await locked;
+  const staleAttempt = verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, staleCode, "USER");
+  let waitError: unknown;
+  try { await waitForBlockedPostgresQuery(holderPid, 'FROM "User"'); }
+  catch (error) { waitError = error; }
+  finally { releaseHolder(); }
+  await holder;
+
+  await assert.rejects(staleAttempt, /Security mutation rejected/u,
+    "a TOTP proof captured before the lock must fail after the factor changes while the attempt waits");
+  if (waitError) throw waitError;
+  const afterStaleAttempt = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
+  assert.equal(afterStaleAttempt.status, "PENDING");
+  assert.equal(afterStaleAttempt.recoveryTotpVerifiedAt, null, "the stale proof must not approve or partially mark the recovery");
+  assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id } })).lastUsedStep, null,
+    "the rejected stale proof must not consume the rotated factor's TOTP step");
+  const auditRows = await prisma.auditLog.findMany({ where: { eventType: "ACCOUNT_RECOVERY_TOTP_VERIFIED" }, select: { metadata: true } });
+  const requestRef = hashAuditIdentifier(request.requestId);
+  assert.equal(auditRows.filter((row) => (row.metadata as { requestRef?: string } | null)?.requestRef === requestRef).length, 0,
+    "a rejected stale proof must not leave a success audit event");
+
+  await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken,
+    totpAt(rotatedSecret, new Date()), "USER", new Date());
+  const accepted = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
+  assert.equal(accepted.status, "APPROVED", "the current TOTP factor must remain usable after the stale proof is rejected");
+  assert.ok(accepted.recoveryTotpVerifiedAt);
 });
 
 test("concurrent anonymous recovery requests cannot race past a live invitation", integrationOptions, async () => {

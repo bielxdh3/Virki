@@ -142,6 +142,9 @@ test("ADMIN email recovery refuses mismatched confirmation before consuming the 
   );
   assert.ok(mismatch, "the new ADMIN password must be confirmed server-side");
   assert.ok(mismatch.end < operation.pos, "mismatch must never consume the email proof");
+  assert.ok(nodesWithin(mismatch.thenStatement, ts.isReturnStatement).some((statement) =>
+    statement.expression?.getText(sourceFile) === '{ status: "password-mismatch" }'
+  ), "mismatched confirmation must return the discriminating password-mismatch result");
 });
 
 test("ADMIN TOTP recovery confirms password and uses authenticated hub mutation guard before any credential write", () => {

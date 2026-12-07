@@ -26,9 +26,9 @@ test("real request context propagates only generated identifiers and safe route 
 });
 
 test("request metadata ignores forwarding, cookies and caller correlation headers", () => {
-  const metadata = createAuditRequestMetadata(new Headers({ "x-request-id": "spoof", "cf-connecting-ip": "203.0.113.1", "x-forwarded-for": "203.0.113.2", cookie: "synthetic" }), "hub-login");
+  const metadata = createAuditRequestMetadata(new Headers({ "x-request-id": "c2245041-0904-4fa1-a6a8-053df5241d90", "cf-connecting-ip": "203.0.113.1", "x-forwarded-for": "203.0.113.2", cookie: "synthetic" }), "hub-login");
   assert.equal(metadata.requestId, undefined);
-  assert.doesNotMatch(JSON.stringify(metadata), /203\.0\.113|spoof|synthetic/u);
+  assert.doesNotMatch(JSON.stringify(metadata), /203\.0\.113|c2245041-0904-4fa1-a6a8-053df5241d90|synthetic/u);
 });
 
 test("presentation uses Porto Velho UTC minus four independent of host zone", () => {

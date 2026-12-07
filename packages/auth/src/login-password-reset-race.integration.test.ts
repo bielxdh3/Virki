@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { prisma } from "@virki/database";
+import { prisma, PrismaClient } from "@virki/database";
 import { authenticateUserWithRateLimit, hashPassword } from "./index";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { startLoginCeremony } from "./security";
 
-after(() => prisma.$disconnect());
+const lockObserver = new PrismaClient();
+after(async () => { await Promise.all([prisma.$disconnect(), lockObserver.$disconnect()]); });
 
-test("ADMIN login rejects a password verified before a committed normal-password reset", integrationOptions, async () => {
+async function waitForBlockedLoginUserLock(blockerPid: number): Promise<void> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const blocked = await lockObserver.$queryRaw<Array<{ waiters: number }>>`
+      SELECT count(*)::int AS waiters
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND wait_event_type = 'Lock'
+        AND pg_blocking_pids(pid) @> ARRAY[${blockerPid}]::integer[]
+        AND query LIKE '%FROM "User"%'
+        AND query LIKE '%FOR UPDATE%'
+    `;
+    if ((blocked[0]?.waiters ?? 0) > 0) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("Login ceremony did not physically wait on the held User row.");
+}
+
+test("real PostgreSQL: stale ADMIN login waits for and rejects a committed password reset", integrationOptions, async () => {
   const admin = await createTestUser({ role: "ADMIN", label: "login-reset-race" });
   const source = "203.0.113.231";
   const verified = await authenticateUserWithRateLimit(admin.email, admin.password, new Date(), source, "ADMIN");
@@ -15,19 +34,33 @@ test("ADMIN login rejects a password verified before a committed normal-password
 
   const replacement = "new-normal-admin-password-for-reset-race";
   const replacementHash = await hashPassword(replacement);
-  // Commit the same account-row password rotation and login-proof invalidation
-  // used by normal-password recovery in the gap before startLoginCeremony.
-  await prisma.$transaction(async (transaction) => {
+  let signalLocked!: () => void;
+  const locked = new Promise<void>((resolve) => { signalLocked = resolve; });
+  let releaseHolder!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseHolder = resolve; });
+  let holderPid = 0;
+  const holder = prisma.$transaction(async (transaction) => {
+    const rows = await transaction.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid()::int AS pid`;
+    holderPid = rows[0]!.pid;
     await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${admin.id} FOR UPDATE`;
+    signalLocked();
+    await gate;
+    // Apply the real reset while holding the row lock, then commit before the
+    // waiting login can perform its in-transaction password recheck.
     await transaction.user.update({ where: { id: admin.id }, data: { passwordHash: replacementHash, secondFactorMethod: "EMAIL" } });
     await transaction.deviceChallenge.updateMany({ where: { userId: admin.id, status: { in: ["PENDING", "VERIFIED"] } }, data: { status: "REVOKED" } });
     await transaction.session.updateMany({ where: { userId: admin.id, revokedAt: null }, data: { revokedAt: new Date() } });
-  });
+  }, { timeout: 30_000 });
+  await locked;
+  const staleAttempt = startLoginCeremony(admin.id, undefined, "pt-BR", new Date(), false, "ADMIN", source, "REGISTERED", admin.password);
+  let waitError: unknown;
+  try { await waitForBlockedLoginUserLock(holderPid); }
+  catch (error) { waitError = error; }
+  finally { releaseHolder(); }
+  await holder;
 
-  await assert.rejects(
-    startLoginCeremony(admin.id, undefined, "pt-BR", new Date(), false, "ADMIN", source, "REGISTERED", admin.password),
-    "a stale password may not create a fresh email MFA ceremony after the password reset"
-  );
+  await assert.rejects(staleAttempt, "a stale password must be rechecked and rejected after the held account row is released");
+  if (waitError) throw waitError;
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: admin.id } }), 0);
   assert.equal(await prisma.session.count({ where: { userId: admin.id, revokedAt: null } }), 0);
 
