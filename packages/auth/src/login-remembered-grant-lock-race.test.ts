@@ -13,6 +13,7 @@ test("USER remembered grant expired during User lock cannot mint a password-only
   const verifiedAt = new Date(requestAt.getTime() - 60_000);
   let afterLock = requestAt;
   let mintedPasswordOnlySession = 0;
+  const lockOrder: string[] = [];
   const cookie = generateDeviceToken();
   const transaction = {
     user: { findUnique: async () => ({
@@ -20,10 +21,26 @@ test("USER remembered grant expired during User lock cannot mint a password-only
       displayName: "Test", emailVerifiedAt: verifiedAt, role: "USER", isActive: true,
       accountStatus: "ACTIVE", secondFactorMethod: "TOTP", totpFactor: { status: "ACTIVE" }
     }) },
-    $queryRaw: async () => {
-      // Simulates the real FOR UPDATE acquisition completing after the grant's deadline.
-      afterLock = new Date(expiresAt.getTime() + 1_000);
-      return [{ id: "user-grant-expired-at-lock" }];
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join("");
+      if (sql.includes('FROM "User"')) {
+        assert.match(sql, /"role"\s*=/u);
+        assert.match(sql, /::"UserRole"/u);
+        assert.match(sql, /"isActive"\s*=\s*TRUE/u);
+        assert.match(sql, /"accountStatus"\s*=\s*'ACTIVE'/u);
+        assert.match(sql, /FOR UPDATE/u);
+        assert.deepEqual(values, ["user-grant-expired-at-lock", "USER"], "the lock must target the active USER account");
+        lockOrder.push("user");
+        // Simulates the real FOR UPDATE acquisition completing after the grant's deadline.
+        afterLock = new Date(expiresAt.getTime() + 1_000);
+        return [{ id: "user-grant-expired-at-lock" }];
+      }
+      assert.match(sql, /FROM "TrustedDevice"/u);
+      assert.match(sql, /FOR UPDATE/u);
+      assert.deepEqual(lockOrder, ["user"], "the remembered device lock must follow the account lock");
+      lockOrder.push("trusted-device");
+      assert.equal(values[0], "user-grant-expired-at-lock");
+      return [];
     },
     trustedDevice: {
       updateMany: async () => ({ count: 0 }),
@@ -46,4 +63,5 @@ test("USER remembered grant expired during User lock cannot mint a password-only
   );
   assert.equal(result.kind, "CEREMONY", "the grant must be checked at the live post-lock clock, not the pre-lock request clock");
   assert.equal(mintedPasswordOnlySession, 0, "no password-only session may be minted after remembered-grant expiry");
+  assert.deepEqual(lockOrder, ["user", "trusted-device"]);
 });

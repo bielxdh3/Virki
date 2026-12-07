@@ -1,5 +1,5 @@
 import { createAuditRequestMetadata, getSessionByToken, hashAuditSessionReference, writeAuditLog, type AuditLogInput, type AuthenticatedSession } from "@virki/auth";
-import { writePreauthDenialAudit } from "./preauth-denial-audit";
+import { writeAdminAccountPreauthDenialAudit, writePreauthDenialAudit } from "./preauth-denial-audit";
 import { isNativeHubPerimeterEnabled } from "./hub-perimeter";
 import { getSurface } from "./surface";
 import { createBoundedDenialSessionLookup } from "./denial-session-lookup";
@@ -27,11 +27,10 @@ export async function writeLoginVerificationFailureAudit(
   });
 }
 
-// Fixed public login/recovery identifiers, logout Origin/CSRF and ADMIN passkey
-// Origin/invalid-CSRF after a bounded live session lookup. Only a verified ADMIN session
-// avoids the native Hub audit budget: a portal USER session cannot turn native
-// Hub Origin probes into unlimited AuditLog writes. Other protected guards may
-// reject Origin before session lookup and remain outside this source allowlist.
+// Fixed public login/recovery identifiers and native Hub admin/account guard
+// sources use separate bounded budgets so login traffic cannot starve admin
+// security denials. Only a verified ADMIN session uses the unsampled audit path;
+// a portal USER session cannot turn Hub Origin probes into unlimited writes.
 const PUBLIC_PREAUTH_DENIAL_SOURCES = new Set([
   "login-origin", "login-csrf", "login-factor-origin", "login-factor-csrf", "logout-origin", "logout-csrf", "admin-passkeys-origin", "admin-passkeys-csrf",
   "login-verification-origin", "login-verification-csrf",
@@ -40,11 +39,23 @@ const PUBLIC_PREAUTH_DENIAL_SOURCES = new Set([
   "account-recovery-passkey-start", "account-recovery-passkey-verify", "account-recovery-complete"
 ]);
 
+function isNativeHubAdminAccountDenialSource(source: string): boolean {
+  return /^(?:admin|account)(?:-|$)/u.test(source);
+}
+
+function isNativeHubPreauthDenialSource(requestHeaders: Pick<Headers, "get">, source: string): boolean {
+  const sourceIsPreauth = PUBLIC_PREAUTH_DENIAL_SOURCES.has(source) || isNativeHubAdminAccountDenialSource(source);
+  return sourceIsPreauth && getSurface(requestHeaders) === "hub" && isNativeHubPerimeterEnabled();
+}
+
 export async function recordSecurityDenial(requestHeaders: Pick<Headers, "get">, source: string, reason: "csrf" | "role" | "rejected" | "unavailable", session?: AuthenticatedSession | null): Promise<void> {
   const eventType: AuditLogInput["eventType"] = reason === "csrf" ? "CSRF_DENIED" : reason === "role" ? "AUTHORIZATION_DENIED" : "SECURITY_PROOF_REJECTED";
-  const bestEffortAudit = session?.user.role !== "ADMIN" && PUBLIC_PREAUTH_DENIAL_SOURCES.has(source) &&
-    getSurface(requestHeaders) === "hub" && isNativeHubPerimeterEnabled()
-    ? writePreauthDenialAudit : writeAuditLog;
+  const bestEffortAudit =
+    session?.user.role === "ADMIN" || !isNativeHubPreauthDenialSource(requestHeaders, source)
+      ? writeAuditLog
+      : isNativeHubAdminAccountDenialSource(source)
+        ? writeAdminAccountPreauthDenialAudit
+        : writePreauthDenialAudit;
   await bestEffortAudit({
     eventType, result: "DENIED", reason,
     actorUserId: session?.user.id,
@@ -55,15 +66,12 @@ export async function recordSecurityDenial(requestHeaders: Pick<Headers, "get">,
 }
 
 export async function recordSessionCsrfDenial(requestHeaders: Pick<Headers, "get">, source: string, sessionToken?: string): Promise<void> {
-  // Public native Hub logout Origin AND invalid-CSRF guards can run without
-  // authenticating a session. Both need bounded attribution; otherwise a
-  // plausible forged cookie would evade the PostgreSQL SELECT ceiling.
-  // Portal, Access, and protected ADMIN mutation guards stay unchanged.
-  const preauthOrigin =
-    (source === "logout-origin" || source === "logout-csrf" || source === "admin-passkeys-origin" || source === "admin-passkeys-csrf") &&
-    getSurface(requestHeaders) === "hub" && isNativeHubPerimeterEnabled();
+  // Native Hub admin/account guards reject Origin and CSRF before obtaining a
+  // trusted session. Bound both cookie attribution and denial persistence so
+  // forged session tokens cannot create unlimited reads or audit writes.
+  const boundedAttribution = isNativeHubPreauthDenialSource(requestHeaders, source);
   let session: AuthenticatedSession | null = null;
-  if (preauthOrigin) {
+  if (boundedAttribution) {
     session = await lookupDenialSession(sessionToken);
   } else if (sessionToken && /^[A-Za-z0-9_-]{43}$/u.test(sessionToken)) {
     try {

@@ -13,13 +13,24 @@ test("ADMIN login ceremony rechecks the current password after acquiring the acc
   const oldPassword = "previous-normal-admin-password";
   const replacementHash = await hashPassword("new-normal-admin-password");
   let reachedDeviceMutation = false;
+  const order: string[] = [];
   const transaction = {
     user: {
-      findUnique: async (query: { select: { passwordHash?: true } }) => query.select.passwordHash
-        ? { passwordHash: replacementHash }
-        : { id: userId, email: "admin@example.invalid", emailNormalized: "admin@example.invalid", emailVerifiedAt: new Date(), displayName: "Admin", role: "ADMIN", isActive: true, accountStatus: "ACTIVE", secondFactorMethod: "EMAIL", totpFactor: null }
+      findUnique: async (query: { select: { passwordHash?: true } }) => {
+        if (query.select.passwordHash) {
+          order.push("password-recheck");
+          return { passwordHash: replacementHash };
+        }
+        order.push("account-lookup");
+        return { id: userId, email: "admin@example.invalid", emailNormalized: "admin@example.invalid", emailVerifiedAt: new Date(), displayName: "Admin", role: "ADMIN", isActive: true, accountStatus: "ACTIVE", secondFactorMethod: "EMAIL", totpFactor: null };
+      }
     },
-    $queryRaw: async () => [{ id: userId }],
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      const sql = strings.join("");
+      assert.match(sql, /FROM "User"[\s\S]*FOR UPDATE/u, "the fresh password check must be protected by the account-row lock");
+      order.push("account-lock");
+      return [{ id: userId }];
+    },
     trustedDevice: { updateMany: async () => { reachedDeviceMutation = true; throw new Error("stale password reached device state"); } }
   };
   Object.defineProperty(prisma, "$transaction", {
@@ -33,4 +44,5 @@ test("ADMIN login ceremony rechecks the current password after acquiring the acc
     "the old password must fail at the live hash check before proof creation"
   );
   assert.equal(reachedDeviceMutation, false, "a stale password cannot mutate device state or mint a challenge");
+  assert.ok(order.indexOf("account-lock") < order.indexOf("password-recheck"), "the current password hash must be read after the account lock is acquired");
 });

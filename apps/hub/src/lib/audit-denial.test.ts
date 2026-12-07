@@ -118,3 +118,74 @@ test("CSRF denial attribution requires a live session lookup and skips missing c
     prisma.session.findUnique = originalSessionLookup;
   }
 });
+
+test("native Hub admin/account denials bound preauth session reads and audit writes", async () => {
+  type SessionCsrfDenialRecorder = (requestHeaders: Pick<Headers, "get">, source: string, sessionToken?: string) => Promise<void>;
+  const recordSessionCsrfDenial = (auditDenial as unknown as { recordSessionCsrfDenial?: SessionCsrfDenialRecorder }).recordSessionCsrfDenial;
+  assert.equal(typeof recordSessionCsrfDenial, "function");
+  if (!recordSessionCsrfDenial) return;
+
+  const originalMode = process.env.VIRKI_HUB_PERIMETER_MODE;
+  const originalHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const originalAuditCreate = prisma.auditLog.create;
+  const originalSessionLookup = prisma.session.findUnique;
+  let lookups = 0;
+  let auditWrites = 0;
+  let releaseLookup!: () => void;
+  const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+  let releaseAudit!: () => void;
+  let auditGate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+  const headers = new Headers({ host: "hub.example.invalid", origin: "https://untrusted.invalid" });
+  process.env.VIRKI_HUB_PERIMETER_MODE = "native";
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
+  prisma.session.findUnique = (async () => {
+    lookups += 1;
+    await lookupGate;
+    return null;
+  }) as unknown as typeof originalSessionLookup;
+  prisma.auditLog.create = (async () => {
+    auditWrites += 1;
+    await auditGate;
+    return {};
+  }) as unknown as typeof originalAuditCreate;
+
+  let work: Promise<void> | undefined;
+  try {
+    work = Promise.all(Array.from({ length: 24 }, (_, index) => recordSessionCsrfDenial(
+      headers,
+      index % 2 === 0 ? "admin-mutation" : "account-security",
+      `${"A".repeat(38)}${String(index).padStart(5, "0")}`
+    ))).then(() => undefined);
+    let completed = false;
+    await Promise.race([
+      work.then(() => { completed = true; }),
+      new Promise<void>((resolve) => setTimeout(resolve, 3_500))
+    ]);
+    assert.equal(completed, true, "bounded native Hub denial work must settle despite slow session and audit storage");
+    assert.equal(lookups, 8, "admin/account preauth attribution must retain the shared eight-query ceiling");
+
+    releaseLookup();
+    await work;
+    releaseAudit();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const before = auditWrites;
+    auditGate = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    await Promise.all(Array.from({ length: 24 }, (_, index) => recordSecurityDenial(
+      headers,
+      index % 2 === 0 ? "admin-mutation" : "account-security",
+      "csrf"
+    )));
+    assert.equal(auditWrites - before, 8, "the bounded preauth audit writer must cap slow writes at eight occupied slots");
+  } finally {
+    releaseLookup();
+    releaseAudit();
+    if (work) await Promise.allSettled([work]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    prisma.auditLog.create = originalAuditCreate;
+    prisma.session.findUnique = originalSessionLookup;
+    if (originalMode === undefined) delete process.env.VIRKI_HUB_PERIMETER_MODE;
+    else process.env.VIRKI_HUB_PERIMETER_MODE = originalMode;
+    if (originalHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = originalHostname;
+  }
+});

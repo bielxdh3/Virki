@@ -13,10 +13,14 @@ test("validates a signed Access JWT against its issuer, audience, and JWKS", asy
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response(JSON.stringify({ keys: [{ ...jwk, kid: keyId, use: "sig", alg: "RS256" }] }), {
+  let requestedUrl = "";
+  globalThis.fetch = (async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({ keys: [{ ...jwk, kid: keyId, use: "sig", alg: "RS256" }] }), {
     status: 200,
     headers: { "content-type": "application/json" }
-  })) as typeof fetch;
+    });
+  }) as typeof fetch;
 
   try {
     const token = await new SignJWT({})
@@ -34,6 +38,7 @@ test("validates a signed Access JWT against its issuer, audience, and JWKS", asy
     });
 
     assert.deepEqual(result, { allowed: true, required: true, status: "valid" });
+    assert.equal(requestedUrl, `${teamDomain}/cdn-cgi/access/certs`, "the JWT verifier must fetch the configured Cloudflare Access JWKS endpoint");
   } finally {
     globalThis.fetch = originalFetch;
   }

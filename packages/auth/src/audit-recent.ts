@@ -8,7 +8,7 @@ const MAX_LIMIT = 50;
 async function main() {
   const limit = getLimit();
   const logs = await prisma.auditLog.findMany({
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: limit,
     select: {
       createdAt: true,
