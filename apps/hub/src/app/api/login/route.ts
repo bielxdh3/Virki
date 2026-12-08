@@ -9,7 +9,7 @@ import {
   writeAuditLog,
   writeAuditLogRequired
 } from "@virki/auth";
-import { DEVICE_COOKIE_NAME, getLoginCeremonyFailureStage, startLoginCeremony } from "@virki/auth/security";
+import { DEVICE_COOKIE_NAME, getLoginCeremonyFailureStage } from "@virki/auth/security";
 import { CSRF_FORM_FIELD_NAME, validateCsrfToken } from "@virki/auth/csrf";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../lib/cloudflare-access";
 import { getSurface, getSurfaceBaseUrl, safeReturnTo, sameOriginFailureReason } from "../../../lib/surface";
@@ -18,6 +18,7 @@ import { createLoginResponseAfterRequiredAudit } from "../../../lib/login-audit"
 import { recordSecurityDenial } from "../../../lib/audit-denial";
 import { writePreauthDenialAudit } from "../../../lib/preauth-denial-audit";
 import { isNativeHubPerimeterEnabled } from "../../../lib/hub-perimeter";
+import { startPasswordVerifiedLoginCeremony } from "./login-ceremony";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
   const auditMetadata = createAuditRequestMetadata(request.headers, `${surface}-login`);
   const actorEmailHash = rateLimitIdentifier ? hashAuditEmail(rateLimitIdentifier) : undefined;
 
-  const requiredRole = surface === "hub" ? "ADMIN" : surface === "portal" ? "USER" : undefined;
+  const requiredRole = surface === "hub" ? "ADMIN" : "USER";
   const authentication = await authenticateUserWithRateLimit(email, password, new Date(), request.headers.get("cf-connecting-ip")?.trim(), requiredRole);
   const user = authentication.user;
 
@@ -91,18 +92,18 @@ export async function POST(request: Request) {
 
   let ceremony;
   try {
-    ceremony = await startLoginCeremony(
-      user.id,
-      readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME),
-      "pt-BR",
-      new Date(),
-      reauth,
-      requiredRole,
-      request.headers.get("cf-connecting-ip")?.trim(),
-      "REGISTERED",
-      surface === "hub" ? password : undefined,
-      () => new Date()
-    );
+    ceremony = await startPasswordVerifiedLoginCeremony({
+      userId: user.id,
+      deviceToken: readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME),
+      locale: "pt-BR",
+      now: new Date(),
+      forceFreshProof: reauth,
+      expectedRole: requiredRole,
+      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim(),
+      factorSelection: "REGISTERED",
+      verifiedLoginPassword: password,
+      proofClock: () => new Date()
+    });
   } catch (error) {
     await writeAuditLog({
       eventType: "AUTH_LOGIN_FAILURE",

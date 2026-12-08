@@ -477,7 +477,7 @@ export async function startLoginCeremony(
           // lock wait, before issuing an unchallenged password-only session.
           if (!isRememberedGrantActive(trusted, proofClock())) throw new SecurityMutationError();
           stage = "remembered-session-create";
-          const session = await createSessionInTransaction(transaction, userId, now);
+          const session = await createSessionInTransaction(transaction, userId, now, ["pwd"], deviceIdHash);
           // Session INSERT may itself wait for a lock. Roll back that insert
           // if the remembered proof expires before the transaction returns.
           if (!isRememberedGrantActive(trusted, proofClock())) throw new SecurityMutationError();
@@ -898,9 +898,25 @@ export async function revokeTrustedDevice(userId: string, deviceKey: string, ses
     const device = await transaction.trustedDevice.findFirst({ where: { deviceKey, userId }, select: { deviceIdHash: true } });
     const revoked = await transaction.trustedDevice.updateMany({ where: { deviceKey, userId, status: "TRUSTED" }, data: { status: "REVOKED", revokedAt: now, rememberedUntil: null, strongVerifiedAt: null } });
     if (!device || revoked.count !== 1) throw new SecurityMutationError();
+    await transaction.session.updateMany({
+      where: {
+        userId,
+        deviceIdHash: device.deviceIdHash,
+        revokedAt: null,
+        ...(session ? { id: { not: session.id } } : {})
+      },
+      data: { revokedAt: now }
+    });
     await revokeLoginChallenges(transaction, userId, device.deviceIdHash);
     await writeAuditLogInTransaction(transaction, { eventType: "TRUSTED_DEVICE_REVOKED", result: "SUCCESS", actorUserId: userId, resource: "identity.device", message: "Trusted device revoked.", metadata: { deviceRef: hashAuditIdentifier(deviceKey) } });
     await assertSecurityMutationSessionCurrent(transaction, userId, session);
+    if (session) {
+      const actorRevoked = await transaction.session.updateMany({
+        where: { id: session.id, userId, deviceIdHash: device.deviceIdHash, revokedAt: null },
+        data: { revokedAt: now }
+      });
+      if (actorRevoked.count !== 1) throw new SecurityMutationError();
+    }
   });
 }
 
@@ -1266,13 +1282,13 @@ async function consumeChallengeAndCreateSession(transaction: Prisma.TransactionC
   const consumed = await transaction.deviceChallenge.updateMany({ where: { id: challengeId, status: "VERIFIED", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
   if (consumed.count !== 1) throw new SecurityMutationError();
   if (rememberDevice) await establishRememberedLoginGrant(transaction, userId, deviceIdHash, now);
-  return createSessionInTransaction(transaction, userId, now, authenticationMethods);
+  return createSessionInTransaction(transaction, userId, now, authenticationMethods, deviceIdHash);
 }
 
-async function createSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, now: Date, authenticationMethods: string[] = ["pwd"]): Promise<CreatedLoginSession> {
+async function createSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, now: Date, authenticationMethods: string[] = ["pwd"], deviceIdHash?: string): Promise<CreatedLoginSession> {
   const token = generateSessionToken();
   const expiresAt = getSessionExpiresAt(now);
-  const session = await transaction.session.create({ data: { sessionKey: randomBytes(24).toString("base64url"), userId, tokenHash: hashSessionToken(token), authenticationMethods, expiresAt, createdAt: now }, select: { id: true } });
+  const session = await transaction.session.create({ data: { sessionKey: randomBytes(24).toString("base64url"), userId, tokenHash: hashSessionToken(token), deviceIdHash: deviceIdHash ?? null, authenticationMethods, expiresAt, createdAt: now }, select: { id: true } });
   return { id: session.id, userId, token, expiresAt };
 }
 

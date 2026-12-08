@@ -273,7 +273,9 @@ test("HTTP REGISTERED login preserves a password-only session for a remembered U
   assert.equal(issued.kind, "SESSION", "registered-factor selection must not cancel a valid remembered grant");
   if (issued.kind !== "SESSION") return;
   assert.equal(issued.deviceToken, cookie);
-  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: issued.session.id } })).authenticationMethods, ["pwd"]);
+  const createdSession = await prisma.session.findUniqueOrThrow({ where: { id: issued.session.id } });
+  assert.deepEqual(createdSession.authenticationMethods, ["pwd"]);
+  assert.equal(createdSession.deviceIdHash, hashDeviceToken(cookie));
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, status: { in: ["PENDING", "VERIFIED"] } } }), 0);
 });
 
