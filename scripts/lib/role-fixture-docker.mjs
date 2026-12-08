@@ -163,6 +163,7 @@ function expectedPostgresCreate(name, runId) {
   return [
     "create", "--name", name, "--network", `${name}-net`,
     "--network-alias", "postgres",
+    "--cpus=1", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=128",
     "--label", `${RUN_LABEL}=${runId}`,
     "--label", `${FIXTURE_LABEL}=${name}`,
     "--label", `${KIND_LABEL}=postgres`,
@@ -188,6 +189,7 @@ function expectedPostgresCreate(name, runId) {
 function expectedMigrationRun(name, fixture, runId, imageTag, command, databaseKey, retention = false) {
   return [
     "run", "--name", name, "--network", `${fixture}-net`,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
     "--label", `${RUN_LABEL}=${runId}`,
     "--label", `${FIXTURE_LABEL}=${fixture}`,
     "--label", `${KIND_LABEL}=migration-runner`,
@@ -212,6 +214,7 @@ const CONTAINER_FORMATS = new Set([
   `--format={{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}}`,
   "--format={{len .HostConfig.Binds}}",
   `--format={{.Name}}|{{index .Config.Labels "virki.role-test.run"}}|{{index .Config.Labels "virki.role-test.fixture"}}|{{index .Config.Labels "virki.role-test.kind"}}`,
+  "--format={{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.PidsLimit}}",
 ]);
 const NETWORK_FORMATS = new Set([
   `--format={{.Name}}|{{.Driver}}|{{.Internal}}|{{index .Labels "virki.role-test.run"}}|{{index .Labels "virki.role-test.fixture"}}`,
