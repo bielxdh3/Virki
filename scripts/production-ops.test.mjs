@@ -924,6 +924,12 @@ test("production Tunnel requires running, configured SMTP email-worker readiness
   assert.match(guard, /compose ps --all --quiet email-worker/u);
   assert.match(guard, /docker inspect --format [^\n]*\.State\.Status[^\n]*\.State\.Running[^\n]*\.State\.Restarting/u);
   assert.match(guard, /getEmailTransportStatus/u, "the actual worker transport validator must reject incomplete SMTP config");
+  assert.match(guard, /current_user.{0,160}virki_email_worker/su,
+    "production readiness must authenticate the configured worker database identity");
+  assert.match(guard, /session_user.{0,160}virki_email_worker/su,
+    "a role switch must not disguise a different login identity");
+  assert.match(guard, /prisma\.\$queryRawUnsafe\("SELECT current_user AS role, session_user AS session_role"\)/u,
+    "the database identity check must query through the worker's configured Prisma URL");
   const bashExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
   if (existsSync(bashExecutable)) {
     const fixture = `set -euo pipefail
@@ -931,6 +937,8 @@ compose() {
   if [[ "$*" == 'ps --all --quiet email-worker' ]]; then
     [[ "\${STUB_COMPOSE_FAIL:-0}" == 0 ]] || return 1
     printf '%s\\n' "\${STUB_WORKER_IDS:-}"
+  elif [[ "$1" == exec && "$2" == -T && "$3" == email-worker && "$*" == *'current_user'* ]]; then
+    [[ "\${STUB_DATABASE_ROLE:-}" == virki_email_worker ]]
   elif [[ "$1" == exec && "$2" == -T && "$3" == email-worker ]]; then
     [[ "\${STUB_SMTP_CONFIGURED:-0}" == 1 ]]
   else
@@ -954,8 +962,10 @@ assert_production_mail_worker_ready
       assert.equal(child.error, undefined, String(child.error));
       assert.equal(child.status, expectedStatus, `mail readiness result: ${child.stderr}`);
     };
-    const valid = { STUB_WORKER_IDS: "worker-a", STUB_DOCKER_IDENTITY: "virki-prod|email-worker|running|true|false|0", STUB_SMTP_CONFIGURED: "1" };
+    const valid = { STUB_WORKER_IDS: "worker-a", STUB_DOCKER_IDENTITY: "virki-prod|email-worker|running|true|false|0", STUB_DATABASE_ROLE: "virki_email_worker", STUB_SMTP_CONFIGURED: "1" };
     check(valid, 0);
+    check({ ...valid, STUB_DATABASE_ROLE: "virki_runtime" }, 79);
+    check({ ...valid, STUB_DATABASE_ROLE: "unavailable" }, 79);
     check({ ...valid, STUB_SMTP_CONFIGURED: "0" }, 79);
     for (const state of [
       "virki-prod|email-worker|restarting|false|true|2", "virki-prod|email-worker|exited|false|false|3",

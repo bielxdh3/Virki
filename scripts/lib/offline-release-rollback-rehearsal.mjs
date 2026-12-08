@@ -114,6 +114,7 @@ assert_health() {
   fi
 }
 assert_tunnel_running() { :; }
+reconcile_application_database_roles() { printf 'reconcile_application_database_roles\n' >> "$operations_log"; }
 `;
 
 /**
