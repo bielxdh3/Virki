@@ -45,6 +45,23 @@ export function getPublicOidcRateLimitEndpoint(method: string, path: string): Pu
   return null;
 }
 
+export function getPublicOidcRateLimitPlan(
+  method: string,
+  path: string
+): { endpoint: PublicOidcRateLimitEndpoint; sourceOnly: boolean } | null {
+  const endpoint = getPublicOidcRateLimitEndpoint(method, path);
+  if (endpoint) return { endpoint, sourceOnly: false };
+  const endpointForPath = getPublicOidcRateLimitEndpointPath(path);
+  return endpointForPath ? { endpoint: endpointForPath, sourceOnly: true } : null;
+}
+
+function getPublicOidcRateLimitEndpointPath(path: string): PublicOidcRateLimitEndpoint | null {
+  if (path === "/me") return "userinfo";
+  if (path === "/session/end" || path === "/session/end/confirm" || path === "/session/end/success") return "session-end";
+  if (/^\/auth\/[A-Za-z0-9_-]{8,80}$/u.test(path)) return "auth-action";
+  return null;
+}
+
 export function selectPublicOidcRateLimits(
   clientAddress: string,
   authenticatedSessionId: string | null,
