@@ -31,6 +31,7 @@ import { EMAIL_INPUT_MAX_LENGTH, readBoundedFormString } from "../../lib/action-
 import { parseRecoveryStartMethod, recoveryMethodFromPolicy, recoveryPolicyFromMethod, type RecoveryRequestMethod } from "./recovery-method-selection";
 import { hasRecoveryRestartConsent } from "./recovery-restart-consent";
 import { hasValidRecoveryActionCsrf, resolveRecoveryExpectedRole } from "./recovery-access";
+import { readActionFormRawString, readActionFormString } from "../../lib/action-input-limits";
 import type { RecoveryPasskeyStartState, RecoveryProofActionState } from "./recovery-proof-stage";
 
 export async function requestRecoveryAction(formData: FormData) {
@@ -479,11 +480,9 @@ async function requireRecoveryAccess(formData: FormData, csrfScope: string, requ
 }
 
 function read(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value.trim() : "";
+  return readActionFormString(formData, key);
 }
 
 function readRaw(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
+  return readActionFormRawString(formData, key);
 }

@@ -14,7 +14,7 @@ import { recordSecurityDenial, recordSessionCsrfDenial } from "../../../lib/audi
 import { getCurrentSession } from "../../../lib/auth";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../lib/cloudflare-access";
 import { getSurface, hasSameOrigin } from "../../../lib/surface";
-import { PASSWORD_INPUT_MAX_LENGTH, readBoundedFormString } from "../../../lib/action-input-limits";
+import { PASSWORD_INPUT_MAX_LENGTH, readActionFormString, readBoundedFormString } from "../../../lib/action-input-limits";
 import { completeRecoveryEmailRebind, isRecoveryEmailRebindSession, startRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
@@ -230,4 +230,4 @@ function securityMutationSession(session: { id: string; user: { role: string } }
   return { id: session.id, role: session.user.role };
 }
 
-function read(formData: FormData, key: string): string { const value = formData.get(key); return typeof value === "string" ? value.trim() : ""; }
+function read(formData: FormData, key: string): string { return readActionFormString(formData, key); }

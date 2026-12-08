@@ -8,6 +8,7 @@ import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "./cloudf
 import { getSurface, hasSameOrigin } from "./surface";
 import { isAdminRequestAllowed, isAdminRole, isHubAdminMutationSurface } from "./admin-policy";
 import { recordSecurityDenial, recordSessionCsrfDenial } from "./audit-denial";
+import { readActionFormRawString, readActionFormString } from "./action-input-limits";
 
 type AdminSession = NonNullable<Awaited<ReturnType<typeof getCurrentSession>>>;
 
@@ -34,11 +35,9 @@ function getAdminCsrfScope(source: string): string {
 }
 
 export function readFormString(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value.trim() : "";
+  return readActionFormString(formData, key);
 }
 
 export function readFormRawString(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
+  return readActionFormRawString(formData, key);
 }

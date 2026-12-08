@@ -77,6 +77,34 @@ test("shared Hub admin mutation guard attributes CSRF denials only after Access 
   assert.match(guard, /!session \|\| !isAdminRole\(session\.user\.role\)[\s\S]*recordSecurityDenial\(requestHeaders, source, "role", session\)[\s\S]*forbidden\(\)/u);
 });
 
+test("generic action readers apply the shared field cap to trimmed and raw strings", () => {
+  assert.match(adminMutation, /return readActionFormString\(formData, key\);/u);
+  assert.match(adminMutation, /return readActionFormRawString\(formData, key\);/u);
+  assert.match(recovery, /function read\(formData: FormData, key: string\): string\s*\{\s*return readActionFormString\(formData, key\);/u);
+  assert.match(recovery, /function readRaw\(formData: FormData, key: string\): string\s*\{\s*return readActionFormRawString\(formData, key\);/u);
+  assert.match(accountSecurity, /function read\(formData: FormData, key: string\): string\s*\{\s*return readActionFormString\(formData, key\);/u);
+});
+
+test("account and connection state mutations validate bounded booleans after authorization before writing", () => {
+  const accountState = guardBranch(admin, "export async function setAccountStateAction", "export async function grantProjectAccessAction");
+  assertInOrder(accountState, [
+    'requireAdminMutation(formData, "admin-account-state")',
+    'requireSecurityElevation(actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE")',
+    'readBoundedFormBoolean(formData, "enabled")',
+    'if (enabled === null) throw new Error("Invalid account state input.")',
+    "prisma.$transaction(async (transaction) => {"
+  ]);
+
+  const connectionState = guardBranch(admin, "export async function setProjectConnectionEnabledAction", "export async function deleteProjectConnectionAction");
+  assertInOrder(connectionState, [
+    'requireAdminMutation(formData, "admin-project-connection-state")',
+    'requireSecurityElevation(actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE")',
+    'readBoundedFormBoolean(formData, "enabled")',
+    'if (enabled === null) throw new Error("Invalid connection state input.")',
+    "prisma.$transaction(async (transaction) => {"
+  ]);
+});
+
 test("logout CSRF failures use validated-cookie attribution and an explicit 403 response", () => {
   const denial = guardBranch(logout, "if (!csrfResult.valid)", "const currentSession");
   assert.match(denial, /recordSessionCsrfDenial\(request\.headers, "logout-csrf", sessionToken\)/u);
