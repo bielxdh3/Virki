@@ -242,6 +242,7 @@ test("revision verifier safely categorizes missing, malformed, absent, and misma
         hub: "not-a-revision",
         "oidc-issuer": "not-a-revision",
         "session-cleanup": unexpectedRevision,
+        "audit-maintenance": unexpectedRevision,
         "email-worker": unexpectedRevision,
       },
       [],
@@ -253,6 +254,7 @@ test("revision verifier safely categorizes missing, malformed, absent, and misma
   assert.ok(result.lines.includes("hub: label malformed"));
   assert.ok(result.lines.includes("oidc-issuer: label malformed"));
   assert.ok(result.lines.includes("session-cleanup: mismatch"));
+  assert.ok(result.lines.includes("audit-maintenance: mismatch"));
   assert.ok(result.lines.includes("email-worker: mismatch"));
   assert.equal(result.lines.join("\n").includes(unexpectedRevision), false);
 

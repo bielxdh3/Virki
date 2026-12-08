@@ -77,7 +77,7 @@ The deploy command creates a `git archive` from that exact commit with Git repla
 | `node scripts/production-remote.mjs maintenance-on` | Stop public, Hub, OIDC, worker, and Tunnel services while leaving PostgreSQL and its persistent volume available. |
 | `node scripts/production-remote.mjs maintenance-off` | Resume only with the current verified backup and schema, plus a VERIFIED migration integrity checkpoint if live migrations began. |
 | `npm run audit:recent` | Return a sanitized count of recent audit rows. |
-| `npm run audit:cleanup` | Run audit retention cleanup. |
+| `npm run audit:cleanup` | Run audit retention cleanup once; production also runs the dedicated audit-maintenance worker daily. |
 | `npm run sessions:cleanup` | Remove expired sessions. |
 
 The remote operator wrapper enforces exact-source and the full exact-SHA CI/CodeQL/SARIF-artifact gate for its read and write commands. Standalone preflight applies that same gate before contacting SSH. State-changing commands take an exclusive `flock` on a mode-`0600` lock under the pre-provisioned production root, so deploy, source installation, activation, maintenance, backups, and service operations run one at a time. A deploy transfers its archive first, then stages that source and completes backup validation, migration, activation, and health checks under one remote lock. Preflight confirms `flock` is available. Starting an accepted source whose release is not already active fails before it stops the Tunnel or application services. Maintenance commands stop or resume the Cloudflare Tunnel connector with the app; they do not alter Cloudflare DNS, Tunnel routes, or Access policies.

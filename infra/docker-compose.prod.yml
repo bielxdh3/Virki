@@ -164,7 +164,7 @@ services:
   audit-maintenance:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
     pull_policy: never
-    profiles: ["maintenance"]
+    restart: unless-stopped
     user: node:node
     read_only: true
     cap_drop: [ALL]
@@ -178,7 +178,7 @@ services:
       NODE_ENV: production
       DATABASE_URL: ${AUDIT_MAINTENANCE_DATABASE_URL:?AUDIT_MAINTENANCE_DATABASE_URL must be set in local .env}
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-180}
-    command: npm run audit:cleanup --workspace @virki/auth
+    command: ["sh", "-c", "while true; do npm run audit:cleanup --workspace @virki/auth || exit 1; sleep 86400; done"]
 
   email-worker:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
