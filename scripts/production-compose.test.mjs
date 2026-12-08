@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { PRODUCTION_SERVICES } from "./lib/production-revision.mjs";
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const productionCompose = readFileSync(path.join(repositoryRoot, "infra", "docker-compose.prod.yml"), "utf8");
@@ -11,6 +12,7 @@ const cloudflareCompose = readFileSync(path.join(repositoryRoot, "infra", "docke
 const cloudflareTemplate = readFileSync(path.join(repositoryRoot, "infra", "cloudflare", "config.example.yml"), "utf8");
 const environmentTemplate = readFileSync(path.join(repositoryRoot, ".env.example"), "utf8");
 const databaseRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "10-virki-database-roles.sh"), "utf8");
+const productionServer = readFileSync(path.join(repositoryRoot, "scripts", "production-server.sh"), "utf8");
 
 function serviceBlock(compose, service) {
   compose = compose.replace(/\r\n/gu, "\n");
@@ -29,7 +31,7 @@ test("production exposes only the public site and loopback application surfaces"
   for (const service of ["public-site", "hub"]) {
     assert.match(serviceBlock(productionCompose, service), /127\.0\.0\.1:/u);
   }
-  for (const service of ["oidc-issuer", "session-cleanup", "email-worker", "postgres", "migrate"]) {
+  for (const service of ["oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker", "postgres", "migrate"]) {
     assert.doesNotMatch(serviceBlock(productionCompose, service), /ports:/u);
   }
   assert.doesNotMatch(productionCompose, /^\x20{2}intake:/mu);
@@ -157,7 +159,7 @@ test("development Hub and issuer receive only explicitly scoped environment vari
 });
 
 test("production services use preloaded exact-revision images without remote builds or pulls", () => {
-  for (const service of ["public-site", "hub", "oidc-issuer", "session-cleanup", "email-worker", "first-admin-bootstrap"]) {
+  for (const service of ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker", "first-admin-bootstrap"]) {
     const block = serviceBlock(productionCompose, service);
     assert.match(block, /image:\s*\$\{VIRKI_PRODUCTION_IMAGE:\?/u);
     assert.match(block, /pull_policy:\s*never/u);
@@ -192,7 +194,7 @@ test("production Cloudflared tunnel uses the independently exercised least-privi
 });
 
 test("production workers and database retain restart policy without published ports", () => {
-  for (const service of ["oidc-issuer", "session-cleanup", "email-worker", "postgres"]) {
+  for (const service of ["oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker", "postgres"]) {
     const block = serviceBlock(productionCompose, service);
     assert.match(block, /restart:\s*unless-stopped/u);
     assert.doesNotMatch(block, /ports:/u);
@@ -201,6 +203,17 @@ test("production workers and database retain restart policy without published po
   assert.match(serviceBlock(productionCompose, "postgres"), /postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24/u);
   assert.match(serviceBlock(cloudflareCompose, "cloudflared"), /cloudflare\/cloudflared:2026\.9\.3@sha256:072c067d25ccbe61d46e18f0d0723255f2bb5304f7317caa95b27031520ff92c/u);
   assert.match(readFileSync(path.join(repositoryRoot, "infra", "Dockerfile.prod"), "utf8"), /node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402/u);
+});
+
+test("AuditLog retention runs daily in production with its dedicated database role", () => {
+  const worker = serviceBlock(productionCompose, "audit-maintenance");
+  assert.match(worker, /restart:\s*unless-stopped/u);
+  assert.doesNotMatch(worker, /^\s+profiles:/mu);
+  assert.match(worker, /DATABASE_URL:\s*\$\{AUDIT_MAINTENANCE_DATABASE_URL:\?/u);
+  assert.doesNotMatch(worker, /DATABASE_URL:\s*\$\{DATABASE_URL:\?/u);
+  assert.match(worker, /while true; do npm run audit:cleanup --workspace @virki\/auth \|\| exit 1; sleep 86400; done/u);
+  assert.match(productionServer, /readonly application_services=\([^\n]*audit-maintenance[^\n]*\)/u);
+  assert.ok(PRODUCTION_SERVICES.includes("audit-maintenance"), "production revision verification must include the cleanup worker");
 });
 
 test("staging application services cannot implicitly activate the email worker as a dependency", () => {
@@ -253,7 +266,7 @@ test("database CLI routes schema mutations through the migrator identity", () =>
 });
 
 test("production application, maintenance, and migration services run non-root with a read-only root filesystem", () => {
-  for (const service of ["public-site", "hub", "oidc-issuer", "migrate", "first-admin-bootstrap", "session-cleanup", "email-worker"]) {
+  for (const service of ["public-site", "hub", "oidc-issuer", "migrate", "first-admin-bootstrap", "session-cleanup", "audit-maintenance", "email-worker"]) {
     const block = serviceBlock(productionCompose, service);
     assert.match(block, /^\s+user:\s*node:node$/mu, service);
     assert.match(block, /^\s+read_only:\s*true$/mu, service);

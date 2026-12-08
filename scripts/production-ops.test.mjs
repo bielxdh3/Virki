@@ -1058,6 +1058,14 @@ test("sessions cleanup runs as a configured one-shot service during maintenance"
   assert.match(worker, /AUDIT_LOG_RETENTION_DAYS: \$\{AUDIT_LOG_RETENTION_DAYS/u);
 });
 
+test("audit cleanup remains available as a one-shot operator action", () => {
+  const start = serverScript.indexOf("  audit-cleanup)\n");
+  const end = serverScript.indexOf("  sessions-cleanup)\n", start);
+  const action = serverScript.slice(start, end);
+  assert.match(action, /compose run --rm --no-deps audit-maintenance npm run audit:cleanup --workspace @virki\/auth/u);
+  assert.doesNotMatch(action, /--profile maintenance/u);
+});
+
 test("restore clone and migration runner use an isolated password-protected internal network", () => {
   assert.match(serverScript, /docker network create --internal --label "virki\.restore\.operation=\$isolation_id" "\$db_network"/u);
   assert.match(serverScript, /local -x POSTGRES_USER=virki_bootstrap POSTGRES_PASSWORD="\$bootstrap_password" VIRKI_RUNTIME_DB_PASSWORD="\$runtime_password" VIRKI_MIGRATOR_DB_PASSWORD="\$migrator_password" VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD="\$audit_maintenance_password"[\s\S]*?--env POSTGRES_PASSWORD/u);

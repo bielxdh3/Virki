@@ -148,7 +148,7 @@ readonly source_dir="$root/releases/$revision"
 readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly maintenance_path="$root/.virki-maintenance"
-readonly application_services=(public-site hub oidc-issuer session-cleanup email-worker)
+readonly application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)
 ${stubs}
 ${names.map(functionFromProduction).join("\n\n")}
 ${expression}

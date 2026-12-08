@@ -9,6 +9,7 @@ export const PRODUCTION_SERVICES = [
   "hub",
   "oidc-issuer",
   "session-cleanup",
+  "audit-maintenance",
   "email-worker",
 ];
 

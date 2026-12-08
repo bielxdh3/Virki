@@ -48,7 +48,7 @@ readonly migration_schema='packages/database/prisma/schema.prisma'
 readonly migration_directory='packages/database/prisma/migrations'
 readonly transition_migration_name='20260922090000_total_identity_security_rebaseline'
 readonly migration_status_args=(--profile migration run --rm --no-deps migrate npm run prisma:migrate:status --workspace @virki/database)
-readonly application_services=(public-site hub oidc-issuer session-cleanup email-worker)
+readonly application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
@@ -2315,7 +2315,7 @@ case "$action" in
     printf 'Remote sanitized audit rows available: %s.\n' "$rows"
     ;;
   audit-cleanup)
-    compose --profile maintenance run --rm audit-maintenance >/dev/null
+    compose run --rm --no-deps audit-maintenance npm run audit:cleanup --workspace @virki/auth >/dev/null
     printf 'Remote audit cleanup completed.\n'
     ;;
   sessions-cleanup)
