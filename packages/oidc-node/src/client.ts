@@ -51,6 +51,10 @@ export function validateClientOptions(input: VirkiClientOptions): ValidatedClien
   }
   const issuer = requireExactHttpsUrl(input.issuer, true);
   const redirectUri = requireExactHttpsUrl(input.redirectUri, false);
+  const redirectQuery = new URL(redirectUri).searchParams;
+  if (["code", "state", "error", "error_description", "error_uri", "iss"].some((parameter) => redirectQuery.has(parameter))) {
+    throw new Error("Invalid confidential OIDC redirect configuration.");
+  }
   if (input.cloudflareAccess !== undefined && !isValidAccessPair(input.cloudflareAccess)) {
     throw new Error("Invalid confidential OIDC Access configuration.");
   }
@@ -72,7 +76,7 @@ function requireExactHttpsUrl(input: string, originOnly: boolean): string {
   if (typeof input !== "string" || input.trim() !== input || input.length > 2048 || input.includes("*")) throw new Error("Invalid HTTPS OIDC endpoint.");
   let url: URL;
   try { url = new URL(input); } catch { throw new Error("Invalid HTTPS OIDC endpoint."); }
-  if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search || (originOnly ? url.origin !== input : url.href !== input) || (originOnly && (url.pathname !== "/" || url.port !== ""))) {
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || (originOnly && url.search) || (originOnly ? url.origin !== input : url.href !== input) || (originOnly && (url.pathname !== "/" || url.port !== ""))) {
     throw new Error("Invalid HTTPS OIDC endpoint.");
   }
   return input;
@@ -107,7 +111,7 @@ export async function createVirkiOidcClient(options: VirkiClientOptions): Promis
     discoveryOptions
   );
   validateIssuerEndpoints(client.serverMetadata() as unknown as Record<string, unknown>, validated.issuer);
-  return new VirkiOidcNodeClient(validated, createOidcProtocol(client));
+  return new VirkiOidcNodeClient(validated, createOidcProtocol(client, validated.redirectUri));
 }
 
 /** This fetch is retained by openid-client for discovery, token, JWKS, userinfo and revocation. */
@@ -137,7 +141,24 @@ function accessBackchannelFetch(issuer: string, credentials: NonNullable<VirkiCl
 }
 
 /** Internal adapter runs the real openid-client validation and signing-key checks. */
-export function createOidcProtocol(client: oidc.Configuration): OidcProtocol {
+export function createOidcProtocol(client: oidc.Configuration, redirectUri: string): OidcProtocol {
+  const tokenEndpoint = client.serverMetadata().token_endpoint;
+  if (!tokenEndpoint) throw new Error("Untrusted OIDC token endpoint.");
+  const customFetch = client[oidc.customFetch];
+  const forward = (url: string, options: Parameters<oidc.CustomFetch>[1]) => customFetch
+    ? customFetch(url, options)
+    : fetch(url, { ...options, body: options.body as RequestInit["body"] });
+  client[oidc.customFetch] = async (input, options) => {
+    const endpoint = new URL(input);
+    const body = options?.body;
+    if (endpoint.href === tokenEndpoint && options?.method === "POST" && body instanceof URLSearchParams && body.get("grant_type") === "authorization_code") {
+      // openid-client removes callback query parameters before sending redirect_uri to the token endpoint.
+      const parameters = new URLSearchParams(body);
+      parameters.set("redirect_uri", redirectUri);
+      return forward(input, { ...options, body: parameters });
+    }
+    return forward(input, options);
+  };
   return {
     authorizationUrl: (params) => oidc.buildAuthorizationUrl(client, params),
     redeem: async (callbackUrl, checks) => {
@@ -189,7 +210,17 @@ export class VirkiOidcNodeClient {
     checkBrowserBinding(browserBinding);
     const url = new URL(String(callbackUrl));
     const expected = new URL(this.settings.redirectUri);
-    if (url.protocol !== "https:" || url.origin !== expected.origin || url.pathname !== expected.pathname || url.hash || url.username || url.password || expected.search) throw new Error("OIDC callback rejected.");
+    const expectedQuery = new Map<string, string[]>();
+    for (const [name, value] of expected.searchParams) {
+      const values = expectedQuery.get(name) ?? [];
+      values.push(value);
+      expectedQuery.set(name, values);
+    }
+    const queryMatches = [...expectedQuery].every(([name, values]) => {
+      const callbackValues = url.searchParams.getAll(name);
+      return callbackValues.length === values.length && callbackValues.every((value, index) => value === values[index]);
+    });
+    if (url.protocol !== "https:" || url.origin !== expected.origin || url.pathname !== expected.pathname || url.hash || url.username || url.password || !queryMatches) throw new Error("OIDC callback rejected.");
     const state = uniqueParameter(url.searchParams, "state");
     if (!state || !/^[A-Za-z0-9_-]{32,128}$/u.test(state) || url.searchParams.getAll("code").length > 1 || url.searchParams.getAll("error").length > 1) throw new Error("OIDC callback rejected.");
 
