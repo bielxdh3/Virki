@@ -91,6 +91,15 @@ test("production image includes hoisted workspace runtime dependencies from the 
     "the final image must prove SMTP module resolution from the worker source path");
 });
 
+test("production lockfile uses Nodemailer with the data URL attachment fix", () => {
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const version = lock.packages?.["node_modules/nodemailer"]?.version;
+  assert.equal(typeof version, "string", "the production Nodemailer version must be locked");
+  const [major, minor, patch] = version.split(".").map(Number);
+  assert.ok(major > 10 || (major === 10 && (minor > 6 || (minor === 6 && patch >= 3))),
+    `Nodemailer ${version} predates the data URL attachment fix in 10.6.3`);
+});
+
 test("committed dependency lock respects global exact-version overrides", () => {
   const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));

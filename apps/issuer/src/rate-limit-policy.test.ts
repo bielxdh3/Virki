@@ -105,6 +105,20 @@ test("public OIDC endpoints with database-backed work have source and browser qu
   );
 });
 
+test("unsupported methods on known public OIDC paths retain a source-only quota plan", async () => {
+  const policy = await import("./rate-limit-policy");
+  const getPlan = (policy as unknown as {
+    getPublicOidcRateLimitPlan?: (method: string, path: string) => unknown;
+  }).getPublicOidcRateLimitPlan;
+  assert.deepEqual(getPlan?.("PUT", "/me"), { endpoint: "userinfo", sourceOnly: true });
+  assert.deepEqual(getPlan?.("GET", "/session/end/confirm"), { endpoint: "session-end", sourceOnly: true });
+  assert.deepEqual(getPlan?.("PROPFIND", "/auth/abcdefgh"), { endpoint: "auth-action", sourceOnly: true });
+  assert.deepEqual(getPlan?.("GET", "/me"), { endpoint: "userinfo", sourceOnly: false });
+  assert.equal(getPlan?.("PUT", "/unknown"), null);
+  assert.equal(getPublicOidcRateLimitEndpoint("PUT", "/me"), null,
+    "provider method validation remains unchanged while the issuer meters the request");
+});
+
 test("noncanonical OIDC endpoint aliases are detectable before provider routing", () => {
   for (const alias of ["/AUTH", "/auth/", "/AUTH/", "/TOKEN", "/token/", "/ME/", "/SESSION/END/", "/SESSION/END/CONFIRM", "/session/end/confirm/", "/SESSION/END/SUCCESS", "/session/end/success/", "/Interaction/abcdefgh", "/interaction/abcdefgh/", "/.WELL-KNOWN/openid-configuration", "/.well-known/openid-configuration/"]) {
     assert.equal(isNonCanonicalOidcEndpointPath(alias), true, alias);
