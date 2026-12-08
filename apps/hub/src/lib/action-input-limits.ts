@@ -16,6 +16,10 @@ export function readActionFormRawString(formData: FormData, key: string): string
   return readBoundedFormString(formData, key, ACTION_FIELD_MAX_LENGTH) ?? "";
 }
 
+export function readActionDraftString(formData: FormData, key: string): string {
+  return String(formData.get(key) ?? "").slice(0, ACTION_FIELD_MAX_LENGTH);
+}
+
 export function readBoundedFormBoolean(formData: FormData, key: string): boolean | null {
   const value = readActionFormString(formData, key);
   if (value === "true") return true;

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as ts from "typescript";
-import { ACTION_FIELD_MAX_LENGTH, readBoundedFormString } from "../../lib/action-input-limits";
+import { ConnectionInputError, validateProjectLaunchUrl } from "../../lib/connection-policy";
+import { ACTION_FIELD_MAX_LENGTH, readActionDraftString, readBoundedFormString } from "../../lib/action-input-limits";
 
 const sourceText = readFileSync(new URL("./actions.ts", import.meta.url), "utf8");
 const sourceFile = ts.createSourceFile("actions.ts", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -76,4 +77,29 @@ test("project connection actions reject an oversized launch URL before database 
     assert.ok(transaction, `${name} must keep its existing transaction`);
     assert.ok(rejection.end < transaction.pos, `${name} must reject the oversized field before any transaction write`);
   }
+});
+
+test("project connection update drafts keep oversized launch URLs non-empty and bounded", () => {
+  const formData = new FormData();
+  formData.set("launchUrl", "x".repeat(ACTION_FIELD_MAX_LENGTH + 1));
+  const draftLaunchUrl = readActionDraftString(formData, "launchUrl");
+  assert.equal(draftLaunchUrl.length, ACTION_FIELD_MAX_LENGTH);
+  assert.ok(draftLaunchUrl.length > 2048, "a resubmitted draft must remain too long for URL validation");
+  assert.throws(() => validateProjectLaunchUrl("https://project.example.invalid", draftLaunchUrl), ConnectionInputError);
+
+  const action = functionNamed("updateProjectConnectionAction");
+  const draftDeclaration = nodesWithin(action, ts.isVariableDeclaration).find((declaration) =>
+    ts.isIdentifier(declaration.name) && declaration.name.text === "draft"
+  );
+  assert.ok(draftDeclaration?.initializer && ts.isObjectLiteralExpression(draftDeclaration.initializer));
+  const launchUrl = draftDeclaration.initializer.properties.find((property): property is ts.PropertyAssignment =>
+    ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === "launchUrl"
+  );
+  assert.ok(launchUrl, "update action must keep a launchUrl in the returned draft");
+  assert.ok(ts.isCallExpression(launchUrl.initializer)
+    && ts.isIdentifier(launchUrl.initializer.expression)
+    && launchUrl.initializer.expression.text === "readActionDraftString"
+    && launchUrl.initializer.arguments[0]?.getText(sourceFile) === "formData"
+    && launchUrl.initializer.arguments[1]?.getText(sourceFile) === '"launchUrl"',
+  "draft launchUrl must use the bounded raw value instead of turning an oversized value into an empty string");
 });

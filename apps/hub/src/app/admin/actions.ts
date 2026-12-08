@@ -18,7 +18,7 @@ import { requireAdminMutation, readFormRawString, readFormString } from "../../l
 import { compareAndSetProjectConnectionSecret } from "../../lib/connection-secret-rotation";
 import { ConnectionInputError, projectConnectionConfigurationRevision, validateProjectConnectionInput } from "../../lib/connection-policy";
 import { accountStateTransitionWhere } from "./accounts/account-state-policy";
-import { ACTION_FIELD_MAX_LENGTH, EMAIL_INPUT_MAX_LENGTH, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
+import { ACTION_FIELD_MAX_LENGTH, EMAIL_INPUT_MAX_LENGTH, readActionDraftString, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
 
 export type ConnectionActionState = {
   status: "idle" | "error" | "created" | "rotated";
@@ -191,7 +191,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
     name: readFormRawString(formData, "name"),
     slug: readFormRawString(formData, "slug"),
     origin: readFormRawString(formData, "origin"),
-    launchUrl: launchUrl ?? "",
+    launchUrl: readActionDraftString(formData, "launchUrl"),
     redirectUris: readFormRawString(formData, "redirectUris"),
     expectedRevision: readFormRawString(formData, "expectedRevision")
   };
