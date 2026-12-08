@@ -107,7 +107,7 @@ export async function createVirkiOidcClient(options: VirkiClientOptions): Promis
     discoveryOptions
   );
   validateIssuerEndpoints(client.serverMetadata() as unknown as Record<string, unknown>, validated.issuer);
-  return new VirkiOidcNodeClient(validated, createOidcProtocol(client));
+  return new VirkiOidcNodeClient(validated, createOidcProtocol(client, validated.redirectUri));
 }
 
 /** This fetch is retained by openid-client for discovery, token, JWKS, userinfo and revocation. */
@@ -137,7 +137,24 @@ function accessBackchannelFetch(issuer: string, credentials: NonNullable<VirkiCl
 }
 
 /** Internal adapter runs the real openid-client validation and signing-key checks. */
-export function createOidcProtocol(client: oidc.Configuration): OidcProtocol {
+export function createOidcProtocol(client: oidc.Configuration, redirectUri: string): OidcProtocol {
+  const tokenEndpoint = client.serverMetadata().token_endpoint;
+  if (!tokenEndpoint) throw new Error("Untrusted OIDC token endpoint.");
+  const customFetch = client[oidc.customFetch];
+  const forward = (url: string, options: Parameters<oidc.CustomFetch>[1]) => customFetch
+    ? customFetch(url, options)
+    : fetch(url, { ...options, body: options.body as RequestInit["body"] });
+  client[oidc.customFetch] = async (input, options) => {
+    const endpoint = new URL(input);
+    const body = options?.body;
+    if (endpoint.href === tokenEndpoint && options?.method === "POST" && body instanceof URLSearchParams && body.get("grant_type") === "authorization_code") {
+      // openid-client removes callback query parameters before sending redirect_uri to the token endpoint.
+      const parameters = new URLSearchParams(body);
+      parameters.set("redirect_uri", redirectUri);
+      return forward(input, { ...options, body: parameters });
+    }
+    return forward(input, options);
+  };
   return {
     authorizationUrl: (params) => oidc.buildAuthorizationUrl(client, params),
     redeem: async (callbackUrl, checks) => {
