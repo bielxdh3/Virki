@@ -9,7 +9,8 @@ test("PostgreSQL 18: RecoveryEmailRebind ownership and role ACLs survive committ
   const rows = await prisma.$queryRaw<Array<{
     owner: string;
     runtimeRead: boolean;
-    runtimeWrite: boolean;
+    runtimeInsertUpdate: boolean;
+    runtimeDelete: boolean;
     testRead: boolean;
     testWrite: boolean;
     maintenanceRead: boolean;
@@ -20,8 +21,8 @@ test("PostgreSQL 18: RecoveryEmailRebind ownership and role ACLs survive committ
       tables.tableowner AS owner,
       has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'SELECT') AS "runtimeRead",
       (has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'INSERT')
-       AND has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'UPDATE')
-       AND has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'DELETE')) AS "runtimeWrite",
+       AND has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'UPDATE')) AS "runtimeInsertUpdate",
+      has_table_privilege('virki_runtime', 'public."RecoveryEmailRebind"', 'DELETE') AS "runtimeDelete",
       has_table_privilege('virki_runtime_test', 'public."RecoveryEmailRebind"', 'SELECT') AS "testRead",
       (has_table_privilege('virki_runtime_test', 'public."RecoveryEmailRebind"', 'INSERT')
        AND has_table_privilege('virki_runtime_test', 'public."RecoveryEmailRebind"', 'UPDATE')
@@ -41,7 +42,8 @@ test("PostgreSQL 18: RecoveryEmailRebind ownership and role ACLs survive committ
   assert.deepEqual(rows[0], {
     owner: "virki_migrator",
     runtimeRead: true,
-    runtimeWrite: true,
+    runtimeInsertUpdate: true,
+    runtimeDelete: false,
     testRead: true,
     testWrite: true,
     maintenanceRead: false,
