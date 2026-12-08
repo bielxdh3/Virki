@@ -94,6 +94,10 @@ export type LoginAuthenticationResult =
       failureMode: "invalid-credentials" | "rate-limited" | "limiter-unavailable";
     };
 
+type LoginAttemptReservation =
+  | { accountBlocked: true; accountWindowStartedAt: null }
+  | { accountBlocked: false; accountWindowStartedAt: Date };
+
 type AuthenticationUserRecord = {
   id: string;
   email: string;
@@ -391,9 +395,10 @@ export async function authenticateUserWithRateLimit(
     const activeSourceReservation = sourceReservation;
     const activeSourceIdentifier = sourceIdentifier;
     authenticationTransactionStarted = true;
-    // Short transaction: reject when blocked, otherwise reserve the attempt by counting it as a failure.
-    // Argon2id then runs with no transaction or advisory lock held, and concurrent guesses each hold a slot.
-    const reservation = await prisma.$transaction<LoginAuthenticationResult | { accountWindowStartedAt: Date }>(
+    // Short transaction: blocked accounts keep a source/account-source reservation so a
+    // valid password can recover the account bucket without allowing unbounded guesses.
+    // Argon2id runs after the transaction, with no account lock held.
+    const reservation = await prisma.$transaction<LoginAuthenticationResult | LoginAttemptReservation>(
       async (transaction) => {
         await lockLoginRateLimitIdentifier(transaction, accountIdentifierHash);
         await lockLoginRateLimitIdentifier(transaction, identifierHash);
@@ -406,10 +411,8 @@ export async function authenticateUserWithRateLimit(
           select: { attempts: true, windowStartedAt: true, blockedUntil: true }
         });
 
-        if (
-          (accountEntry && isLoginRateLimitBlocked(accountEntry, now, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS)) ||
-          (entry && isLoginRateLimitBlocked(entry, now))
-        ) {
+        const accountBlocked = Boolean(accountEntry && isLoginRateLimitBlocked(accountEntry, now, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS));
+        if (entry && isLoginRateLimitBlocked(entry, now)) {
           if (activeSourceIdentifier && activeSourceReservation) {
             await refundRateLimitAttemptInTransaction(
               transaction,
@@ -421,13 +424,21 @@ export async function authenticateUserWithRateLimit(
           return { user: null, failureMode: "rate-limited" };
         }
 
+        if (accountBlocked) {
+          await recordFailedLoginEntry(transaction, identifierHash, now);
+          return { accountBlocked: true, accountWindowStartedAt: null };
+        }
+
         await recordFailedLoginEntry(transaction, identifierHash, now);
         await recordFailedLoginEntry(transaction, accountIdentifierHash, now, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
-        return { accountWindowStartedAt: !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, now) ? now : accountEntry.windowStartedAt };
+        return {
+          accountBlocked: false,
+          accountWindowStartedAt: !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, now) ? now : accountEntry.windowStartedAt
+        };
       },
       { maxWait: 5_000, timeout: 15_000 }
     );
-    if (!("accountWindowStartedAt" in reservation)) {
+    if (!("accountBlocked" in reservation)) {
       sourceReservation = null;
       return reservation;
     }
@@ -439,7 +450,7 @@ export async function authenticateUserWithRateLimit(
       password,
       requiredRole
     );
-    if (!user) return { user: null, failureMode: "invalid-credentials" };
+    if (!user) return { user: null, failureMode: reservation.accountBlocked ? "rate-limited" : "invalid-credentials" };
 
     // A correct password releases its own reservations and resets only this browser/source pair.
     await prisma.$transaction(
@@ -454,8 +465,12 @@ export async function authenticateUserWithRateLimit(
             LOGIN_SOURCE_RATE_LIMIT_MAX_ATTEMPTS
           );
         }
-        await refundRateLimitAttemptInTransaction(transaction, rateLimitEmail, reservation.accountWindowStartedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
-        await transaction.loginRateLimit.deleteMany({ where: { identifierHash: { in: [identifierHash] } } });
+        if (!reservation.accountBlocked) {
+          await refundRateLimitAttemptInTransaction(transaction, rateLimitEmail, reservation.accountWindowStartedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
+        }
+        await transaction.loginRateLimit.deleteMany({
+          where: { identifierHash: { in: reservation.accountBlocked ? [accountIdentifierHash, identifierHash] : [identifierHash] } }
+        });
       },
       { maxWait: 5_000, timeout: 15_000 }
     );

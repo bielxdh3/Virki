@@ -105,6 +105,7 @@ test("session-bound trusted-device revocation checks current actor session befor
   let sessionValid = false;
   let sessionReads = 0;
   const operations: string[] = [];
+  const sessionRevocations: Array<{ where: Record<string, unknown>; data: { revokedAt: unknown } }> = [];
   const transaction = {
     $queryRaw: async (query: TemplateStringsArray, ...params: unknown[]) => {
       const statement = query.join("?");
@@ -121,6 +122,13 @@ test("session-bound trusted-device revocation checks current actor session befor
       findFirst: async () => ({ deviceIdHash: "device-hash" }),
       updateMany: async () => { operations.push("revoke-device"); return { count: 1 }; }
     },
+    session: {
+      updateMany: async (args: { where: Record<string, unknown>; data: { revokedAt: unknown } }) => {
+        sessionRevocations.push(args);
+        operations.push(typeof args.where.id === "string" ? "revoke-actor-session" : "revoke-device-sessions");
+        return { count: 1 };
+      }
+    },
     deviceChallenge: { updateMany: async () => { operations.push("revoke-challenges"); return { count: 1 }; } },
     auditLog: { create: async () => { operations.push("success-audit"); return {}; } }
   };
@@ -136,7 +144,12 @@ test("session-bound trusted-device revocation checks current actor session befor
   sessionValid = true;
   sessionReads = 0;
   await revokeTrustedDevice(...args);
-  assert.deepEqual(operations, ["revoke-device", "revoke-challenges", "success-audit"]);
+  assert.deepEqual(operations, ["revoke-device", "revoke-device-sessions", "revoke-challenges", "success-audit", "revoke-actor-session"]);
+  assert.deepEqual(sessionRevocations.map(({ where }) => where), [
+    { userId: "user-2", deviceIdHash: "device-hash", revokedAt: null, id: { not: "session-2" } },
+    { id: "session-2", userId: "user-2", deviceIdHash: "device-hash", revokedAt: null }
+  ]);
+  assert.ok(sessionRevocations.every(({ data }) => data.revokedAt instanceof Date));
   assert.equal(sessionReads, 2);
 });
 

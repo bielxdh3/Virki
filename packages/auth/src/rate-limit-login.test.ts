@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma, type Prisma } from "@virki/database";
 import { authenticateUserWithRateLimit, hashPassword } from "./index";
-import { createLoginAccountRateLimitIdentifierHash, createRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
+import { createLoginAccountRateLimitIdentifierHash, createLoginAttemptRateLimitIdentifierHash, createRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 
 type RateLimitRow = {
   identifierHash: string;
@@ -157,6 +157,87 @@ test("a surface-scoped login treats other roles as missing accounts and keeps se
     assert.equal(rows.get(hubAccountHash)?.attempts, 0, "a hub success refunds its own normalized account reservation");
     assert.equal(rows.get(portalAccountHash)?.attempts, 1, "a hub success does not reset portal counters");
     assert.equal(rows.get(portalSourceHash)?.attempts, 1, "a hub success does not reset portal source counters");
+  } finally {
+    testPrisma.$transaction = originalTransaction as unknown as typeof testPrisma.$transaction;
+    testPrisma.loginRateLimit = originalRateLimitDelegate as unknown as typeof testPrisma.loginRateLimit;
+    testPrisma.user = originalUserDelegate;
+  }
+});
+
+test("a correct password clears a blocked account bucket while a wrong password stays rate-limited", async () => {
+  const now = new Date("2026-10-03T05:00:00.000Z");
+  const sourceAddress = "203.0.113.42";
+  const email = "blocked@example.invalid";
+  const rateLimitEmail = scopeLoginRateLimitEmail(email, "USER").toLowerCase();
+  const accountHash = createLoginAccountRateLimitIdentifierHash(rateLimitEmail);
+  const attemptHash = createLoginAttemptRateLimitIdentifierHash(rateLimitEmail, sourceAddress);
+  const sourceHash = createRateLimitIdentifierHash(`login-source-failure:v3:USER:${sourceAddress}`);
+  const blockedAccount: RateLimitRow = {
+    identifierHash: accountHash,
+    attempts: 20,
+    windowStartedAt: now,
+    blockedUntil: new Date(now.getTime() + 15 * 60 * 1000),
+    expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000)
+  };
+  const rows = new Map<string, RateLimitRow>([[accountHash, blockedAccount], [sourceHash, {
+    identifierHash: sourceHash,
+    attempts: 9,
+    windowStartedAt: now,
+    blockedUntil: null,
+    expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000)
+  }]]);
+  const user = {
+    id: "blocked-user",
+    email,
+    displayName: "Member",
+    passwordHash: await hashPassword("valid-blocked-login-password"),
+    role: "USER",
+    isActive: true,
+    accountStatus: "ACTIVE"
+  };
+  const transaction = {
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => rows.get(where.identifierHash) ?? null,
+      create: async ({ data }: { data: RateLimitRow }) => { rows.set(data.identifierHash, data); },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: Partial<RateLimitRow> }) => {
+        const existing = rows.get(where.identifierHash);
+        if (!existing) throw new Error("Expected rate-limit row.");
+        rows.set(where.identifierHash, { ...existing, ...data });
+      },
+      deleteMany: async ({ where }: { where: { identifierHash: { in: string[] } } }) => {
+        let count = 0;
+        for (const identifierHash of where.identifierHash.in) if (rows.delete(identifierHash)) count += 1;
+        return { count };
+      }
+    },
+    user: { findUnique: async () => user }
+  } as unknown as Prisma.TransactionClient;
+  const testPrisma = prisma as unknown as {
+    $transaction: (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown>;
+    loginRateLimit: { deleteMany: (args: unknown) => Promise<{ count: number }>; findMany?: () => Promise<unknown[]> };
+    user: unknown;
+  };
+  const originalTransaction = prisma.$transaction;
+  const originalRateLimitDelegate = prisma.loginRateLimit;
+  const originalUserDelegate = prisma.user;
+  testPrisma.$transaction = async (callback) => callback(transaction);
+  testPrisma.loginRateLimit = { deleteMany: async () => ({ count: 0 }), findMany: async () => [] };
+  testPrisma.user = { findUnique: async () => user };
+
+  try {
+    const successful = await authenticateUserWithRateLimit(email, "valid-blocked-login-password", now, sourceAddress, "USER");
+    assert.equal(successful.user?.id, user.id);
+    assert.equal(rows.has(accountHash), false, "a valid password recovers the blocked account bucket");
+    assert.equal(rows.has(attemptHash), false, "a valid password clears the current source/account attempt");
+    assert.equal(rows.get(sourceHash)?.attempts, 9, "a valid password releases its source reservation");
+
+    rows.set(accountHash, blockedAccount);
+    const denied = await authenticateUserWithRateLimit(email, "wrong-blocked-login-password", now, sourceAddress, "USER");
+    assert.deepEqual(denied, { user: null, failureMode: "rate-limited" });
+    assert.deepEqual(rows.get(accountHash), blockedAccount, "a wrong password keeps the account bucket blocked");
+    assert.equal(rows.get(attemptHash)?.attempts, 1, "a wrong password consumes the source/account attempt");
+    assert.equal(rows.get(sourceHash)?.attempts, 10, "a wrong password consumes the source attempt");
   } finally {
     testPrisma.$transaction = originalTransaction as unknown as typeof testPrisma.$transaction;
     testPrisma.loginRateLimit = originalRateLimitDelegate as unknown as typeof testPrisma.loginRateLimit;

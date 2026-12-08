@@ -140,6 +140,7 @@ model Session {
   sessionKey String    @unique @default(cuid())
   userId     String
   tokenHash  String    @unique
+  deviceIdHash String?
   authenticationMethods String[] @default(["pwd"])
   expiresAt  DateTime
   createdAt  DateTime  @default(now())
@@ -151,6 +152,7 @@ model Session {
   bootstrapRecovery AccountRecoveryRequest? @relation("RecoveryBootstrapSession")
 
   @@index([userId])
+  @@index([userId, deviceIdHash, revokedAt])
   @@index([expiresAt])
 }
 
