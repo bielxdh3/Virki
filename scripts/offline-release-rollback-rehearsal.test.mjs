@@ -28,7 +28,7 @@ function assertNoExternalMutation(result) {
 
 function assertApplicationRolesReconciledBeforeServices(result) {
   const reconciliation = result.operations.indexOf("reconcile_application_database_roles");
-  const applicationStart = result.operations.indexOf("compose up --detach public-site ");
+  const applicationStart = result.operations.indexOf("compose up --detach --force-recreate public-site ");
   assert.ok(reconciliation >= 0, "Application database roles must be reconciled before services start.");
   assert.ok(applicationStart >= 0, "The application services must start after recovery checks.");
   assert.ok(reconciliation < applicationStart, "Application database roles must be reconciled before services start.");
