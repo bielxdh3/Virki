@@ -739,6 +739,11 @@ assert_production_mail_worker_ready() {
   container=$containers
   observed=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}' "$container") || fail 'Production email-worker state is unavailable.'
   [[ "$observed" == 'virki-prod|email-worker|running|true|false|0' ]] || fail 'Production email-worker is stopped, restarting or has crashed since startup.'
+  # Authenticate through the worker's own URL and refuse a healthy result
+  # unless both PostgreSQL identity values match the dedicated role.
+  compose exec -T email-worker node --import tsx --input-type=module -e \
+    'import { prisma } from "@virki/database"; try { const rows = await prisma.$queryRawUnsafe("SELECT current_user AS role, session_user AS session_role"); if (rows.length !== 1 || rows[0]?.role !== "virki_email_worker" || rows[0]?.session_role !== "virki_email_worker") process.exitCode = 11; } catch { process.exitCode = 11; } finally { await prisma.$disconnect(); }' \
+    >/dev/null 2>&1 || fail 'Production email-worker database identity is not ready.'
   # Execute the same worker-only SMTP validator as the real startup process;
   # never copy provider secrets into the Hub or print their contents.
   compose exec -T email-worker node --import tsx --input-type=module -e \

@@ -55,6 +55,20 @@ test("the SMTP worker alone receives its configurable provider send interval wit
     "effective maximum is bounded for staging rate-budget review");
 });
 
+test("database privilege transition guide documents the dedicated email-worker role and bounded runtime deletes", () => {
+  const guide = readFileSync(path.join(repositoryRoot, "docs", "database-privilege-transition.md"), "utf8");
+  assert.match(guide, /EMAIL_WORKER_DATABASE_URL[\s\S]*virki_email_worker/u);
+  assert.match(guide, /VIRKI_EMAIL_WORKER_DB_PASSWORD/u);
+  assert.match(guide, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER/u);
+  assert.match(guide, /VIRKI_GENERATE_EMAIL_WORKER_SCRAM=operator-approved node scripts\/staging-email-worker-scram\.mjs/u);
+  for (const table of [
+    "AdministrativeRecoveryCode", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
+    "ProjectConnection", "RecoveryCode", "Session"
+  ]) assert.match(guide, new RegExp(`\\b${table}\\b`, "u"));
+  assert.match(guide, /runtime[\s\S]{0,120}DELETE[\s\S]{0,160}seven/u);
+  assert.doesNotMatch(guide.split("## Initialization and legacy volumes")[0], /email worker `DATABASE_URL` for `virki_runtime`/u);
+});
+
 test("production Hub requires explicit perimeter selection and native never depends on Access-only variables", () => {
   const hub = serviceBlock(productionCompose, "hub");
   const issuer = serviceBlock(productionCompose, "oidc-issuer");
