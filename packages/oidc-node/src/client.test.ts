@@ -58,6 +58,16 @@ test("requires confidential HTTPS exact issuer/redirect, rejects malformed endpo
   assert.doesNotThrow(() => validateIssuerEndpoints({ issuer: fixed.issuer, authorization_endpoint: "https://portal.biel.dev.br/auth", token_endpoint: "https://portal.biel.dev.br/token", jwks_uri: "https://portal.biel.dev.br/jwks" }, fixed.issuer));
 });
 
+test("rejects callback query parameters reserved by the OIDC authorization response", () => {
+  for (const redirectUri of [
+    "https://project.example.invalid/callback?code=static",
+    "https://project.example.invalid/callback?state=static",
+    "https://project.example.invalid/callback?error=static"
+  ]) {
+    assert.throws(() => validateClientOptions({ ...fixed, redirectUri }));
+  }
+});
+
 test("supports an exact HTTPS redirect URI with configured query parameters", async () => {
   const redirectUri = "https://project.example.invalid/callback?tenant=alpha&locale=pt-BR";
   const mocked = mockProtocol();
