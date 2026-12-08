@@ -4,123 +4,100 @@
 
 # Virki
 
-![Private repository](https://img.shields.io/badge/repository-private-64748B)
+![Public repository](https://img.shields.io/badge/repository-public-64748B)
 ![OIDC](https://img.shields.io/badge/identity-OIDC-7C3AED)
 ![Node.js](https://img.shields.io/badge/runtime-Node.js%2022-339933)
 ![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-4169E1)
 
-Virki provides identity, authentication and SSO, security, project entry access, and audit for external projects. It authenticates users and controls entry; each project owns its own experience and permissions.
+Virki is a centralized identity, authentication, and access gateway for external projects. It manages accounts, single sign-on (SSO), security, project entry grants, and audit. Connected projects manage their own sessions and internal permissions.
 
-- **Invitation-based onboarding**: new USER accounts receive a one-time link and choose their own password.
-- **Strong sign-in**: password plus email code or TOTP, passkeys for USER accounts, and revocable remembered browsers.
-- **Account recovery**: self-service recovery with email proof, recovery codes, and ADMIN review where required.
-- **SSO for external projects**: OIDC authorization code + PKCE, with entry granted per user and per project.
-- **Audit**: structured, sanitized audit trail with an ADMIN investigation view.
+## Features
+
+- **Identity** — invitation-based onboarding, account management, and recovery.
+- **Authentication** — passwords, email verification codes, TOTP, USER passkeys, and revocable trusted browsers.
+- **Administration** — account management, project grants, security controls, mandatory ADMIN MFA, and scoped privilege elevation.
+- **Single sign-on** — OpenID Connect Authorization Code flow with PKCE S256 and explicit project access grants.
+- **Audit** — structured, sanitized security events and administrative investigation.
 
 ## Surfaces
 
-- `biel.dev.br` — minimal public page and portal entry.
-- `portal.biel.dev.br` — authenticated USER portal with OIDC endpoints. Its **Projetos** landing page lists the enabled projects the user has been granted, and **Minha conta** manages the account email, TOTP and recovery codes, passkeys, and remembered devices. The USER portal is not the ADMIN Hub.
-- `hub.biel.dev.br` — ADMIN control plane behind Cloudflare Access and Virki authentication.
+| Host | Purpose |
+| --- | --- |
+| `biel.dev.br` | Public site and portal entry |
+| `portal.biel.dev.br` | USER portal, account security, and OIDC endpoints |
+| `hub.biel.dev.br` | ADMIN control plane |
 
-The ADMIN navigation is Contas, Acessos, Segurança, Auditoria, and Conexões. Stored roles are ADMIN and USER. Project access is granted explicitly to users; Virki has no project roles.
-
-## Architecture at a glance
+## Architecture
 
 ```text
-                Logical host and access flows
-                  (transport not shown)
+  Visitor --> biel.dev.br --> Public site
+                                  |
+                                  v
+  USER -----> portal.biel.dev.br --+
+                   |
+                   v
+               Hub service --> USER authentication
+                   |                |
+                   |                +--> Account security
+                   |                +--> Project grants
+                   |
+                   +--> OIDC issuer <--> External projects
 
-  USER
-   |
-   +-- biel.dev.br ------------> Public site
-   |                                |
-   |                              Entrar
-   |                                |
-   +-- portal.biel.dev.br <---------+
-   |      |
-   |      +-- Virki USER login/session (NO Cloudflare Access)
-   |      |       |
-   |      |       v
-   |      |    Projetos (enabled + granted)
-   |      |       +-- authorized --> External project / OIDC
-   |      |
-   |      +-- Account security
-   |      +-- private OIDC path proxy --> OIDC issuer
-   |
-   +-- hub.biel.dev.br --> Cloudflare Access --> ADMIN Hub
-                                               + Virki ADMIN session
+  ADMIN ----> hub.biel.dev.br --> Hub service
+                                      |
+                                      v
+                               ADMIN authentication
+                               MFA / scoped elevation
+                                      |
+                                      v
+                               Administration
 
-  Portal and ADMIN Hub are different access surfaces,
-  even though both are served by the apps/hub service.
-
-   Portal + ADMIN Hub + OIDC issuer + private workers
-                             |
-                             v
-                       PostgreSQL / Prisma
-                 users · sessions · grants · audit
-                     protected OIDC artifacts
-
-  External projects use OIDC authorization code + PKCE.
-  Project sessions and app-internal permissions stay in each project.
+  Hub + OIDC issuer + private workers
+                   |
+                   v
+            PostgreSQL / Prisma
 ```
 
-The diagram intentionally shows **logical host routes and access checks, not transport infrastructure**. The production public site and Hub application bind to loopback; the OIDC issuer and database have no host-published ports. **The USER portal does not pass through Cloudflare Access**; its account pages require a Virki USER session. **Only the ADMIN hostname** requires Cloudflare Access, in addition to a Virki ADMIN session. The issuer is reachable through the portal's private OIDC proxy, not a directly exposed port.
-
-Details: [architecture](docs/architecture.md), [security](docs/security.md), and [deployment](docs/deployment.md).
+The Hub serves the USER and ADMIN surfaces. The OIDC issuer runs on a private network and is exposed through the portal's OIDC routes. The database stores identities, sessions, grants, protected OIDC data, and audit records.
 
 ## Local development
 
-Requirements: Node.js 22.13 or later within Node 22, npm 10.9.3 or later within npm 10, Docker Compose, and PostgreSQL.
-
-1. Install with `npm ci`.
-2. Copy `.env.example` to `.env` and set private local values. Use a separate development database.
-3. Start the development stack:
-
-   ```bash
-   docker compose -f infra/docker-compose.yml up --build
-   ```
-
-   Development service ports bind to loopback. The OIDC issuer is reachable only inside the Compose network.
-
-`npm run dev` starts the public site, hub, and issuer directly when a development database and environment are already available.
-
-## OIDC integration
-
-Register each external project through **Hub → Conexões** with its canonical HTTPS origin and exact redirect URI list. Grant users entry through **Hub → Acessos**. See [docs/sso-integration.md](docs/sso-integration.md) for the supported protocol and client requirements.
-
-## Production operations
-
-Production is a gated **native Linux / SSH** workflow, not a development-server command. Operations require independently verified host identity, an accepted exact source SHA and CI/CodeQL evidence, remote-only protected configuration, and backup/migration safeguards. **Do not deploy just because code has merged or this README describes the architecture.**
-
-| Command | Purpose |
-|---|---|
-| `npm run preflight:prod` | Verify accepted source and operator prerequisites before contacting production. |
-| `npm run backup:prod` | Run the guarded backup/restore validation. |
-| `npm run deploy:prod` | Deploy only after all exact-source and host/migration gates pass. |
-| `npm run health:prod` | Verify service health and access boundaries after an accepted release. |
-
-The complete command reference, remote configuration, recovery, maintenance, first-install and data-safety requirements are in [Operations](docs/operations.md) and [Deployment](docs/deployment.md).
-
-## Validation
+Requirements: Node.js 22 (22.13+), npm 10 (10.9.3+), Docker Compose, and PostgreSQL.
 
 ```bash
-npm run secrets:scan
-npm run lint
-npm run typecheck
-npm run prisma:validate
-npm run test:unit
-npm run test:public-site
-npm run test:migration
-npm run test:backup:restore
-npm run test:production:runtime
-npm run test:production-revision
-npm run build
+npm ci
+cp .env.example .env
 ```
 
-`test:backup:restore` is an opt-in local Windows Docker Desktop Linux test.
-Set `VIRKI_BACKUP_VALIDATION_LOCAL_DOCKER=1` before running; see
-[the disposable PostgreSQL validation guide](docs/offline-pg-disposable-recovery.md)
-for environment restrictions and cleanup behavior.
+Configure the local environment and development database, then start the stack:
 
-CI also checks production dependencies, the Docker image boundary, Compose configuration, and exact revision labels. Successful main pushes build, smoke-test, and retain runtime and migration images for both supported Linux architectures for 14 days. See [docs/architecture.md](docs/architecture.md), [docs/security.md](docs/security.md), and [docs/operations.md](docs/operations.md).
+```bash
+docker compose -f infra/docker-compose.yml up --build
+```
+
+With the environment and database already configured, use `npm run dev` to run the application services directly.
+
+## Project integration
+
+Register a project in **Hub → Conexões** with its canonical HTTPS origin and exact redirect URIs. Grant USER access in **Hub → Acessos**.
+
+See the [OIDC integration guide](docs/sso-integration.md) and the [Node.js/TypeScript SDK](docs/sso-node-sdk.md).
+
+## Production
+
+Virki runs on native Linux with Docker Compose and Cloudflare Tunnel. CI builds and smoke-tests runtime and migration images for both supported Linux architectures and publishes them to private GHCR.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run preflight:prod` | Verify deployment prerequisites |
+| `npm run backup:prod` | Validate backup and restore |
+| `npm run deploy:prod` | Run the guarded deployment workflow |
+| `npm run health:prod` | Verify service health |
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Security](docs/security.md)
+- [OIDC integration](docs/sso-integration.md)
+- [Deployment](docs/deployment.md)
+- [Operations](docs/operations.md)
