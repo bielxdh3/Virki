@@ -6,13 +6,13 @@ import { createOidcProtocol, createVirkiOidcClient, VirkiOidcNodeClient } from "
 import { MemoryTransactionStore } from "./store.js";
 
 const issuer = "https://portal.biel.dev.br";
-const redirectUri = "https://project.example.invalid/callback";
+const defaultRedirectUri = "https://project.example.invalid/callback";
 const clientId = "biel_secure_client";
 const clientSecret = ["secret", "just", "for", "disposable", "fixture"].join("-");
 
 type TestTokenMode = "valid" | "tampered" | "unknown-key" | "wrong-alg" | "wrong-issuer" | "wrong-audience" | "wrong-nonce" | "expired";
 
-function fixture() {
+function fixture(redirectUri = defaultRedirectUri) {
   const first = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const rotated = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   let signingKey = first;
@@ -95,7 +95,7 @@ function fixture() {
   };
   config[oidc.customFetch] = handleFetch;
 
-  const client = new VirkiOidcNodeClient(settings, createOidcProtocol(config));
+  const client = new VirkiOidcNodeClient(settings, createOidcProtocol(config, settings.redirectUri));
   return {
     client,
     settings,
@@ -114,13 +114,19 @@ function fixture() {
       const binding = randomBytes(32).toString("base64url");
       const start = await client.beginLogin(binding);
       activeNonce = start.url.searchParams.get("nonce")!;
-      const callback = new URL(redirectUri);
+      const callback = new URL(settings.redirectUri);
       callback.searchParams.set("code", "fixture-code");
       callback.searchParams.set("state", start.url.searchParams.get("state")!);
       return client.completeCallback(callback, binding);
     }
   };
 }
+
+test("real OIDC protocol preserves configured redirect query parameters at token exchange", async () => {
+  const f = fixture("https://project.example.invalid/callback?tenant=alpha&locale=pt-BR");
+  const verified = await f.roundTrip();
+  assert.equal(verified.identity.sub, "user-1");
+});
 
 test("public discovery factory rejects forged signed tokens, not just manually configured protocol adapters", async () => {
   const f = fixture();
@@ -145,7 +151,7 @@ test("public discovery factory rejects forged signed tokens, not just manually c
       const binding = randomBytes(32).toString("base64url");
       return client.beginLogin(binding).then(async (start) => {
         f.setActiveNonce(start.url.searchParams.get("nonce")!);
-        const callback = new URL(redirectUri);
+        const callback = new URL(defaultRedirectUri);
         callback.searchParams.set("state", start.url.searchParams.get("state")!);
         callback.searchParams.set("code", "discovery-fixture-code");
         return client.completeCallback(callback, binding);
@@ -188,7 +194,7 @@ test("optional Access backchannel authenticates actual discovery, token, JWKS, u
     const start = await client.beginLogin(browserBinding);
     assert.doesNotMatch(start.url.href, /synthetic-access-service/u);
     f.setActiveNonce(start.url.searchParams.get("nonce")!);
-    const callback = new URL(redirectUri);
+    const callback = new URL(defaultRedirectUri);
     callback.searchParams.set("code", "synthetic-access-code");
     callback.searchParams.set("state", start.url.searchParams.get("state")!);
     const verified = await client.completeCallback(callback, browserBinding);
@@ -260,7 +266,7 @@ test("Access backchannel refuses token-endpoint redirects and consumes the autho
       cloudflareAccess: { clientId: "synthetic-access-id", clientSecret: "synthetic-access-secret" } });
     const binding = randomBytes(32).toString("base64url");
     const started = await client.beginLogin(binding);
-    const callback = new URL(redirectUri);
+    const callback = new URL(defaultRedirectUri);
     callback.searchParams.set("state", started.url.searchParams.get("state")!);
     callback.searchParams.set("code", "synthetic-redirect-code");
     await assert.rejects(client.completeCallback(callback, binding), /OIDC callback rejected\./u);
@@ -297,7 +303,7 @@ test("public factory caches pinned JWKS, rejects fresh unknown kid, and refreshe
       const binding = randomBytes(32).toString("base64url");
       const start = await client.beginLogin(binding);
       f.setActiveNonce(start.url.searchParams.get("nonce")!);
-      const returnUrl = new URL(redirectUri);
+      const returnUrl = new URL(defaultRedirectUri);
       returnUrl.searchParams.set("code", "rotation-fixture-code");
       returnUrl.searchParams.set("state", start.url.searchParams.get("state")!);
       return client.completeCallback(returnUrl, binding);

@@ -50,12 +50,44 @@ test("requires confidential HTTPS exact issuer/redirect, rejects malformed endpo
   for (const issuer of ["http://portal.biel.dev.br", "https://portal.biel.dev.br/x", "https://user@portal.biel.dev.br", "https://portal.biel.dev.br?x=y"]) {
     assert.throws(() => validateClientOptions({ ...fixed, issuer }));
   }
-  for (const redirectUri of ["http://project.example.invalid/callback", "https://project.example.invalid/callback#fragment", "https://project.example.invalid/callback?query=yes", "https://other@project.example.invalid/callback"]) {
+  for (const redirectUri of ["http://project.example.invalid/callback", "https://project.example.invalid/callback#fragment", "https://other@project.example.invalid/callback"]) {
     assert.throws(() => validateClientOptions({ ...fixed, redirectUri }));
   }
   assert.throws(() => validateClientOptions({ ...fixed, clientSecret: "" }));
   assert.throws(() => validateIssuerEndpoints({ issuer: fixed.issuer, authorization_endpoint: "https://evil.example/auth", token_endpoint: "https://portal.biel.dev.br/token", jwks_uri: "https://portal.biel.dev.br/jwks" }, fixed.issuer));
   assert.doesNotThrow(() => validateIssuerEndpoints({ issuer: fixed.issuer, authorization_endpoint: "https://portal.biel.dev.br/auth", token_endpoint: "https://portal.biel.dev.br/token", jwks_uri: "https://portal.biel.dev.br/jwks" }, fixed.issuer));
+});
+
+test("rejects callback query parameters reserved by the OIDC authorization response", () => {
+  for (const redirectUri of [
+    "https://project.example.invalid/callback?code=static",
+    "https://project.example.invalid/callback?state=static",
+    "https://project.example.invalid/callback?error=static",
+    "https://project.example.invalid/callback?error_description=static",
+    "https://project.example.invalid/callback?error_uri=https%3A%2F%2Fissuer.example%2Ferror",
+    "https://project.example.invalid/callback?iss=https%3A%2F%2Fissuer.example"
+  ]) {
+    assert.throws(() => validateClientOptions({ ...fixed, redirectUri }));
+  }
+});
+
+test("supports an exact HTTPS redirect URI with configured query parameters", async () => {
+  const redirectUri = "https://project.example.invalid/callback?tenant=alpha&locale=pt-BR";
+  const mocked = mockProtocol();
+  const client = new VirkiOidcNodeClient({ ...fixed, redirectUri, store: new MemoryTransactionStore() }, mocked.protocol);
+  const started = await client.beginLogin(browser1);
+  assert.equal(mocked.parameters[0].get("redirect_uri"), redirectUri);
+
+  const mismatched = new URL(redirectUri);
+  mismatched.searchParams.set("tenant", "other");
+  mismatched.searchParams.set("state", started.url.searchParams.get("state")!);
+  mismatched.searchParams.set("code", "fake-code");
+  await assert.rejects(client.completeCallback(mismatched, browser1), /OIDC callback rejected\./u);
+
+  const callback = new URL(redirectUri);
+  callback.searchParams.set("state", started.url.searchParams.get("state")!);
+  callback.searchParams.set("code", "fake-code");
+  assert.equal((await client.completeCallback(callback, browser1)).identity.sub, "user-1");
 });
 
 test("optional server-only Access backchannel refuses partial or malformed credential pairs", () => {
