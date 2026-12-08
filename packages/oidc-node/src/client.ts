@@ -52,7 +52,7 @@ export function validateClientOptions(input: VirkiClientOptions): ValidatedClien
   const issuer = requireExactHttpsUrl(input.issuer, true);
   const redirectUri = requireExactHttpsUrl(input.redirectUri, false);
   const redirectQuery = new URL(redirectUri).searchParams;
-  if (["code", "state", "error"].some((parameter) => redirectQuery.has(parameter))) {
+  if (["code", "state", "error", "error_description", "error_uri", "iss"].some((parameter) => redirectQuery.has(parameter))) {
     throw new Error("Invalid confidential OIDC redirect configuration.");
   }
   if (input.cloudflareAccess !== undefined && !isValidAccessPair(input.cloudflareAccess)) {

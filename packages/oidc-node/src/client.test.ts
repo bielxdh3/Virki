@@ -62,7 +62,10 @@ test("rejects callback query parameters reserved by the OIDC authorization respo
   for (const redirectUri of [
     "https://project.example.invalid/callback?code=static",
     "https://project.example.invalid/callback?state=static",
-    "https://project.example.invalid/callback?error=static"
+    "https://project.example.invalid/callback?error=static",
+    "https://project.example.invalid/callback?error_description=static",
+    "https://project.example.invalid/callback?error_uri=https%3A%2F%2Fissuer.example%2Ferror",
+    "https://project.example.invalid/callback?iss=https%3A%2F%2Fissuer.example"
   ]) {
     assert.throws(() => validateClientOptions({ ...fixed, redirectUri }));
   }
