@@ -18,7 +18,7 @@ import { requireAdminMutation, readFormRawString, readFormString } from "../../l
 import { compareAndSetProjectConnectionSecret } from "../../lib/connection-secret-rotation";
 import { ConnectionInputError, projectConnectionConfigurationRevision, validateProjectConnectionInput } from "../../lib/connection-policy";
 import { accountStateTransitionWhere } from "./accounts/account-state-policy";
-import { EMAIL_INPUT_MAX_LENGTH, readBoundedFormString } from "../../lib/action-input-limits";
+import { EMAIL_INPUT_MAX_LENGTH, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
 
 export type ConnectionActionState = {
   status: "idle" | "error" | "created" | "rotated";
@@ -78,7 +78,8 @@ export async function setAccountStateAction(formData: FormData): Promise<void> {
   try {
     await requireSecurityElevation(actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE");
     const userId = readFormString(formData, "userId");
-    const enabled = readFormString(formData, "enabled") === "true";
+    const enabled = readBoundedFormBoolean(formData, "enabled");
+    if (enabled === null) throw new Error("Invalid account state input.");
     const now = new Date();
     await prisma.$transaction(async (transaction) => {
       await requireSecurityElevationInTransaction(transaction, actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE", now);
@@ -323,7 +324,8 @@ export async function setProjectConnectionEnabledAction(formData: FormData): Pro
   try {
     await requireSecurityElevation(actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE");
     const connectionId = readFormString(formData, "connectionId");
-    const enabled = readFormString(formData, "enabled") === "true";
+    const enabled = readBoundedFormBoolean(formData, "enabled");
+    if (enabled === null) throw new Error("Invalid connection state input.");
     const now = new Date();
     await prisma.$transaction(async (transaction) => {
       await requireSecurityElevationInTransaction(transaction, actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE", now);
