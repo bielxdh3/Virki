@@ -10,7 +10,7 @@ import { createProviderEventAudit } from "./provider-audit";
 import { OIDC_PROVIDER_SECURITY_CONFIGURATION } from "./provider-security-config";
 import { issuerCorsResponsePolicyMiddleware, issuerSensitiveResponseCachePolicyMiddleware, setIssuerSecurityHeaders } from "./http-security";
 import { readIssuer, readSigningJwks } from "./issuer-config";
-import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitEndpoint, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
+import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
@@ -213,30 +213,33 @@ provider.use(async (rawContext, next) => {
     }
     if (await rateLimitRequest(context, (address) => [selectTokenRateLimits(address, registeredClientId)[1]])) return;
   } else {
-    const endpoint = getPublicOidcRateLimitEndpoint(context.method, context.path);
-    if (endpoint) {
-      const sessionCookie = getCookie(context.req.headers.cookie, SESSION_COOKIE_NAME);
-      const bearerAuthorization = getString(context.req.headers.authorization) ?? undefined;
+    const rateLimitPlan = getPublicOidcRateLimitPlan(context.method, context.path);
+    if (rateLimitPlan) {
+      const { endpoint, sourceOnly } = rateLimitPlan;
       if (await rateLimitRequest(context, (address) => [selectPublicOidcRateLimits(address, null, endpoint)[0]])) return;
-      const presentedBearer = endpoint === "userinfo" ? parseBearerToken(bearerAuthorization) : null;
-      let validatedBearerToken: string | null = null;
-      let session: AuthenticatedSession | null = null;
-      try {
-        if (presentedBearer) {
-          if (await provider.AccessToken.find(presentedBearer)) validatedBearerToken = presentedBearer;
-        } else if (sessionCookie) {
-          session = await getSessionByToken(sessionCookie);
+      if (!sourceOnly) {
+        const sessionCookie = getCookie(context.req.headers.cookie, SESSION_COOKIE_NAME);
+        const bearerAuthorization = getString(context.req.headers.authorization) ?? undefined;
+        const presentedBearer = endpoint === "userinfo" ? parseBearerToken(bearerAuthorization) : null;
+        let validatedBearerToken: string | null = null;
+        let session: AuthenticatedSession | null = null;
+        try {
+          if (presentedBearer) {
+            if (await provider.AccessToken.find(presentedBearer)) validatedBearerToken = presentedBearer;
+          } else if (sessionCookie) {
+            session = await getSessionByToken(sessionCookie);
+          }
+        } catch {
+          respondRateLimitStorageUnavailable(context);
+          return;
         }
-      } catch {
-        respondRateLimitStorageUnavailable(context);
-        return;
+        if (await rateLimitRequest(context, (address) => [selectPublicOidcRateLimits(
+          address,
+          presentedBearer ? null : session?.id ?? null,
+          endpoint,
+          validatedBearerToken ?? undefined
+        )[1]])) return;
       }
-      if (await rateLimitRequest(context, (address) => [selectPublicOidcRateLimits(
-        address,
-        presentedBearer ? null : session?.id ?? null,
-        endpoint,
-        validatedBearerToken ?? undefined
-      )[1]])) return;
     }
   }
 

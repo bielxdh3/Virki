@@ -45,6 +45,8 @@ Signing keys and the OIDC cookie key are private runtime configuration. Public J
 
 The OIDC data-encryption key supports one bounded overlap key via `VIRKI_OIDC_ADAPTER_KEY_PREVIOUS`. New ciphertext is always written with `VIRKI_OIDC_ADAPTER_KEY`; reads may fall back to the previous key only during rotation. Operators should introduce the new current key while retaining the old value as previous, allow short-lived OIDC artifacts to expire and rotate stored project client secrets through the supported application flow, then remove the previous key. Do not keep an indefinite key ring.
 
+The TOTP data-encryption key supports one overlap key via `VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS`. New TOTP ciphertext continues to use `VIRKI_TOTP_ENCRYPTION_KEY`; reads may fall back to the previous key only during rotation. Set the new key as current and the old key as previous. Existing `v1` ciphertext does not identify its key and is not re-encrypted automatically, so retain the previous key until every affected factor has been re-enrolled before removing it. Never use an unrecognized or malformed previous key, and do not keep an indefinite key ring.
+
 Subject identifiers are the internal account ID and are shared across connected projects, so projects can correlate a person. Switching to pairwise subjects would change every existing `sub` and break project account linking; it is an owner decision that needs a coordinated client migration, not a silent change.
 
 ## Audit and redaction

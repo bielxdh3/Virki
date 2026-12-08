@@ -258,9 +258,16 @@ export function encryptTotpSecret(secret: string, env: NodeJS.ProcessEnv = proce
 export function decryptTotpSecret(value: string, env: NodeJS.ProcessEnv = process.env): string {
   const [version, ivValue, tagValue, ciphertextValue] = value.split(":");
   if (version !== `v${TOTP_KEY_VERSION}` || !ivValue || !tagValue || !ciphertextValue) throw new SecurityMutationError();
-  const decipher = createDecipheriv("aes-256-gcm", getTotpKey(env), Buffer.from(ivValue, "base64url"), { authTagLength: 16 });
-  decipher.setAuthTag(Buffer.from(tagValue, "base64url"));
-  return Buffer.concat([decipher.update(Buffer.from(ciphertextValue, "base64url")), decipher.final()]).toString("utf8");
+  for (const key of getTotpDecryptionKeys(env)) {
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivValue, "base64url"), { authTagLength: 16 });
+      decipher.setAuthTag(Buffer.from(tagValue, "base64url"));
+      return Buffer.concat([decipher.update(Buffer.from(ciphertextValue, "base64url")), decipher.final()]).toString("utf8");
+    } catch {
+      // A previous key is accepted only during an explicit rotation overlap.
+    }
+  }
+  throw new SecurityMutationError();
 }
 
 export function verifyTotpCode(secret: string, code: string, now = new Date(), lastUsedStep: number | null = null): number | null {
@@ -1413,6 +1420,15 @@ function getTotpKey(env: NodeJS.ProcessEnv): Buffer {
   if (configured && /^[0-9a-f]{64}$/i.test(configured)) return Buffer.from(configured, "hex");
   if (env.NODE_ENV === "test") return createHash("sha256").update("virki-test-totp-key", "utf8").digest();
   throw new SecurityMutationError();
+}
+
+function getTotpDecryptionKeys(env: NodeJS.ProcessEnv): Buffer[] {
+  const current = getTotpKey(env);
+  const previousText = env.VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS?.trim();
+  if (!previousText) return [current];
+  if (!/^[0-9a-f]{64}$/iu.test(previousText)) throw new SecurityMutationError();
+  const previous = Buffer.from(previousText, "hex");
+  return previous.equals(current) ? [current] : [current, previous];
 }
 
 async function requireAdmin(actor: { id: string; role: string }): Promise<void> {

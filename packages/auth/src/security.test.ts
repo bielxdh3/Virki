@@ -223,6 +223,44 @@ test("TOTP secrets are encrypted and never returned from ciphertext", () => {
   assert.match(hashDeviceToken("opaque-device-token"), /^[a-f0-9]{64}$/);
 });
 
+test("TOTP secrets remain readable only during a configured one-key rotation overlap", () => {
+  const previousKey = "12".repeat(32);
+  const currentKey = "34".repeat(32);
+  const previousEnv = { NODE_ENV: "production", VIRKI_TOTP_ENCRYPTION_KEY: previousKey } as NodeJS.ProcessEnv;
+  const rotatingEnv = {
+    NODE_ENV: "production",
+    VIRKI_TOTP_ENCRYPTION_KEY: currentKey,
+    VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS: previousKey
+  } as NodeJS.ProcessEnv;
+  const legacyCiphertext = encryptTotpSecret("legacy-totp-seed", previousEnv);
+
+  assert.equal(decryptTotpSecret(legacyCiphertext, rotatingEnv), "legacy-totp-seed");
+
+  const currentCiphertext = encryptTotpSecret("current-totp-seed", rotatingEnv);
+  assert.equal(decryptTotpSecret(currentCiphertext, {
+    NODE_ENV: "production",
+    VIRKI_TOTP_ENCRYPTION_KEY: currentKey
+  } as NodeJS.ProcessEnv), "current-totp-seed");
+  assert.throws(() => decryptTotpSecret(legacyCiphertext, {
+    NODE_ENV: "production",
+    VIRKI_TOTP_ENCRYPTION_KEY: currentKey
+  } as NodeJS.ProcessEnv), SecurityMutationError);
+});
+
+test("TOTP decryption rejects a malformed configured previous key", () => {
+  const env = {
+    NODE_ENV: "production",
+    VIRKI_TOTP_ENCRYPTION_KEY: "56".repeat(32),
+    VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS: "not-a-valid-key"
+  } as NodeJS.ProcessEnv;
+  const ciphertext = encryptTotpSecret("synthetic-totp-seed", {
+    NODE_ENV: "production",
+    VIRKI_TOTP_ENCRYPTION_KEY: env.VIRKI_TOTP_ENCRYPTION_KEY
+  } as NodeJS.ProcessEnv);
+
+  assert.throws(() => decryptTotpSecret(ciphertext, env), SecurityMutationError);
+});
+
 test("TOTP ciphertexts reject shortened authentic GCM tags", () => {
   const env = { NODE_ENV: "test" };
   const parts = encryptTotpSecret(createTotpSecret(), env).split(":");
