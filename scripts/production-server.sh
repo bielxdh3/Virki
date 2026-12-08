@@ -514,7 +514,7 @@ verify_first_install_role_contract() {
   sql="SELECT CASE WHEN count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) THEN 'valid' ELSE 'invalid' END FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')"
   role_attributes=$(if [[ -n "$container" ]]; then clone_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$role_attributes" == valid ]] || fail 'Fresh Virki database role attributes do not match the least-privilege contract.'
-  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"User\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"RecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"AdministrativeRecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"PasskeyChallenge\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"ProjectConnection\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"Session\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"LoginRateLimit\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"OidcArtifact\"', 'DELETE') AND NOT EXISTS (SELECT 1 FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p', 'v', 'm', 'f') AND relation.relname NOT IN ('AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session') AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')) AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
   privileges=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$privileges" == valid ]] || fail 'Fresh Virki database grants do not match the least-privilege contract.'
   sql="SELECT CASE WHEN has_column_privilege('virki_runtime', 'public.\"AuditLog\"', 'createdAt', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.\"AuditLog\"'::regclass AND tgname = 'virki_audit_log_created_at_guard' AND NOT tgisinternal AND tgenabled = 'O' AND tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND NOT routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] FROM pg_proc AS routine WHERE routine.oid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND NOT has_function_privilege('virki_runtime', 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE')) THEN 'valid' ELSE 'invalid' END"
@@ -536,6 +536,83 @@ apply_first_install_database_roles() {
   local role_script="$source_dir/infra/postgres-init/10-virki-database-roles.sh"
   [[ -f "$role_script" && ! -L "$role_script" && "$(stat -c '%a' -- "$role_script")" == 644 ]] || fail 'Accepted Virki PostgreSQL role initializer is missing or unsafe.'
   compose exec -T postgres sh -s < "$role_script" >/dev/null 2>&1 || fail 'Virki database role initialization could not be applied to the accepted PostgreSQL cluster.'
+}
+
+apply_clone_database_roles() {
+  local container=$1 role_script="$source_dir/infra/postgres-init/10-virki-database-roles.sh"
+  [[ -f "$role_script" && ! -L "$role_script" && "$(stat -c '%a' -- "$role_script")" == 644 ]] || fail 'Accepted Virki PostgreSQL role initializer is missing or unsafe.'
+  docker exec --interactive --env=VIRKI_RUNTIME_DB_PASSWORD --env=VIRKI_MIGRATOR_DB_PASSWORD --env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD "$container" sh -s < "$role_script" >/dev/null || fail 'Disposable restore database roles could not be reconciled after migrations.'
+}
+
+verify_email_worker_role_contract() {
+  local sql privileges
+  sql=$(cat <<'SQL'
+SELECT CASE WHEN
+  EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE rolname = 'virki_email_worker' AND rolcanlogin AND NOT rolsuper
+      AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+      AND NOT rolbypassrls AND NOT rolinherit
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_auth_members
+    WHERE roleid = (SELECT oid FROM pg_roles WHERE rolname = 'virki_email_worker')
+       OR member = (SELECT oid FROM pg_roles WHERE rolname = 'virki_email_worker')
+  )
+  AND has_database_privilege('virki_email_worker', current_database(), 'CONNECT')
+  AND NOT has_database_privilege('virki_email_worker', current_database(), 'CREATE')
+  AND NOT has_database_privilege('virki_email_worker', current_database(), 'TEMPORARY')
+  AND has_schema_privilege('virki_email_worker', 'public', 'USAGE')
+  AND NOT has_schema_privilege('virki_email_worker', 'public', 'CREATE')
+  AND has_table_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'SELECT')
+  AND has_table_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'SELECT')
+  AND has_column_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'status', 'UPDATE')
+  AND has_column_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'updatedAt', 'UPDATE')
+  AND has_column_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'id', 'INSERT')
+  AND has_column_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'messageId', 'INSERT')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'INSERT')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'UPDATE')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailOutboxMessage"', 'DELETE')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'INSERT')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'UPDATE')
+  AND NOT has_table_privilege('virki_email_worker', 'public."EmailDeliveryAttempt"', 'DELETE')
+  AND NOT has_table_privilege('virki_email_worker', 'public."User"', 'SELECT')
+  AND NOT has_table_privilege('virki_email_worker', 'public."Session"', 'SELECT')
+  AND NOT has_table_privilege('virki_email_worker', 'public."AuditLog"', 'SELECT')
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_class AS relation
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    WHERE namespace.nspname = 'public'
+      AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND relation.relname NOT IN ('EmailOutboxMessage', 'EmailDeliveryAttempt')
+      AND (
+        has_table_privilege('virki_email_worker', relation.oid, 'SELECT')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'INSERT')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'UPDATE')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'DELETE')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'TRUNCATE')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'REFERENCES')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'TRIGGER')
+        OR has_table_privilege('virki_email_worker', relation.oid, 'MAINTAIN')
+      )
+  )
+  THEN 'valid' ELSE 'invalid' END
+SQL
+)
+  privileges=$(database_query "$sql") || fail 'Email-worker database role grants could not be verified.'
+  [[ "$privileges" == valid ]] || fail 'Email-worker database role does not match the least-privilege contract.'
+}
+
+apply_email_worker_database_role() {
+  local role_script="$source_dir/infra/postgres-init/11-virki-email-worker-role.sh"
+  [[ -f "$role_script" && ! -L "$role_script" && "$(stat -c '%a' -- "$role_script")" == 644 ]] || fail 'Accepted email-worker PostgreSQL role initializer is missing or unsafe.'
+  compose exec -T postgres sh -s < "$role_script" >/dev/null 2>&1 || fail 'Email-worker database role initialization could not be applied to the accepted PostgreSQL cluster.'
+  verify_email_worker_role_contract
+}
+
+reconcile_application_database_roles() {
+  apply_first_install_database_roles
+  apply_email_worker_database_role
 }
 
 verify_migrator_tcp_authentication() {
@@ -662,6 +739,11 @@ assert_production_mail_worker_ready() {
   container=$containers
   observed=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}' "$container") || fail 'Production email-worker state is unavailable.'
   [[ "$observed" == 'virki-prod|email-worker|running|true|false|0' ]] || fail 'Production email-worker is stopped, restarting or has crashed since startup.'
+  # Authenticate through the worker's own URL and refuse a healthy result
+  # unless both PostgreSQL identity values match the dedicated role.
+  compose exec -T email-worker node --import tsx --input-type=module -e \
+    'import { prisma } from "@virki/database"; try { const rows = await prisma.$queryRawUnsafe("SELECT current_user AS role, session_user AS session_role"); if (rows.length !== 1 || rows[0]?.role !== "virki_email_worker" || rows[0]?.session_role !== "virki_email_worker") process.exitCode = 11; } catch { process.exitCode = 11; } finally { await prisma.$disconnect(); }' \
+    >/dev/null 2>&1 || fail 'Production email-worker database identity is not ready.'
   # Execute the same worker-only SMTP validator as the real startup process;
   # never copy provider secrets into the Hub or print their contents.
   compose exec -T email-worker node --import tsx --input-type=module -e \
@@ -1196,6 +1278,7 @@ run_clone_migrations() {
   compose_with_override "$override" --profile migration run --rm --no-deps --name "$migration_container" --label "virki.restore.operation=$isolation_id" migrate
   compose_with_override "$override" --profile migration run --rm --no-deps --name "$migration_container" --label "virki.restore.operation=$isolation_id" migrate npm run prisma:migrate:status --workspace @virki/database
   verify_migration_schema "$database_url" "$override" "$migration_container" "$isolation_id"
+  apply_clone_database_roles "$database_container"
 }
 
 create_clone_storage() {
@@ -1434,6 +1517,7 @@ run_first_install_recovery_clone_migrations() {
   compose_with_override "$override" --profile migration run --rm --no-deps --name "$migration_container" --label "virki.restore.operation=$isolation_id" migrate >/dev/null || fail 'Committed migrations failed against the restored partial-install backup.'
   compose_with_override "$override" --profile migration run --rm --no-deps --name "$migration_container" --label "virki.restore.operation=$isolation_id" migrate npm run prisma:migrate:status --workspace @virki/database >/dev/null || fail 'Restored partial-install migration status could not be verified.'
   verify_migration_schema "$database_url" "$override" "$migration_container" "$isolation_id"
+  apply_clone_database_roles "$database_container"
   verify_first_install_role_contract "$database_container"
 }
 
@@ -1853,6 +1937,7 @@ apply_production_migrations() {
   compose --profile migration run --rm --no-deps migrate
   run_migration_status
   verify_migration_schema '' '' '' ''
+  reconcile_application_database_roles
   verify_first_install_role_contract
   after_identity=$(identity_snapshot)
   after_recovery=$(recovery_snapshot "" after_migrations)
@@ -1913,6 +1998,8 @@ assert_tunnel_running() {
 }
 
 resume_services() {
+  local roles_reconciled=${1:-false}
+  [[ "$roles_reconciled" == true || "$roles_reconciled" == false ]] || fail 'Production service resume role state is invalid.'
   recover_interrupted_verified_resume
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production maintenance is not active.'
   assert_backup_verified
@@ -1921,6 +2008,7 @@ resume_services() {
   assert_tunnel_stopped
   run_migration_status
   verify_migration_schema '' '' '' ''
+  if [[ "$roles_reconciled" != true ]]; then reconcile_application_database_roles; fi
   if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then assert_migration_guard_verified; fi
   activate_source
   compose up --detach --force-recreate "${application_services[@]}" >/dev/null
@@ -2138,6 +2226,7 @@ case "$action" in
     compose --profile migration run --rm --no-deps migrate >/dev/null || fail 'Committed Virki migrations could not be applied to the new database.'
     run_migration_status
     verify_migration_schema '' '' '' ''
+    reconcile_application_database_roles
     verify_first_install_role_contract
     activate_source
     write_first_install_marker
@@ -2171,6 +2260,7 @@ case "$action" in
     fi
     run_migration_status
     verify_migration_schema '' '' '' ''
+    reconcile_application_database_roles
     verify_first_install_role_contract
     verify_first_install_recovery_has_no_application_rows
     write_first_install_recovery_marker database-verified
@@ -2215,7 +2305,7 @@ case "$action" in
     maintenance_on
     create_verified_backup
     apply_production_migrations
-    resume_services
+    resume_services true
     rm -f -- "$verification_path"
     printf 'Native Linux production deployment %s completed and health-checked.\n' "$revision"
     ;;
@@ -2226,6 +2316,7 @@ case "$action" in
     compose stop cloudflared >/dev/null 2>&1 || true
     compose up --detach postgres >/dev/null
     run_migration_status
+    reconcile_application_database_roles
     compose up --detach "${application_services[@]}" >/dev/null
     assert_revisions
     assert_loopback_ports
@@ -2242,6 +2333,7 @@ case "$action" in
     compose stop cloudflared >/dev/null 2>&1 || true
     compose up --detach postgres >/dev/null
     run_migration_status
+    reconcile_application_database_roles
     compose up --detach --force-recreate "${application_services[@]}" >/dev/null
     assert_revisions
     assert_loopback_ports

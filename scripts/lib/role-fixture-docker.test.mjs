@@ -80,6 +80,7 @@ function networkCreate() {
 function postgresCreate() {
   return ["create", "--name", name, "--network", network,
     "--network-alias", "postgres",
+    "--cpus=1", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=128",
     "--label", `virki.role-test.run=${runId}`,
     "--label", `virki.role-test.fixture=${fixture}`,
     "--label", "virki.role-test.kind=postgres",
@@ -564,6 +565,7 @@ test("pins allowed migrator command to the verified image digest rather than mut
   const runName = `${fixture}-migrate-${"1".repeat(12)}`;
   const args = [
     "run", "--name", runName, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
     "--label", `virki.role-test.run=${runId}`,
     "--label", `virki.role-test.fixture=${fixture}`,
     "--label", "virki.role-test.kind=migration-runner",

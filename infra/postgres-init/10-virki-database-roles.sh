@@ -266,7 +266,21 @@ BEGIN
 END
 $$;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virki_runtime;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO virki_runtime;
+DO $$
+DECLARE
+  table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY[
+    'AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact',
+    'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session'
+  ] LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
+      EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_runtime', table_name);
+    END IF;
+  END LOOP;
+END
+$$;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO virki_runtime;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM virki_audit_maintenance;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM virki_audit_maintenance;
@@ -545,7 +559,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
   REVOKE USAGE ON TYPES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO virki_runtime;
+  GRANT SELECT, INSERT, UPDATE ON TABLES TO virki_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
   REVOKE ALL PRIVILEGES ON TABLES FROM virki_audit_maintenance;
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
