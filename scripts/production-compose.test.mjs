@@ -121,6 +121,7 @@ test("production containers receive only their scoped secret files", () => {
   assert.match(issuer, /VIRKI_RATE_LIMIT_HASH_SECRET/u);
   assert.match(hub, /VIRKI_AUDIT_HASH_SECRET/u);
   assert.match(hub, /VIRKI_CSRF_SIGNING_KEY/u);
+  assert.match(hub, /VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS:\s*\$\{VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS:-\}/u);
   assert.match(tunnel, /TUNNEL_TOKEN:\s*\$\{CLOUDFLARE_TUNNEL_TOKEN/u);
 });
 
@@ -149,7 +150,7 @@ test("development Hub and issuer receive only explicitly scoped environment vari
     "VIRKI_EMAIL_TRANSPORT", "VIRKI_HUB_HOSTNAME", "VIRKI_HUB_URL", "VIRKI_OIDC_ADAPTER_KEY",
     "VIRKI_OIDC_ADAPTER_KEY_PREVIOUS",
     "VIRKI_OIDC_PROXY_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_PORTAL_URL", "VIRKI_RATE_LIMIT_HASH_SECRET",
-    "VIRKI_TOTP_ENCRYPTION_KEY", "CLOUDFLARE_ACCESS_JWT_REQUIRED", "DATABASE_URL", "NODE_ENV"
+    "VIRKI_TOTP_ENCRYPTION_KEY", "VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS", "CLOUDFLARE_ACCESS_JWT_REQUIRED", "DATABASE_URL", "NODE_ENV"
   ].sort());
   assert.deepEqual(environmentKeys(issuer), [
     "VIRKI_OIDC_ADAPTER_KEY", "VIRKI_OIDC_ADAPTER_KEY_PREVIOUS", "VIRKI_OIDC_COOKIE_KEY",
