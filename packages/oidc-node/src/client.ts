@@ -72,7 +72,7 @@ function requireExactHttpsUrl(input: string, originOnly: boolean): string {
   if (typeof input !== "string" || input.trim() !== input || input.length > 2048 || input.includes("*")) throw new Error("Invalid HTTPS OIDC endpoint.");
   let url: URL;
   try { url = new URL(input); } catch { throw new Error("Invalid HTTPS OIDC endpoint."); }
-  if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search || (originOnly ? url.origin !== input : url.href !== input) || (originOnly && (url.pathname !== "/" || url.port !== ""))) {
+  if (url.protocol !== "https:" || url.username || url.password || url.hash || (originOnly && url.search) || (originOnly ? url.origin !== input : url.href !== input) || (originOnly && (url.pathname !== "/" || url.port !== ""))) {
     throw new Error("Invalid HTTPS OIDC endpoint.");
   }
   return input;
@@ -189,7 +189,17 @@ export class VirkiOidcNodeClient {
     checkBrowserBinding(browserBinding);
     const url = new URL(String(callbackUrl));
     const expected = new URL(this.settings.redirectUri);
-    if (url.protocol !== "https:" || url.origin !== expected.origin || url.pathname !== expected.pathname || url.hash || url.username || url.password || expected.search) throw new Error("OIDC callback rejected.");
+    const expectedQuery = new Map<string, string[]>();
+    for (const [name, value] of expected.searchParams) {
+      const values = expectedQuery.get(name) ?? [];
+      values.push(value);
+      expectedQuery.set(name, values);
+    }
+    const queryMatches = [...expectedQuery].every(([name, values]) => {
+      const callbackValues = url.searchParams.getAll(name);
+      return callbackValues.length === values.length && callbackValues.every((value, index) => value === values[index]);
+    });
+    if (url.protocol !== "https:" || url.origin !== expected.origin || url.pathname !== expected.pathname || url.hash || url.username || url.password || !queryMatches) throw new Error("OIDC callback rejected.");
     const state = uniqueParameter(url.searchParams, "state");
     if (!state || !/^[A-Za-z0-9_-]{32,128}$/u.test(state) || url.searchParams.getAll("code").length > 1 || url.searchParams.getAll("error").length > 1) throw new Error("OIDC callback rejected.");
 
