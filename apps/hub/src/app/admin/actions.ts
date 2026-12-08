@@ -18,7 +18,7 @@ import { requireAdminMutation, readFormRawString, readFormString } from "../../l
 import { compareAndSetProjectConnectionSecret } from "../../lib/connection-secret-rotation";
 import { ConnectionInputError, projectConnectionConfigurationRevision, validateProjectConnectionInput } from "../../lib/connection-policy";
 import { accountStateTransitionWhere } from "./accounts/account-state-policy";
-import { EMAIL_INPUT_MAX_LENGTH, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
+import { ACTION_FIELD_MAX_LENGTH, EMAIL_INPUT_MAX_LENGTH, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
 
 export type ConnectionActionState = {
   status: "idle" | "error" | "created" | "rotated";
@@ -145,13 +145,15 @@ export async function revokeProjectAccessAction(formData: FormData): Promise<voi
 export async function createProjectConnectionAction(_state: ConnectionActionState, formData: FormData): Promise<ConnectionActionState> {
   return withHubAuditRequest(async () => {
   const actor = await requireAdminMutation(formData, "admin-project-connection-create");
+  const launchUrl = readBoundedFormString(formData, "launchUrl", ACTION_FIELD_MAX_LENGTH);
   try {
     await requireSecurityElevation(actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE");
+    if (launchUrl === null) throw new ConnectionInputError();
     const connection = validateProjectConnectionInput({
       name: readFormString(formData, "name"),
       slug: readFormString(formData, "slug"),
       origin: readFormString(formData, "origin"),
-      launchUrl: readFormString(formData, "launchUrl"),
+      launchUrl,
       redirectUris: readFormString(formData, "redirectUris")
     });
     const clientId = `biel_${randomBytes(18).toString("base64url")}`;
@@ -184,11 +186,12 @@ export async function createProjectConnectionAction(_state: ConnectionActionStat
 
 export async function updateProjectConnectionAction(_state: ConnectionEditActionState, formData: FormData): Promise<ConnectionEditActionState> {
   return withHubAuditRequest(async () => {
+  const launchUrl = readBoundedFormString(formData, "launchUrl", ACTION_FIELD_MAX_LENGTH);
   const draft = {
     name: readFormRawString(formData, "name"),
     slug: readFormRawString(formData, "slug"),
     origin: readFormRawString(formData, "origin"),
-    launchUrl: readFormRawString(formData, "launchUrl"),
+    launchUrl: launchUrl ?? "",
     redirectUris: readFormRawString(formData, "redirectUris"),
     expectedRevision: readFormRawString(formData, "expectedRevision")
   };
@@ -201,6 +204,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
   }
   try {
     await requireSecurityElevation(actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE");
+    if (launchUrl === null) throw new ConnectionInputError();
     const connectionId = readFormString(formData, "connectionId");
     const cleanLegacyName = readFormString(formData, "cleanLegacyName") === "true";
     const now = new Date();
@@ -223,7 +227,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
         name: draft.name,
         slug: draft.slug,
         origin: draft.origin,
-        launchUrl: draft.launchUrl,
+        launchUrl,
         redirectUris: draft.redirectUris
       }, { existingName: existing.name, preserveExistingName: !cleanLegacyName });
       const redirectUrisChanged = JSON.stringify(existing.redirectUris) !== JSON.stringify(connection.redirectUris);
