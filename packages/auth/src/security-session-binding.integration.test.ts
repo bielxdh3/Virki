@@ -156,8 +156,26 @@ for (const role of ["USER", "ADMIN"] as const) {
 test("real PG: trusted device revoke is session/role scoped and commits one success audit", integrationOptions, async () => {
   const { user, session } = await actor("USER");
   const deviceKey = randomBytes(32).toString("base64url");
+  const deviceIdHash = hashDeviceToken(randomBytes(32).toString("base64url"));
+  const otherDeviceIdHash = hashDeviceToken(randomBytes(32).toString("base64url"));
   const device = await prisma.trustedDevice.create({
-    data: { userId: user.id, deviceKey, deviceIdHash: hashDeviceToken(randomBytes(32).toString("base64url")) }
+    data: { userId: user.id, deviceKey, deviceIdHash }
+  });
+  const actingDeviceSession = await prisma.session.create({
+    data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), deviceIdHash, expiresAt: new Date(Date.now() + 10 * 60_000) },
+    select: { id: true }
+  });
+  const siblingDeviceSession = await prisma.session.create({
+    data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), deviceIdHash, expiresAt: new Date(Date.now() + 10 * 60_000) },
+    select: { id: true }
+  });
+  const unrelatedSession = await prisma.session.create({
+    data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), deviceIdHash: otherDeviceIdHash, expiresAt: new Date(Date.now() + 10 * 60_000) },
+    select: { id: true }
+  });
+  const legacySession = await prisma.session.create({
+    data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), expiresAt: new Date(Date.now() + 10 * 60_000) },
+    select: { id: true }
   });
   await assert.rejects(
     revokeTrustedDevice(user.id, deviceKey, { ...session, role: "ADMIN" }),
@@ -165,9 +183,21 @@ test("real PG: trusted device revoke is session/role scoped and commits one succ
   );
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id } })).status, "TRUSTED");
   assert.equal(await audits(user.id, "TRUSTED_DEVICE_REVOKED"), 0);
-  await revokeTrustedDevice(user.id, deviceKey, session);
+  assert.equal(await prisma.session.count({
+    where: { id: { in: [actingDeviceSession.id, siblingDeviceSession.id, unrelatedSession.id, legacySession.id] }, revokedAt: null }
+  }), 4, "a failed mutation leaves every session active");
+  await revokeTrustedDevice(user.id, deviceKey, { id: actingDeviceSession.id, role: "USER" });
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id } })).status, "REVOKED");
   assert.equal(await audits(user.id, "TRUSTED_DEVICE_REVOKED"), 1);
+  assert.equal(await prisma.session.count({ where: { id: { in: [actingDeviceSession.id, siblingDeviceSession.id] }, revokedAt: null } }), 0);
+  assert.ok((await prisma.session.findUniqueOrThrow({ where: { id: actingDeviceSession.id }, select: { revokedAt: true } })).revokedAt,
+    "the acting session is revoked last and the transaction commits");
+  assert.ok((await prisma.session.findUniqueOrThrow({ where: { id: siblingDeviceSession.id }, select: { revokedAt: true } })).revokedAt,
+    "other active sessions from the revoked device are invalidated");
+  assert.equal((await prisma.session.findUniqueOrThrow({ where: { id: unrelatedSession.id }, select: { revokedAt: true } })).revokedAt, null,
+    "sessions from another device remain active");
+  assert.equal((await prisma.session.findUniqueOrThrow({ where: { id: legacySession.id }, select: { revokedAt: true } })).revokedAt, null,
+    "legacy sessions without device binding remain active");
 });
 
 test("real PG: revoked actor session rejects valid pending TOTP confirmation without factor or recovery writes", integrationOptions, async () => {
