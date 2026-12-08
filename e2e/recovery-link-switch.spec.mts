@@ -181,8 +181,8 @@ test("approved ADMIN recovery link switch activates only the confirmed candidate
   } finally {
     await context.close();
     if (createdAccountIds.length > 0) {
-      await prisma.accountRecoveryRequest.deleteMany({ where: { userId: { in: createdAccountIds } } });
       await prisma.emailOutboxMessage.deleteMany({ where: { recipientEmail: { in: createdEmails } } });
+      // Recovery requests cascade from their test-owned users; the E2E role has no direct DELETE grant for them.
       await prisma.user.deleteMany({ where: { id: { in: createdAccountIds } } });
     }
     await prisma.$disconnect();

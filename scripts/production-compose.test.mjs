@@ -276,10 +276,10 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
 });
 
 test("database role setup follows migrations before first install and application startup", () => {
-  const firstInstall = productionServer.match(/  first-install\)[\s\S]*?(?=\n  first-install-recovery\))/u)?.[0];
-  const start = productionServer.match(/  start\)[\s\S]*?(?=\n  restart\))/u)?.[0];
-  const restart = productionServer.match(/  restart\)[\s\S]*?(?=\n  start-tunnel\))/u)?.[0];
-  const deploy = productionServer.match(/  deploy\)[\s\S]*?(?=\n  start\))/u)?.[0];
+  const firstInstall = productionServer.match(/ {2}first-install\)[\s\S]*?(?=\n {2}first-install-recovery\))/u)?.[0];
+  const start = productionServer.match(/ {2}start\)[\s\S]*?(?=\n {2}restart\))/u)?.[0];
+  const restart = productionServer.match(/ {2}restart\)[\s\S]*?(?=\n {2}start-tunnel\))/u)?.[0];
+  const deploy = productionServer.match(/ {2}deploy\)[\s\S]*?(?=\n {2}start\))/u)?.[0];
   const resume = productionServer.match(/^resume_services\(\) \{[\s\S]*?^\}/mu)?.[0];
 
   for (const [name, body, migrationMarker, serviceMarker] of [
