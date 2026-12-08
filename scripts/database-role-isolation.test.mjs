@@ -74,6 +74,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
   const args = [
     "create", "--name", name,
     "--network", network, "--network-alias", "postgres",
+    "--cpus=1", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=128",
     "--label", `virki.role-test.run=${testRunId}`,
     "--label", `virki.role-test.fixture=${name}`,
     "--label", "virki.role-test.kind=postgres",
@@ -367,8 +368,8 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assertMigrationLedgerReadDenied(name, role, role === "virki_runtime" ? runtimePassword : e2ePassword, "final migration ledger privilege check");
     }
 
-    const runtimePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND has_table_privilege('virki_runtime', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime', 'public."User"', 'UPDATE') AND has_table_privilege('virki_runtime', 'public."User"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRUNCATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'REFERENCES') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRIGGER') AND has_type_privilege('virki_runtime', 'public."UserRole"', 'USAGE') AND NOT has_function_privilege('virki_runtime', 'public.digest(text,text)', 'EXECUTE');`, "inspect runtime grants");
-    assert.equal(runtimePrivileges.trim(), "t", "Runtime grants must permit application DML while denying database and schema DDL.");
+    const runtimePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND has_table_privilege('virki_runtime', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime', 'public."User"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."RecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."AdministrativeRecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."PasskeyChallenge"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."ProjectConnection"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."Session"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."LoginRateLimit"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."OidcArtifact"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."AuditLog"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailOutboxMessage"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailDeliveryAttempt"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRUNCATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'REFERENCES') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRIGGER') AND has_type_privilege('virki_runtime', 'public."UserRole"', 'USAGE') AND NOT has_function_privilege('virki_runtime', 'public.digest(text,text)', 'EXECUTE');`, "inspect runtime grants");
+    assert.equal(runtimePrivileges.trim(), "t", "Runtime must retain application deletion paths without User, audit, or mail-table deletion.");
     const auditPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
       has_table_privilege('virki_runtime', 'public."AuditLog"', 'SELECT')
       AND has_column_privilege('virki_runtime', 'public."AuditLog"', 'id', 'INSERT')
@@ -418,8 +419,8 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     const e2ePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime_test', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime_test', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime_test', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime_test', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime_test', 'public', 'CREATE') AND has_table_privilege('virki_runtime_test', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime_test', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime_test', 'public."User"', 'UPDATE') AND has_table_privilege('virki_runtime_test', 'public."User"', 'DELETE') AND has_type_privilege('virki_runtime_test', 'public."UserRole"', 'USAGE') AND NOT has_table_privilege('virki_runtime_test', 'public."AuditLog"', 'UPDATE') AND NOT has_table_privilege('virki_runtime_test', 'public."AuditLog"', 'DELETE');`, "inspect isolated E2E role grants");
     assert.equal(e2ePrivileges.trim(), "t", "The isolated E2E role must support fixture DML without database or schema DDL.");
     runPsql(name, "virki_migrator", migratorPassword, "CREATE TABLE public.__virki_role_probe (id integer PRIMARY KEY, value text NOT NULL); ALTER TABLE public.__virki_role_probe ADD COLUMN changed boolean NOT NULL DEFAULT false;", "create objects with migration role");
-    const newObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT NOT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'TRUNCATE');`, "inspect future runtime grants");
-    assert.equal(newObjectPrivileges.trim(), "t", "Future migration objects must not inherit unexpected runtime privileges.");
+    const newObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'SELECT') AND has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'INSERT') AND has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'TRUNCATE');`, "inspect future runtime grants");
+    assert.equal(newObjectPrivileges.trim(), "t", "Future migration objects must preserve DML while denying unreviewed runtime deletion.");
     const newE2eObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, "SELECT NOT has_table_privilege('virki_runtime_test', 'public.__virki_role_probe', 'TRUNCATE');", "inspect future isolated E2E grants");
     assert.equal(newE2eObjectPrivileges.trim(), "t", "Future migration objects must not inherit stale isolated E2E privileges.");
     runPsql(name, "virki_migrator", migratorPassword, "CREATE FUNCTION public.__virki_role_probe_routine() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;", "create future migration routine");
@@ -430,7 +431,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     runPsql(name, "virki_migrator", migratorPassword, "DROP FUNCTION public.__virki_role_probe_routine();", "remove future routine fixture");
     const pgcryptoMigrationAccess = runPsql(name, "virki_migrator", migratorPassword, "SELECT encode(public.digest('virki-migration-probe', 'sha256'), 'hex');", "verify migrator pgcrypto access");
     assert.match(pgcryptoMigrationAccess, /^[a-f0-9]{64}$/mu, "The migration role must be able to use the pgcrypto digest function required by the committed migration.");
-    const runtimeCrud = runPsql(name, "virki_runtime", runtimePassword, "INSERT INTO public.__virki_role_probe (id, value) VALUES (1, 'before'); UPDATE public.__virki_role_probe SET value = 'after' WHERE id = 1; SELECT value FROM public.__virki_role_probe WHERE id = 1; DELETE FROM public.__virki_role_probe WHERE id = 1;", "application CRUD with runtime role");
+    const runtimeCrud = runPsql(name, "virki_runtime", runtimePassword, "INSERT INTO public.__virki_role_probe (id, value) VALUES (1, 'before'); UPDATE public.__virki_role_probe SET value = 'after' WHERE id = 1; SELECT value FROM public.__virki_role_probe WHERE id = 1;", "application reads and writes with runtime role");
     assert.match(runtimeCrud, /after/u, "The runtime role must complete application reads and writes.");
     runPsql(name, "virki_runtime", runtimePassword, `INSERT INTO public."AuditLog" ("id", "eventType", "result") VALUES ('runtime-audit-probe', 'probe', 'INFO');`, "append audit row with database timestamp using runtime role");
     const explicitAuditTimestamp = runPsql(name, "virki_runtime", runtimePassword, `WITH inserted AS (INSERT INTO public."AuditLog" ("id", "eventType", "result", "createdAt") VALUES ('runtime-audit-timestamp-probe', 'probe', 'INFO', '2000-01-01T00:00:00Z') RETURNING "createdAt") SELECT (abs(EXTRACT(EPOCH FROM ("createdAt" - pg_catalog.clock_timestamp()::timestamp)) ) < 5)::text || '|' || "createdAt"::text || '|' || pg_catalog.clock_timestamp()::timestamp::text FROM inserted;`, "override caller-selected audit timestamp with the database clock");
@@ -604,6 +605,7 @@ function runMigrationCommand(runner, network, fixtureName, testRunId, urlKey, da
   const name = `${fixtureName}-migrate-${randomBytes(6).toString("hex")}`;
   const result = docker([
     "run", "--name", name, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
     "--label", `virki.role-test.run=${testRunId}`,
     "--label", `virki.role-test.fixture=${fixtureName}`,
     "--label", "virki.role-test.kind=migration-runner",
@@ -632,6 +634,13 @@ function assertFixtureContainer(name, network, testRunId, fixtureName, kind) {
     name
   ], "verify fixture container network and published ports").stdout.trim();
   assert.equal(metadata, `||${network}|${testRunId}|${fixtureName}|${kind}`, "The fixture container must have no actual published ports and only the isolated network.");
+  const resourceLimits = docker([
+    "inspect", "--format={{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.PidsLimit}}", name
+  ], "verify disposable fixture resource limits").stdout.trim();
+  const expectedLimits = kind === "postgres"
+    ? "1000000000|1073741824|1073741824|128"
+    : "1000000000|2147483648|2147483648|128";
+  assert.equal(resourceLimits, expectedLimits, "The disposable database and migration runner must have explicit CPU, memory, swap, and process bounds.");
 }
 
 function assertPostgresFixtureMounts(name, kind, dataVolume = null) {

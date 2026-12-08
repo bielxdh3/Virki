@@ -23,7 +23,15 @@ function initialState(f) {
 
 function assertNoExternalMutation(result) {
   assert.doesNotMatch(result.operations, /demanage|volume rm|volume prune|system prune|\bssh\b|\bcloudflare\b/iu);
-  assert.ok(result.operations.split("\n").every((entry) => entry.length === 0 || /^(?:compose|docker) /u.test(entry)));
+  assert.ok(result.operations.split("\n").every((entry) => entry.length === 0 || /^(?:compose|docker) /u.test(entry) || entry === "reconcile_application_database_roles"));
+}
+
+function assertApplicationRolesReconciledBeforeServices(result) {
+  const reconciliation = result.operations.indexOf("reconcile_application_database_roles");
+  const applicationStart = result.operations.indexOf("compose up --detach --force-recreate public-site ");
+  assert.ok(reconciliation >= 0, "Application database roles must be reconciled before services start.");
+  assert.ok(applicationStart >= 0, "The application services must start after recovery checks.");
+  assert.ok(reconciliation < applicationStart, "Application database roles must be reconciled before services start.");
 }
 
 test("production backup/restore workflow accepts a simulated successful clone and hashes the preserved backup", linuxRehearsalOnly, (t) => {
@@ -93,6 +101,7 @@ test("failed final health retains maintenance, stops routed services and keeps p
   assert.equal(readFileSync(path.join(f.root, ".virki-deploy-revision"), "utf8"), `${prior}\n`);
   assert.match(result.operations, /compose stop cloudflared/u);
   assert.doesNotMatch(result.operations, /compose up .*cloudflared/u);
+  assertApplicationRolesReconciledBeforeServices(result);
   assertNoExternalMutation(result);
 });
 
@@ -108,6 +117,7 @@ test("restarting SMTP worker denies verified resume before Tunnel and keeps reco
   assert.equal(existsSync(path.join(f.root, ".virki-maintenance")), true);
   assert.match(result.operations, /docker inspect/u);
   assert.doesNotMatch(result.operations, /compose up .*cloudflared/u);
+  assertApplicationRolesReconciledBeforeServices(result);
   assertNoExternalMutation(result);
 });
 

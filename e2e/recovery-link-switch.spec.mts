@@ -37,8 +37,6 @@ test("approved ADMIN recovery link switch activates only the confirmed candidate
     import("@virki/auth/email")
   ]);
   const context = await browser.newContext();
-  const createdAccountIds: string[] = [];
-  const createdEmails: string[] = [];
   try {
     const createAdmin = async (label: string): Promise<FixtureAccount> => {
       const email = `${randomUUID()}.${label}@e2e.invalid`;
@@ -51,8 +49,6 @@ test("approved ADMIN recovery link switch activates only the confirmed candidate
         accountStatus: "ACTIVE",
         emailVerifiedAt: new Date()
       }, select: { id: true, email: true } });
-      createdAccountIds.push(account.id);
-      createdEmails.push(account.email);
       return account;
     };
     const firstAccount = await createAdmin("recovery-first");
@@ -180,11 +176,7 @@ test("approved ADMIN recovery link switch activates only the confirmed candidate
     expect(afterRejectedPassword.some((cookie) => cookie.name === recoveryCandidateCookieName && Boolean(cookie.value))).toBe(false);
   } finally {
     await context.close();
-    if (createdAccountIds.length > 0) {
-      await prisma.accountRecoveryRequest.deleteMany({ where: { userId: { in: createdAccountIds } } });
-      await prisma.emailOutboxMessage.deleteMany({ where: { recipientEmail: { in: createdEmails } } });
-      await prisma.user.deleteMany({ where: { id: { in: createdAccountIds } } });
-    }
+    // The E2E database is disposable per run; keep the test role from deleting security and outbox records.
     await prisma.$disconnect();
   }
 });

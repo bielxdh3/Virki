@@ -12,6 +12,7 @@ const cloudflareCompose = readFileSync(path.join(repositoryRoot, "infra", "docke
 const cloudflareTemplate = readFileSync(path.join(repositoryRoot, "infra", "cloudflare", "config.example.yml"), "utf8");
 const environmentTemplate = readFileSync(path.join(repositoryRoot, ".env.example"), "utf8");
 const databaseRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "10-virki-database-roles.sh"), "utf8");
+const emailWorkerRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "11-virki-email-worker-role.sh"), "utf8");
 const productionServer = readFileSync(path.join(repositoryRoot, "scripts", "production-server.sh"), "utf8");
 
 function serviceBlock(compose, service) {
@@ -52,6 +53,20 @@ test("the SMTP worker alone receives its configurable provider send interval wit
     "new Compose default must match the existing worker behavior");
   assert.match(workerLoop, /MAX_SEND_INTERVAL_MS = 60_000/u,
     "effective maximum is bounded for staging rate-budget review");
+});
+
+test("database privilege transition guide documents the dedicated email-worker role and bounded runtime deletes", () => {
+  const guide = readFileSync(path.join(repositoryRoot, "docs", "database-privilege-transition.md"), "utf8");
+  assert.match(guide, /EMAIL_WORKER_DATABASE_URL[\s\S]*virki_email_worker/u);
+  assert.match(guide, /VIRKI_EMAIL_WORKER_DB_PASSWORD/u);
+  assert.match(guide, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER/u);
+  assert.match(guide, /VIRKI_GENERATE_EMAIL_WORKER_SCRAM=operator-approved node scripts\/staging-email-worker-scram\.mjs/u);
+  for (const table of [
+    "AdministrativeRecoveryCode", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
+    "ProjectConnection", "RecoveryCode", "Session"
+  ]) assert.match(guide, new RegExp(`\\b${table}\\b`, "u"));
+  assert.match(guide, /runtime[\s\S]{0,120}DELETE[\s\S]{0,160}seven/u);
+  assert.doesNotMatch(guide.split("## Initialization and legacy volumes")[0], /email worker `DATABASE_URL` for `virki_runtime`/u);
 });
 
 test("production Hub requires explicit perimeter selection and native never depends on Access-only variables", () => {
@@ -226,16 +241,28 @@ test("staging application services cannot implicitly activate the email worker a
   }
 });
 
-test("runtime, migrator, and PostgreSQL bootstrap credentials stay separated", () => {
+test("runtime DELETE grants are explicit and default to denied", () => {
+  assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
+  assert.match(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
+  assert.match(databaseRoleSetup, /ARRAY\[\s*'AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact',\s*'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session'\s*\]/u);
+  assert.match(databaseRoleSetup, /format\('GRANT DELETE ON TABLE public\.%I TO virki_runtime'/u);
+  assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO virki_runtime/u);
+  assert.match(productionServer, /NOT has_table_privilege\('virki_runtime', 'public\.\\"User\\"', 'DELETE'\)/u);
+});
+
+test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay separated", () => {
   const postgres = serviceBlock(productionCompose, "postgres");
   const developmentPostgres = serviceBlock(developmentCompose, "postgres");
   const migrator = serviceBlock(productionCompose, "migrate");
-  const applicationServices = ["hub", "oidc-issuer", "session-cleanup", "email-worker"]
+  const emailWorker = serviceBlock(productionCompose, "email-worker");
+  const applicationServices = ["hub", "oidc-issuer", "session-cleanup"]
     .map((service) => serviceBlock(productionCompose, service));
 
   assert.match(postgres, /POSTGRES_USER:\s*\$\{POSTGRES_USER:-virki_bootstrap\}/u);
   assert.match(postgres, /VIRKI_RUNTIME_DB_PASSWORD:\s*\$\{VIRKI_RUNTIME_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_MIGRATOR_DB_PASSWORD:\s*\$\{VIRKI_MIGRATOR_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_PASSWORD:\s*\$\{VIRKI_EMAIL_WORKER_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\s*\$\{VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\?/u);
   assert.doesNotMatch(postgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB/u);
   assert.match(developmentPostgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB:\s*"true"/u);
   assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\) ;;\s+true\)[\s\S]*?ALTER ROLE virki_migrator CREATEDB/u);
@@ -246,11 +273,43 @@ test("runtime, migrator, and PostgreSQL bootstrap credentials stay separated", (
   assert.doesNotMatch(migrator, /^\s+DATABASE_URL:/mu);
   assert.ok(applicationServices.every((block) => /DATABASE_URL:\s*\$\{DATABASE_URL:\?/u.test(block)));
   assert.ok(applicationServices.every((block) => !/MIGRATION_DATABASE_URL|POSTGRES_PASSWORD|VIRKI_RUNTIME_DB_PASSWORD|VIRKI_MIGRATOR_DB_PASSWORD/u.test(block)));
+  assert.match(emailWorker, /DATABASE_URL:\s*\$\{EMAIL_WORKER_DATABASE_URL:\?/u);
+  assert.doesNotMatch(emailWorker, /DATABASE_URL:\s*\$\{DATABASE_URL:/u);
+  assert.doesNotMatch(emailWorker, /POSTGRES_PASSWORD|VIRKI_RUNTIME_DB_PASSWORD|VIRKI_MIGRATOR_DB_PASSWORD|VIRKI_EMAIL_WORKER_DB_PASSWORD/u);
+  assert.match(emailWorkerRoleSetup, /GRANT SELECT ON TABLE public\."EmailOutboxMessage" TO virki_email_worker/u);
+  assert.match(productionServer, /apply_email_worker_database_role\(\)/u);
+  assert.match(productionServer, /verify_email_worker_role_contract\(\)/u);
+  assert.match(productionServer, /reconcile_application_database_roles\(\)/u);
   assert.match(environmentTemplate, /^POSTGRES_USER=virki_bootstrap$/mu);
   assert.match(environmentTemplate, /^DATABASE_URL=postgresql:\/\/virki_runtime:/mu);
   assert.match(environmentTemplate, /^MIGRATION_DATABASE_URL=postgresql:\/\/virki_migrator:/mu);
   assert.match(environmentTemplate, /^VIRKI_RUNTIME_DB_PASSWORD=replace-with-64-hex-character-secret$/mu);
   assert.match(environmentTemplate, /^VIRKI_MIGRATOR_DB_PASSWORD=replace-with-a-different-64-hex-character-secret$/mu);
+  assert.match(environmentTemplate, /^EMAIL_WORKER_DATABASE_URL=postgresql:\/\/virki_email_worker:/mu);
+  assert.match(environmentTemplate, /^VIRKI_EMAIL_WORKER_DB_PASSWORD=replace-with/mu);
+  assert.match(environmentTemplate, /^VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER=replace-with/mu);
+});
+
+test("database role setup follows migrations before first install and application startup", () => {
+  const firstInstall = productionServer.match(/ {2}first-install\)[\s\S]*?(?=\n {2}first-install-recovery\))/u)?.[0];
+  const start = productionServer.match(/ {2}start\)[\s\S]*?(?=\n {2}restart\))/u)?.[0];
+  const restart = productionServer.match(/ {2}restart\)[\s\S]*?(?=\n {2}start-tunnel\))/u)?.[0];
+  const deploy = productionServer.match(/ {2}deploy\)[\s\S]*?(?=\n {2}start\))/u)?.[0];
+  const resume = productionServer.match(/^resume_services\(\) \{[\s\S]*?^\}/mu)?.[0];
+
+  for (const [name, body, migrationMarker, serviceMarker] of [
+    ["first install", firstInstall, "migrate >/dev/null", "verify_first_install_role_contract"],
+    ["start", start, "run_migration_status", 'compose up --detach "${application_services[@]}"'],
+    ["restart", restart, "run_migration_status", 'compose up --detach --force-recreate "${application_services[@]}"'],
+    ["maintenance resume", resume, "run_migration_status", 'compose up --detach --force-recreate "${application_services[@]}"']
+  ]) {
+    assert.ok(body, `${name} must remain an explicit production-server action`);
+    const reconcileAt = body.indexOf("reconcile_application_database_roles");
+    assert.ok(reconcileAt > body.indexOf(migrationMarker), `${name} must migrate before provisioning postmigration roles`);
+    assert.ok(reconcileAt < body.indexOf(serviceMarker), `${name} must provision roles before verifying or starting application services`);
+  }
+  assert.match(deploy ?? "", /apply_production_migrations\s+resume_services true/u,
+    "deploy must not repeat role reconciliation immediately after its migration phase already applied it");
 });
 
 test("database CLI routes schema mutations through the migrator identity", () => {
