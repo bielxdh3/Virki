@@ -27,7 +27,8 @@ test("TOTP recovery checks the durable per-account quota as well as the request 
   const ownerHash = createRateLimitIdentifierHash(`account-recovery-totp-user:${userId}`);
   const requestHash = createRateLimitIdentifierHash(`account-recovery-totp:${requestId}`);
   const windowStartedAt = new Date(now.getTime() - 60_000);
-  const rows = new Map([[ownerHash, {
+  type RateLimitRow = { identifierHash: string; attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date };
+  const rows = new Map<string, RateLimitRow>([[ownerHash, {
     identifierHash: ownerHash, attempts: 5, windowStartedAt,
     blockedUntil: new Date(windowStartedAt.getTime() + 15 * 60_000),
     expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
