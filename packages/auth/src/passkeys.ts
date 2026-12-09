@@ -334,7 +334,8 @@ export async function startPasskeyAuthentication(token: string, source: string, 
     // Credential IDs/transports are stable metadata. Disclose only after a password proof,
     // so an arbitrary unauthenticated email cannot enumerate passkey enrollment.
     const normalizedEmail = normalizeEmail(email);
-    const accountLimit = await prisma.$transaction(tx => consumeRateLimitAttemptInTransaction(tx, `passkey-lookup:v1:${normalizedEmail}`, new Date(), 8));
+    // Keep one source from exhausting another source's lookup budget for an account.
+    const accountLimit = await prisma.$transaction(tx => consumeRateLimitAttemptInTransaction(tx, `passkey-lookup:v2:${normalizedEmail}:${source}`, new Date(), 8));
     if (!accountLimit.allowed) throw FAILURE;
     // Use the existing constant-cost dummy-hash path for missing/inactive actors.
     // The identity is still revalidated and pinned to the password verifier below.

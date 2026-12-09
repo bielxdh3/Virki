@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { prisma } from "@virki/database";
 import { hashPassword } from "./index";
+import { createRateLimitIdentifierHash } from "./rate-limit-config";
 import {
   createPasskeyBrowserToken,
   passkeysEnabledForRequest,
@@ -239,6 +240,72 @@ test("passkey labels are bounded and cannot carry control characters", () => {
   assert.equal(validatePasskeyName("  Meu celular  "), "Meu celular");
   assert.equal(validatePasskeyName("\nmalicioso"), null);
   assert.equal(validatePasskeyName("x".repeat(81)), null);
+});
+
+test("password-assisted passkey lookup limits are scoped to the trusted source", async (t) => {
+  const originalTransaction = Reflect.get(prisma, "$transaction");
+  const originalUserLookup = Reflect.get(prisma.user, "findUnique");
+  const sourceA = "203.0.113.201";
+  const sourceB = "203.0.113.202";
+  const sourceHashes = new Set([
+    createRateLimitIdentifierHash(`passkey-start:v1:${sourceA}`),
+    createRateLimitIdentifierHash(`passkey-start:v1:${sourceB}`)
+  ]);
+  const blockedLookupHash = createRateLimitIdentifierHash(`passkey-lookup:v2:lookup@example.invalid:${sourceA}`);
+  const seenSourceHashes: string[] = [];
+  const seenLookupHashes: string[] = [];
+  let userLookups = 0;
+
+  Object.defineProperty(prisma, "$transaction", {
+    value: (callback: (tx: unknown) => Promise<unknown>) => callback({
+      $queryRaw: async () => [],
+      loginRateLimit: {
+        findUnique: async ({ where: { identifierHash } }: { where: { identifierHash: string } }) => {
+          if (sourceHashes.has(identifierHash)) {
+            seenSourceHashes.push(identifierHash);
+            return null;
+          }
+          seenLookupHashes.push(identifierHash);
+          return identifierHash === blockedLookupHash
+            ? { attempts: 8, windowStartedAt: new Date(), blockedUntil: new Date(Date.now() + 60_000) }
+            : null;
+        },
+        create: async () => ({})
+      }
+    }),
+    configurable: true,
+    writable: true
+  });
+  t.after(() => Object.defineProperty(prisma, "$transaction", {
+    value: originalTransaction,
+    configurable: true,
+    writable: true
+  }));
+  Object.defineProperty(prisma.user, "findUnique", {
+    value: async () => {
+      userLookups++;
+      return null;
+    },
+    configurable: true,
+    writable: true
+  });
+  t.after(() => Object.defineProperty(prisma.user, "findUnique", {
+    value: originalUserLookup,
+    configurable: true,
+    writable: true
+  }));
+
+  for (const source of [sourceA, sourceB]) {
+    await assert.rejects(
+      startPasskeyAuthentication(createPasskeyBrowserToken(), source, "lookup@example.invalid", "portal.biel.dev.br", "password"),
+      /Passkey ceremony rejected/
+    );
+  }
+
+  assert.deepEqual(seenSourceHashes, [...sourceHashes]);
+  assert.equal(seenLookupHashes.length, 2);
+  assert.notEqual(seenLookupHashes[0], seenLookupHashes[1], "one source must not exhaust another source's email lookup budget");
+  assert.equal(userLookups, 1, "only the source with an exhausted email bucket is denied before password verification");
 });
 
 test("password-assisted passkey start rejects a verifier rotated after the password was checked", async (t) => {
