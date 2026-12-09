@@ -3,8 +3,77 @@ import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { prisma } from "@virki/database";
 import type { Prisma } from "@virki/database";
-import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion } from "./recovery-methods";
+import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey } from "./security";
+import { createRateLimitIdentifierHash } from "./rate-limit-config";
+
+test("TOTP recovery checks the durable per-account quota as well as the request quota", async (context) => {
+  const now = new Date();
+  const userId = "totp-recovery-quota-owner";
+  const email = "totp-recovery-quota@integration.invalid";
+  const requestId = generateRecoveryPublicRequestId();
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const row = {
+    id: requestId, userId, purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
+    recoveryProofs: ["EMAIL", "TOTP"], recoveryAdminReview: false,
+    expiresAt: new Date(now.getTime() + 30 * 60_000),
+    emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null, emailVerifiedAt: null,
+    reviewedByUserId: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+  };
+  const ownerHash = createRateLimitIdentifierHash(`account-recovery-totp-user:${userId}`);
+  const requestHash = createRateLimitIdentifierHash(`account-recovery-totp:${requestId}`);
+  const windowStartedAt = new Date(now.getTime() - 60_000);
+  const rows = new Map([[ownerHash, {
+    identifierHash: ownerHash, attempts: 5, windowStartedAt,
+    blockedUntil: new Date(windowStartedAt.getTime() + 15 * 60_000),
+    expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
+  }]]);
+  const lookedUp: string[] = [];
+  const tx = {
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => {
+        lookedUp.push(where.identifierHash);
+        return rows.get(where.identifierHash) ?? null;
+      },
+      create: async ({ data }: { data: { identifierHash: string; attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date } }) => {
+        rows.set(data.identifierHash, data);
+        return data;
+      },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: { attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date } }) => {
+        const updated = { identifierHash: where.identifierHash, ...data };
+        rows.set(where.identifierHash, updated);
+        return updated;
+      }
+    },
+    accountRecoveryRequest: { findUnique: async () => row }
+  } as unknown as Prisma.TransactionClient;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalRequestFind = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findUnique");
+  const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(originalRequestFind && originalTransaction);
+  process.env.NODE_ENV = "test";
+  Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", { ...originalRequestFind, value: async () => row });
+  Object.defineProperty(prisma, "$transaction", {
+    ...originalTransaction,
+    value: async (operation: (transaction: Prisma.TransactionClient) => Promise<unknown>) => operation(tx)
+  });
+  context.after(() => {
+    Object.defineProperty(prisma, "$transaction", originalTransaction);
+    Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", originalRequestFind);
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  });
+
+  await assert.rejects(verifyMultiMethodRecoveryTotp(requestId, requestKey, browserToken, "123456", "USER"));
+  assert.deepEqual(lookedUp, [ownerHash, requestHash], "the account and request buckets are both checked for a bound recovery");
+  assert.equal(rows.get(ownerHash)?.attempts, 5, "an exhausted durable account bucket remains at its cap");
+  assert.equal(rows.get(requestHash)?.attempts, 1, "the existing request-level quota remains active");
+});
 
 test("recovery retention fails closed on revoked factor, but surfaces an indeterminate database read", async (context) => {
   const now = new Date();

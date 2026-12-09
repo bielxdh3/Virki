@@ -258,6 +258,9 @@ test("real PostgreSQL: signed PASSKEY + independent TOTP requires new mailbox an
 
   await assert.rejects(verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, createPasskeyBrowserToken(), totpAt(enrollment.secret), "USER"),
     "valid TOTP from another browser capability cannot complete recovery");
+  const totpAccountLimiterHash = createRateLimitIdentifierHash(`account-recovery-totp-user:${owner.id}`);
+  assert.equal(await prisma.loginRateLimit.findUnique({ where: { identifierHash: totpAccountLimiterHash } }), null,
+    "another browser must not spend the account's five TOTP verification attempts");
   const totpLimiterHash = createRateLimitIdentifierHash(`account-recovery-totp:${request.requestId}`);
   assert.equal(await prisma.loginRateLimit.findUnique({ where: { identifierHash: totpLimiterHash } }), null,
     "another browser must not spend the owner's five TOTP verification attempts");
@@ -320,6 +323,43 @@ test("real PostgreSQL: revoked TOTP cannot approve recovery or expire a viable s
   assert.equal(stale.status, "PENDING");
   assert.equal(stale.emailVerifiedAt, null, "failed approval must roll back the final email proof");
   assert.equal(viable.status, "PENDING", "failed approval must preserve independent pending recovery");
+});
+
+test("real PostgreSQL: TOTP recovery quota persists per account across requests and isolates accounts", integrationOptions, async () => {
+  const secret = createTotpSecret();
+  const otherSecret = createTotpSecret();
+  const owner = await createTestUser({ label: "recovery-totp-account-quota", totpSecret: secret });
+  const otherOwner = await createTestUser({ label: "recovery-totp-account-quota-other", totpSecret: otherSecret });
+  const selected = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const now = new Date();
+  const first = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", now, isolatedSource());
+  const sibling = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", new Date(now.getTime() + 61_000), isolatedSource());
+  const separate = await startMultiMethodRecovery(otherOwner.email, "USER", selected, "pt-BR", now, isolatedSource());
+  const ownerLimitHash = createRateLimitIdentifierHash(`account-recovery-totp-user:${owner.id}`);
+  const otherLimitHash = createRateLimitIdentifierHash(`account-recovery-totp-user:${otherOwner.id}`);
+  const firstRequestLimitHash = createRateLimitIdentifierHash(`account-recovery-totp:${first.requestId}`);
+  const siblingRequestLimitHash = createRateLimitIdentifierHash(`account-recovery-totp:${sibling.requestId}`);
+  const windowStartedAt = new Date();
+  await prisma.loginRateLimit.create({ data: {
+    identifierHash: ownerLimitHash,
+    attempts: 4,
+    windowStartedAt,
+    blockedUntil: null,
+    expiresAt: new Date(windowStartedAt.getTime() + 24 * 60 * 60 * 1000)
+  } });
+
+  const wrongTotp = totpAt(secret) === "000000" ? "999999" : "000000";
+  await assert.rejects(verifyMultiMethodRecoveryTotp(first.requestId, first.requestKey, first.browserToken, wrongTotp, "USER"));
+  await assert.rejects(verifyMultiMethodRecoveryTotp(sibling.requestId, sibling.requestKey, sibling.browserToken, totpAt(secret), "USER"),
+    "a different request must share the exhausted account TOTP quota");
+  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: ownerLimitHash } })).attempts, 5);
+  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: firstRequestLimitHash } })).attempts, 1);
+  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: siblingRequestLimitHash } })).attempts, 1);
+  assert.equal(await prisma.loginRateLimit.findUnique({ where: { identifierHash: otherLimitHash } }), null);
+  assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: sibling.requestId } })).recoveryTotpVerifiedAt, null);
+
+  await verifyMultiMethodRecoveryTotp(separate.requestId, separate.requestKey, separate.browserToken, totpAt(otherSecret), "USER");
+  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: otherLimitHash } })).attempts, 1);
 });
 
 test("real PostgreSQL: EMAIL plus TOTP requires both proofs, then concurrent reset has one winner", integrationOptions, async () => {

@@ -311,8 +311,9 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
   if (!validPending(preflight, expectedRole, key, browserToken, now) ||
       !preflight!.recoveryProofs.includes("TOTP") || preflight!.recoveryTotpVerifiedAt) throw FAILURE;
   const permitted = await prisma.$transaction(async (tx) => {
-    const a = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp:${requestId}`, now);
-    return a.allowed;
+    const account = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp-user:${preflight!.userId}`, now);
+    const request = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp:${requestId}`, now);
+    return account.allowed && request.allowed;
   });
   if (!permitted) throw FAILURE;
   await prisma.$transaction(async (tx) => {
