@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { CSRF_FORM_FIELD_NAME, createCsrfToken } from "@virki/auth/csrf";
 import { getSessionByToken, SESSION_COOKIE_NAME } from "@virki/auth";
-import { createTotpSecret, DEVICE_COOKIE_NAME, hashDeviceToken, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
+import { createTotpSecret, DEVICE_COOKIE_NAME, generateRecoveryCode, hashDeviceToken, hashRecoveryCode, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
 import { createTestUser, integrationOptions, queuedEmails } from "../../../../../../../packages/auth/src/integration-fixtures";
 import { POST } from "./route";
 import { POST as loginPost } from "../route";
@@ -27,12 +27,12 @@ async function startTotpRecoveryChallenge(userId: string, deviceToken: string, n
   return start as Ceremony;
 }
 
-async function postRecovery(ceremonyId: string, deviceToken: string, address: string): Promise<URL> {
+async function postRecovery(ceremonyId: string, deviceToken: string, address: string, recoveryCode: string): Promise<URL> {
   const formData = new FormData();
   formData.set(CSRF_FORM_FIELD_NAME, createCsrfToken({ scope: "login-verification" }));
   formData.set("ceremony", ceremonyId);
   formData.set("factor", "recovery");
-  formData.set("code", "000000000000000000");
+  formData.set("code", recoveryCode);
   formData.set("flow", "recovery");
   const response = await POST(new Request("https://portal.biel.dev.br/api/login/verify", {
     method: "POST",
@@ -50,6 +50,12 @@ async function postRecovery(ceremonyId: string, deviceToken: string, address: st
   return new URL(location);
 }
 
+async function createRecoveryCode(userId: string): Promise<string> {
+  const code = generateRecoveryCode();
+  await prisma.recoveryCode.create({ data: { userId, codeHash: hashRecoveryCode(code) } });
+  return code;
+}
+
 function testSourceAddress() {
   return `2001:db8::${randomInt(1, 0xffff).toString(16)}`;
 }
@@ -59,6 +65,7 @@ test("trusted TOTP recovery email reopenings keep the per-device quota", integra
   process.env.VIRKI_PORTAL_URL = "https://portal.biel.dev.br";
   try {
     const { user, deviceToken } = await createTrustedTotpDevice("recovery-device-quota");
+    const recoveryCode = await createRecoveryCode(user.id);
     const baselineMails = (await queuedEmails(user.email)).length;
     const address = testSourceAddress();
     const base = new Date();
@@ -66,7 +73,7 @@ test("trusted TOTP recovery email reopenings keep the per-device quota", integra
 
     for (let attempt = 0; attempt < LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT + 1; attempt += 1) {
       const ceremony = await startTotpRecoveryChallenge(user.id, deviceToken, new Date(base.getTime() + attempt * 1_000));
-      locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address));
+      locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address, recoveryCode));
     }
 
     assert.equal(locations.filter((location) => location.searchParams.get("factor") === "email").length, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT);
@@ -84,6 +91,7 @@ test("trusted TOTP recovery email reopenings share the account quota across devi
   try {
     // The fixture helper appends "-" and a UUID (37 bytes); keep the local part at most 64 octets.
     const { user, deviceToken: firstDeviceToken } = await createTrustedTotpDevice("recovery-account-quota");
+    const recoveryCode = await createRecoveryCode(user.id);
     assert.ok(Buffer.byteLength(user.email.split("@")[0], "utf8") <= 64, "recovery fixture must have a valid SMTP local part");
     const secondDeviceToken = randomBytes(32).toString("base64url");
     await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(secondDeviceToken) } });
@@ -96,7 +104,7 @@ test("trusted TOTP recovery email reopenings share the account quota across devi
     for (let attempt = 0; attempt < LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT + 1; attempt += 1) {
       const deviceToken = devices[attempt % devices.length];
       const ceremony = await startTotpRecoveryChallenge(user.id, deviceToken, new Date(base.getTime() + attempt * 1_000));
-      locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address));
+      locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address, recoveryCode));
     }
 
     assert.equal(locations.filter((location) => location.searchParams.get("factor") === "email").length, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT);
@@ -113,6 +121,7 @@ test("trusted TOTP recovery email reopenings share the per-source quota across a
   process.env.VIRKI_PORTAL_URL = "https://portal.biel.dev.br";
   try {
     const devices = await Promise.all(Array.from({ length: Math.ceil((LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT + 1) / LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT) }, (_, index) => createTrustedTotpDevice(`recovery-source-quota-${index}`)));
+    const recoveryCodes = await Promise.all(devices.map(({ user }) => createRecoveryCode(user.id)));
     const baselineMails = (await Promise.all(devices.map(({ user }) => queuedEmails(user.email)))).flat().length;
     const address = testSourceAddress();
     const base = new Date();
@@ -121,7 +130,9 @@ test("trusted TOTP recovery email reopenings share the per-source quota across a
     for (let attempt = 0; attempt < LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT; attempt += 1) {
       for (const [accountIndex, { user, deviceToken }] of devices.entries()) {
         const ceremony = await startTotpRecoveryChallenge(user.id, deviceToken, new Date(base.getTime() + (attempt * devices.length + accountIndex) * 1_000));
-        locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address));
+        const recoveryCode = recoveryCodes[accountIndex];
+        assert.ok(recoveryCode);
+        locations.push(await postRecovery(ceremony.ceremonyId, deviceToken, address, recoveryCode));
       }
     }
 
