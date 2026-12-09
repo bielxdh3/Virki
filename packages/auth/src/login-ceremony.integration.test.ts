@@ -689,7 +689,7 @@ test("an emailed proof does not spend the recovery-code verification budget", in
   assert.equal(challenge?.status, "VERIFIED");
   assert.equal(challenge?.emailVerifiedAt, null);
 
-  assert.deepEqual(await verifyLoginRecoveryCode(ceremony.ceremonyId, "000000000000000000", ceremony.deviceToken, later), { kind: "EMAIL_REQUIRED" });
+  assert.deepEqual(await verifyLoginRecoveryCode(ceremony.ceremonyId, recoveryCode, ceremony.deviceToken, later), { kind: "EMAIL_REQUIRED" });
   assert.deepEqual(await verifyLoginEmailCode(ceremony.ceremonyId, await latestLoginCode(user.email), ceremony.deviceToken, later), { requiresTotp: true, session: null });
 
   // Successful proofs refund only their reservation; the three failed recovery guesses remain counted.

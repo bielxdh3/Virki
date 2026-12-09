@@ -831,9 +831,15 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
       if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || challenge.user.secondFactorMethod !== "TOTP" || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.totpFactor?.status !== "ACTIVE" || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.expiresAt <= now || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
 
       if (!challenge.emailVerifiedAt) {
-        // No recovery code is checked in this step, so it spends the email-ceremony budget, not verification attempts.
         // This step is reachable only from a TOTP-only ceremony, i.e. a device that is already trusted.
         if (!isValidRecoveryCodeInput(code)) throw new SecurityMutationError();
+        const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
+        const ceremonyAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, now);
+        if (!accountAttempt.allowed || !ceremonyAttempt.allowed) return { kind: "REJECTED" as const };
+        const recoveryCode = await transaction.recoveryCode.findFirst({ where: { userId: challenge.userId, codeHash: hashRecoveryCode(normalizedCode), usedAt: null }, select: { id: true } });
+        if (!recoveryCode) return { kind: "INVALID" as const };
+        await refundRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, accountAttempt.windowStartedAt, 5);
+        await refundRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, ceremonyAttempt.windowStartedAt, 5);
         if (!await consumeLoginEmailCeremonyQuota(transaction, challenge.userId, challenge.deviceIdHash, now, trustedClientAddress)) throw new SecurityMutationError();
         const emailCode = generateNumericCode();
         const reopened = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, status: "VERIFIED", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now } }, data: { codeHash: hashSecurityCode(emailCode), status: "PENDING" } });

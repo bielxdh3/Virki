@@ -34,6 +34,7 @@ import {
   verifyLoginRecoveryCode,
   verifyTotpCode
 } from "./security";
+import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
 test("login ceremony diagnostics expose only fixed failure stages", () => {
   assert.equal(getLoginCeremonyFailureStage(new LoginCeremonyStartError("outbox-enqueue")), "outbox-enqueue");
@@ -317,7 +318,13 @@ test("recovery-code format is checked before starting the email-proof step", () 
   assert.equal(isValidRecoveryCodeInput("A1B2C3D4E5F60718XZ"), false);
 });
 
-test("login recovery rejects malformed input before email proof and counts it after email proof", async (context) => {
+test("login recovery checks the unused code before email proof and rate-limits failed code checks", async (context) => {
+  const oldEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "test";
+  context.after(() => {
+    if (oldEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = oldEnv;
+  });
   const userId = "user-recovery-123";
   const ceremonyId = "ceremony-recovery-123456789";
   const deviceToken = "D".repeat(48);
@@ -349,6 +356,7 @@ test("login recovery rejects malformed input before email proof and counts it af
   let challengeUpdates = 0;
   let emailsQueued = 0;
   let recoveryLookups = 0;
+  const recoveryCode = "A1B2C3D4E5F6071829";
   const transaction = {
     $queryRaw: async (strings: TemplateStringsArray) => strings.join("").includes('FROM "User"') ? [{ id: userId }] : [],
     deviceChallenge: {
@@ -369,7 +377,14 @@ test("login recovery rejects malformed input before email proof and counts it af
       }
     },
     emailOutboxMessage: { upsert: async () => { emailsQueued += 1; return { id: "email-1" }; } },
-    recoveryCode: { findFirst: async () => { recoveryLookups += 1; return null; } }
+    recoveryCode: {
+      findFirst: async ({ where }: { where: { userId: string; codeHash: string; usedAt: null } }) => {
+        recoveryLookups += 1;
+        assert.equal(where.userId, userId);
+        assert.equal(where.usedAt, null);
+        return where.codeHash === hashRecoveryCode(recoveryCode) ? { id: "recovery-code-1" } : null;
+      }
+    }
   };
   const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
   assert.ok(originalTransaction);
@@ -383,14 +398,36 @@ test("login recovery rejects malformed input before email proof and counts it af
   assert.equal(challengeUpdates, 0);
   assert.equal(emailsQueued, 0);
   assert.equal(rateLimits.size, 0);
+  assert.equal(recoveryLookups, 0, "malformed input does not perform a recovery-code lookup");
+
+  await assert.rejects(verifyLoginRecoveryCode(ceremonyId, "0".repeat(18), deviceToken, now, "USER", "192.0.2.10"), SecurityMutationError);
+  assert.equal(challengeUpdates, 0);
+  assert.equal(emailsQueued, 0, "an unknown recovery code cannot reopen the challenge or queue email");
+  assert.equal(rateLimits.size, 2, "failed recovery-code proof spends account and ceremony verification attempts only");
+  assert.deepEqual([...rateLimits.values()].map(({ attempts }) => attempts), [1, 1]);
+  assert.equal(recoveryLookups, 1);
+
+  assert.deepEqual(await verifyLoginRecoveryCode(ceremonyId, recoveryCode, deviceToken, now, "USER", "192.0.2.10"), { kind: "EMAIL_REQUIRED" });
+  assert.equal(challengeUpdates, 1);
+  assert.equal(emailsQueued, 1, "valid code proof allows the existing email step");
+  assert.equal(rateLimits.size, 5, "email sending keeps account, trusted-device, and source quotas");
+  assert.deepEqual([...rateLimits.keys()].sort(), [
+    `login-email-ceremony-account:${userId}`,
+    `login-email-ceremony-device:${userId}:${challenge.deviceIdHash}`,
+    "login-email-ceremony-source:192.0.2.10",
+    `login-verification:${challenge.id}`,
+    `login-verification-user:${userId}`
+  ].map((identifier) => createRateLimitIdentifierHash(identifier)).sort());
+  assert.deepEqual([...rateLimits.values()].map(({ attempts }) => attempts), [1, 1, 1, 1, 1], "a valid proof is refunded from verification buckets");
+  assert.equal(recoveryLookups, 2);
 
   challenge.emailVerifiedAt = now;
   await assert.rejects(verifyLoginRecoveryCode(ceremonyId, "anything", deviceToken, now), SecurityMutationError);
-  assert.equal(challengeUpdates, 0);
-  assert.equal(emailsQueued, 0);
-  assert.equal(rateLimits.size, 2);
-  assert.deepEqual([...rateLimits.values()].map(({ attempts }) => attempts), [1, 1]);
-  assert.equal(recoveryLookups, 0);
+  assert.equal(challengeUpdates, 1);
+  assert.equal(emailsQueued, 1);
+  assert.equal(rateLimits.size, 5);
+  assert.deepEqual([...rateLimits.values()].map(({ attempts }) => attempts), [2, 2, 1, 1, 1]);
+  assert.equal(recoveryLookups, 2);
 });
 
 test("security counts exclude used recovery codes and devices beyond the trust lifetime", async () => {
