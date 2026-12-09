@@ -241,6 +241,51 @@ test("passkey labels are bounded and cannot carry control characters", () => {
   assert.equal(validatePasskeyName("x".repeat(81)), null);
 });
 
+test("a passkey lookup from another source remains available after one source exhausts its email budget", async (t) => {
+  const originalTransaction = prisma.$transaction;
+  const originalUserLookup = prisma.user.findUnique;
+  const originalSecret = process.env.VIRKI_RATE_LIMIT_HASH_SECRET;
+  const syntheticRateLimitKey = "passkey-lookup-test-key";
+  Reflect.set(process.env, "VIRKI_RATE_LIMIT_HASH_SECRET", syntheticRateLimitKey);
+  const entries = new Map<string, { attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date }>();
+  let userLookups = 0;
+  prisma.$transaction = (async (callback: (tx: unknown) => Promise<unknown>) => callback({
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => entries.get(where.identifierHash) ?? null,
+      create: async ({ data }: { data: { identifierHash: string; attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date } }) => {
+        entries.set(data.identifierHash, data);
+        return data;
+      },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: Partial<{ attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date }> }) => {
+        const current = entries.get(where.identifierHash);
+        if (!current) throw new Error("rate-limit fixture row missing");
+        const updated = { ...current, ...data };
+        entries.set(where.identifierHash, updated);
+        return updated;
+      }
+    }
+  })) as unknown as typeof prisma.$transaction;
+  prisma.user.findUnique = (async () => { userLookups += 1; return null; }) as unknown as typeof originalUserLookup;
+  t.after(() => {
+    prisma.$transaction = originalTransaction;
+    prisma.user.findUnique = originalUserLookup;
+    if (originalSecret === undefined) Reflect.deleteProperty(process.env, "VIRKI_RATE_LIMIT_HASH_SECRET");
+    else Reflect.set(process.env, "VIRKI_RATE_LIMIT_HASH_SECRET", originalSecret);
+  });
+
+  const email = "member@example.invalid";
+  const source = "203.0.113.128";
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    await assert.rejects(startPasskeyAuthentication(createPasskeyBrowserToken(), source, ` ${email.toUpperCase()} `,
+      "portal.biel.dev.br", "incorrect-password"), /Passkey ceremony rejected/u);
+  }
+  await assert.rejects(startPasskeyAuthentication(createPasskeyBrowserToken(), "203.0.113.129", email,
+    "portal.biel.dev.br", "incorrect-password"), /Passkey ceremony rejected/u);
+
+  assert.equal(userLookups, 9, "the second source must reach password verification despite the first source's exhausted lookup budget");
+});
+
 test("password-assisted passkey start rejects a verifier rotated after the password was checked", async (t) => {
   const email = "rotated-verifier@integration.invalid";
   const oldPassword = "previous-password-verified-by-argon2";
