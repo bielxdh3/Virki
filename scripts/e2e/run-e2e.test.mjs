@@ -30,9 +30,9 @@ test("authenticated browser E2E pins Playwright dependency installation to Ubunt
   const workflowLines = readFileSync(resolve(repositoryRoot, ".github/workflows/ci.yml"), "utf8").split(/\r?\n/u);
   const jobStart = workflowLines.indexOf("  authenticated-e2e:");
   assert.ok(jobStart >= 0, "authenticated browser E2E job must exist");
-  const nextJob = workflowLines.findIndex((line, index) => index > jobStart && /^  \S/u.test(line));
+  const nextJob = workflowLines.findIndex((line, index) => index > jobStart && /^ {2}\S/u.test(line));
   const jobSource = workflowLines.slice(jobStart, nextJob < 0 ? undefined : nextJob).join("\n");
-  assert.match(jobSource, /^    runs-on: ubuntu-24\.04$/mu,
+  assert.match(jobSource, /^ {4}runs-on: ubuntu-24\.04$/mu,
     "Playwright's locked system dependency list must resolve on the pinned Noble runner");
   assert.match(jobSource, /npx playwright install --with-deps chromium/u,
     "browser and operating system dependency installation must remain enabled");
