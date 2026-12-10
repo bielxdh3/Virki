@@ -311,7 +311,7 @@ test("passkey password proof shares the login account budget and preserves recov
   const sharedEmailHash = createRateLimitIdentifierHash(`passkey-lookup:v1:${normalizedEmail}`);
   const accountHash = createLoginAccountRateLimitIdentifierHash(scopeLoginRateLimitEmail(normalizedEmail, "USER"));
   const firstSourceHash = createRateLimitIdentifierHash(`login-source-failure:v3:USER:${firstSource}`);
-  const password = "valid-passkey-lookup-password";
+  const password = "local-validation-only";
   const actor = {
     id: "passkey-lookup-user",
     email: normalizedEmail,
