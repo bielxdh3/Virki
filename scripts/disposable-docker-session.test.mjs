@@ -63,7 +63,7 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
   ]) assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime,
     stage: "create-public", args: [...publicArgs.slice(0, imageIndex), ...injection,
       ...publicArgs.slice(imageIndex)] }), /refused/u);
-  check(runtime, "create-issuer", ["run", ...base, "--detach", "--name", "issuer-run",
+  const issuerArgs = ["run", ...base, "--detach", "--name", "issuer-run",
     "--network", runtime.network, "--label", label, "--network-alias", "oidc-issuer",
     "--env", "NODE_ENV=production", "--env", "OIDC_ISSUER_PORT=3003",
     "--env", "VIRKI_OIDC_ISSUER=https://portal.biel.dev.br",
@@ -71,8 +71,14 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "--env", `VIRKI_OIDC_COOKIE_KEY=${"A".repeat(43)}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${"a".repeat(64)}`,
     "--env", `VIRKI_TOTP_ENCRYPTION_KEY=${"a".repeat(64)}`,
+    "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${"b".repeat(64)}`,
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
-    img, "npm", "run", "start", "--workspace", "@virki/issuer"]);
+    img, "npm", "run", "start", "--workspace", "@virki/issuer"];
+  check(runtime, "create-issuer", issuerArgs);
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime, stage: "create-issuer",
+    args: issuerArgs.map((value) => value.startsWith("VIRKI_RATE_LIMIT_HASH_SECRET=")
+      ? "VIRKI_RATE_LIMIT_HASH_SECRET=invalid" : value) }), /refused/u,
+  "issuer smoke must refuse an invalid rate-limit hash key");
   const hubArgs = ["run", ...base, "--tmpfs",
     "/app/apps/hub/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", "hub-run",
     "--network", runtime.network, "--label", label, "--publish", "127.0.0.1::3001",
