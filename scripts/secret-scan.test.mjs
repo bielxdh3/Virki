@@ -204,3 +204,38 @@ test("scanner blocks template-literal and multiline credentials plus private JWK
     rmSync(repository, { recursive: true, force: true });
   }
 });
+
+test("introduced-history scan catches a synthetic secret removed before the PR head without printing it", () => {
+  const repository = mkdtempSync(path.join(tmpdir(), "virki-secret-history-"));
+  const fixtureSecret = ["synthetic", "history", "secret", "0123456789abcdef"].join("-");
+
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: repository });
+    writeFileSync(path.join(repository, "safe.txt"), "Safe base fixture.\n");
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "base"], { cwd: repository });
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+
+    writeFileSync(path.join(repository, "temporary.txt"), `api_key=${fixtureSecret}\n`);
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "synthetic secret added"], { cwd: repository });
+    execFileSync("git", ["rm", "--quiet", "temporary.txt"], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "synthetic secret removed"], { cwd: repository });
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+
+    const historyResult = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${head}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(historyResult.status, 1);
+    assert.match(historyResult.stderr, /temporary\.txt:1 (?:generic-secret-assignment|application-key-assignment)/u);
+    assert.equal(`${historyResult.stdout}${historyResult.stderr}`.includes(fixtureSecret), false);
+
+    const headResult = spawnSync(process.execPath, [scannerPath, "--revision", head], { cwd: repository, encoding: "utf8" });
+    assert.equal(headResult.status, 0, headResult.stderr);
+    assert.match(headResult.stdout, /Secret scan passed/u);
+
+    const worktreeResult = spawnSync(process.execPath, [scannerPath], { cwd: repository, encoding: "utf8" });
+    assert.equal(worktreeResult.status, 0, worktreeResult.stderr);
+    assert.match(worktreeResult.stdout, /Secret scan passed/u);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});

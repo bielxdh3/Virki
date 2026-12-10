@@ -99,6 +99,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -111,6 +113,13 @@ jobs:
 
       - name: Secret scan
         run: npm run secrets:scan
+
+      - name: Secret scan introduced PR history
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run secrets:scan -- --introduced-range "$BASE_SHA..$HEAD_SHA"
 
       - name: Verify issue 119 edge TLS evidence classifier (offline, no live probe)
         run: node --test scripts/security/issue119-edge-evidence.test.mjs
