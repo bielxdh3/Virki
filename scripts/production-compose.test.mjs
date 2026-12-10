@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -38,8 +38,10 @@ function serviceNetworks(compose, service) {
 
 function renderMigrationNetworks(withRestoreOverride) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "virki-compose-network-"));
-  const basePath = path.join(directory, "base.yml");
+  const infrastructureDirectory = path.join(directory, "infra");
+  const basePath = path.join(infrastructureDirectory, "base.yml");
   const environmentPath = path.join(directory, ".env");
+  const oidcDataPath = path.join(directory, ".env.oidc-data");
   const overridePath = path.join(directory, "restore.yml");
   const base = [
     "services:",
@@ -53,12 +55,14 @@ function renderMigrationNetworks(withRestoreOverride) {
     "    driver: bridge",
     "",
   ].join("\n");
+  mkdirSync(infrastructureDirectory, { recursive: true });
   writeFileSync(basePath, base);
   writeFileSync(environmentPath, [
     "VIRKI_MIGRATOR_IMAGE=virki-migrator:test",
     "MIGRATION_DATABASE_URL=postgresql://postgres/virki",
     "",
   ].join("\n"));
+  writeFileSync(oidcDataPath, "VIRKI_TEST_OIDC_DATA_SENTINEL=synthetic-test-only\n");
 
   const args = ["compose", "--profile", "migration", "--env-file", environmentPath, "-f", basePath];
   if (withRestoreOverride) {
@@ -106,6 +110,8 @@ test("restore migration override isolates migrate while normal migration uses th
   const normal = renderMigrationNetworks(false);
   const restored = renderMigrationNetworks(true);
 
+  assert.equal(normal.services.migrate.environment.VIRKI_TEST_OIDC_DATA_SENTINEL, "synthetic-test-only",
+    "migrate receives the OIDC data environment needed for authenticated selector backfill");
   assert.deepEqual(Object.keys(normal.services.migrate.networks).sort(), ["default"]);
   assert.deepEqual(Object.keys(restored.services.migrate.networks).sort(), ["restore"]);
   assert.deepEqual(Object.keys(normal.services.postgres.networks).sort(), ["default"]);
