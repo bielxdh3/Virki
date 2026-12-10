@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "@virki/database";
-import { generateDeviceToken, startLoginCeremony } from "./security";
+import {
+  generateDeviceToken, hashDeviceToken, hashEmailAddress, hashSecurityCode,
+  startLoginCeremony, verifyLoginEmailCode, SecurityMutationError
+} from "./security";
 
 test("USER remembered grant expired during User lock cannot mint a password-only session", async (context) => {
   const original = Object.getOwnPropertyDescriptor(prisma, "$transaction");
@@ -64,4 +67,46 @@ test("USER remembered grant expired during User lock cannot mint a password-only
   assert.equal(result.kind, "CEREMONY", "the grant must be checked at the live post-lock clock, not the pre-lock request clock");
   assert.equal(mintedPasswordOnlySession, 0, "no password-only session may be minted after remembered-grant expiry");
   assert.deepEqual(lockOrder, ["user", "trusted-device"]);
+});
+
+test("email login proof expires while waiting for the User lock", async (context) => {
+  const original = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(original);
+  context.after(() => Object.defineProperty(prisma, "$transaction", original));
+
+  const requestAt = new Date("2026-11-17T12:00:00.000Z");
+  const expiresAt = new Date(requestAt.getTime() + 1_000);
+  let afterLock = requestAt;
+  let rateLimitReads = 0;
+  const email = "login-time@example.invalid";
+  const token = generateDeviceToken();
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
+  const challenge = {
+    id: "challenge", userId: "login-time-user", deviceIdHash: hashDeviceToken(token),
+    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode("123456", testEnv),
+    codeHash: hashSecurityCode("123456", testEnv), requiresTotp: false, factorChoice: "EMAIL",
+    status: "PENDING", expiresAt, consumedAt: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE", secondFactorMethod: "EMAIL", totpFactor: null }
+  };
+  const transaction = {
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      if (strings.join("").includes('FROM "User"')) {
+        afterLock = new Date(expiresAt.getTime() + 1_000);
+        return [{ id: challenge.userId }];
+      }
+      return [];
+    },
+    deviceChallenge: { findUnique: async () => challenge },
+    loginRateLimit: {
+      findUnique: async () => { rateLimitReads++; return null; },
+      create: async () => ({})
+    }
+  };
+  Object.defineProperty(prisma, "$transaction", { ...original, value: async (run: (tx: never) => Promise<unknown>) => run(transaction as never) });
+
+  await assert.rejects(
+    verifyLoginEmailCode("A".repeat(32), "123456", token, () => afterLock, "USER"),
+    SecurityMutationError
+  );
+  assert.equal(rateLimitReads, 0, "an expired challenge must be rejected using the post-lock clock before mutating its budgets");
 });

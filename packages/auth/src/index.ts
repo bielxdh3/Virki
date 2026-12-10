@@ -175,11 +175,12 @@ export async function lockRateLimitIdentifierInTransaction(
 export async function consumeRateLimitAttemptInTransaction(
   transaction: Prisma.TransactionClient,
   identifier: string,
-  now = new Date(),
+  now: Date | (() => Date) = () => new Date(),
   maxAttempts = LOGIN_RATE_LIMIT_MAX_ATTEMPTS
 ): Promise<RateLimitAttemptResult> {
   const identifierHash = hashRateLimitIdentifier(identifier);
   await lockLoginRateLimitIdentifier(transaction, identifierHash);
+  const checkedAt = typeof now === "function" ? now() : now;
 
   const existing = await transaction.loginRateLimit.findUnique({
     where: { identifierHash },
@@ -189,15 +190,15 @@ export async function consumeRateLimitAttemptInTransaction(
       blockedUntil: true
     }
   });
-  const expiresAt = new Date(now.getTime() + LOGIN_RATE_LIMIT_RETENTION_MS);
+  const expiresAt = new Date(checkedAt.getTime() + LOGIN_RATE_LIMIT_RETENTION_MS);
 
-  if (!existing || isRateLimitWindowExpired(existing.windowStartedAt, now)) {
+  if (!existing || isRateLimitWindowExpired(existing.windowStartedAt, checkedAt)) {
     if (!existing) {
       await transaction.loginRateLimit.create({
         data: {
           identifierHash,
           attempts: 1,
-          windowStartedAt: now,
+          windowStartedAt: checkedAt,
           blockedUntil: null,
           expiresAt
         }
@@ -207,16 +208,16 @@ export async function consumeRateLimitAttemptInTransaction(
         where: { identifierHash },
         data: {
           attempts: 1,
-          windowStartedAt: now,
+          windowStartedAt: checkedAt,
           blockedUntil: null,
           expiresAt
         }
       });
     }
-    return { allowed: true, windowStartedAt: now };
+    return { allowed: true, windowStartedAt: checkedAt };
   }
 
-  if (isLoginRateLimitBlocked(existing, now, maxAttempts)) {
+  if (isLoginRateLimitBlocked(existing, checkedAt, maxAttempts)) {
     return { allowed: false };
   }
 
@@ -363,10 +364,11 @@ export async function authenticateUser(
 export async function authenticateUserWithRateLimit(
   email: string,
   password: string,
-  now = new Date(),
+  now: Date | (() => Date) = () => new Date(),
   trustedClientAddress?: string,
   requiredRole?: LoginRole
 ): Promise<LoginAuthenticationResult> {
+  const clock = () => typeof now === "function" ? now() : now;
   let sourceIdentifier: string | null = null;
   let sourceReservation: Extract<RateLimitAttemptResult, { allowed: true }> | null = null;
   let authenticationTransactionStarted = false;
@@ -382,7 +384,7 @@ export async function authenticateUserWithRateLimit(
         consumeRateLimitAttemptInTransaction(
           transaction,
           loginSourceIdentifier,
-          now,
+          clock,
           LOGIN_SOURCE_RATE_LIMIT_MAX_ATTEMPTS
         )
       );
@@ -402,6 +404,7 @@ export async function authenticateUserWithRateLimit(
       async (transaction) => {
         await lockLoginRateLimitIdentifier(transaction, accountIdentifierHash);
         await lockLoginRateLimitIdentifier(transaction, identifierHash);
+        const checkedAt = clock();
         const accountEntry = await transaction.loginRateLimit.findUnique({
           where: { identifierHash: accountIdentifierHash },
           select: { attempts: true, windowStartedAt: true, blockedUntil: true }
@@ -411,8 +414,8 @@ export async function authenticateUserWithRateLimit(
           select: { attempts: true, windowStartedAt: true, blockedUntil: true }
         });
 
-        const accountBlocked = Boolean(accountEntry && isLoginRateLimitBlocked(accountEntry, now, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS));
-        if (entry && isLoginRateLimitBlocked(entry, now)) {
+        const accountBlocked = Boolean(accountEntry && isLoginRateLimitBlocked(accountEntry, checkedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS));
+        if (entry && isLoginRateLimitBlocked(entry, checkedAt)) {
           if (activeSourceIdentifier && activeSourceReservation) {
             await refundRateLimitAttemptInTransaction(
               transaction,
@@ -425,15 +428,15 @@ export async function authenticateUserWithRateLimit(
         }
 
         if (accountBlocked) {
-          await recordFailedLoginEntry(transaction, identifierHash, now);
+          await recordFailedLoginEntry(transaction, identifierHash, checkedAt);
           return { accountBlocked: true, accountWindowStartedAt: null };
         }
 
-        await recordFailedLoginEntry(transaction, identifierHash, now);
-        await recordFailedLoginEntry(transaction, accountIdentifierHash, now, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
+        await recordFailedLoginEntry(transaction, identifierHash, checkedAt);
+        await recordFailedLoginEntry(transaction, accountIdentifierHash, checkedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
         return {
           accountBlocked: false,
-          accountWindowStartedAt: !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, now) ? now : accountEntry.windowStartedAt
+          accountWindowStartedAt: !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, checkedAt) ? checkedAt : accountEntry.windowStartedAt
         };
       },
       { maxWait: 5_000, timeout: 15_000 }

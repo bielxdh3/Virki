@@ -9,6 +9,7 @@ services:
     ports:
       - "127.0.0.1:${PUBLIC_SITE_PORT:-3000}:3000"
     command: npm run dev --workspace @virki/public-site
+    networks: [ingress]
 
   hub:
     build:
@@ -48,6 +49,7 @@ services:
     ports:
       - "127.0.0.1:${HUB_PORT:-3001}:3001"
     command: npm run dev --workspace @virki/hub
+    networks: [default, ingress]
 
   oidc-issuer:
     build:
@@ -67,6 +69,7 @@ services:
       VIRKI_OIDC_ADAPTER_KEY_PREVIOUS: ${VIRKI_OIDC_ADAPTER_KEY_PREVIOUS:-}
       VIRKI_RATE_LIMIT_HASH_SECRET: ${VIRKI_RATE_LIMIT_HASH_SECRET:?VIRKI_RATE_LIMIT_HASH_SECRET must be set in local .env}
     command: npm run start --workspace @virki/issuer
+    networks: [default, ingress]
 
   postgres:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -87,6 +90,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: [default]
 
 volumes:
   virki_postgres_data:
+
+networks:
+  default:
+    driver: bridge
+  ingress:
+    driver: bridge

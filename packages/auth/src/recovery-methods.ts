@@ -23,6 +23,8 @@ const PROOFS: readonly RecoveryProof[] = ["EMAIL", "PASSKEY", "TOTP"];
 const TTL_MS = 30 * 60_000;
 const PASSKEY_TTL_MS = 5 * 60_000;
 const FAILURE = new Error("Security mutation rejected.");
+type RecoveryClock = Date | (() => Date);
+function recoveryNow(clock: RecoveryClock): Date { return typeof clock === "function" ? clock() : clock; }
 
 export function normalizeRecoveryPolicy(candidate: { proofs?: unknown; adminReview?: unknown }): RecoveryPolicy | null {
   if (!Array.isArray(candidate?.proofs) || typeof candidate.adminReview !== "boolean") return null;
@@ -136,7 +138,7 @@ async function afterProof(tx: Prisma.TransactionClient, requestId: string, now: 
 
 export async function startMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
-  locale: EmailLocale, now = new Date(), clientAddress?: string, comment?: string,
+  locale: EmailLocale, now: RecoveryClock = () => new Date(), clientAddress?: string, comment?: string,
   host = expectedRole === "ADMIN" ? "hub.biel.dev.br" : "portal.biel.dev.br"
 ): Promise<RecoveryBrowserState> {
   const started = Date.now();
@@ -201,7 +203,7 @@ async function hasLivePendingRecoveryProof(
 
 async function createMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
-  locale: EmailLocale, now: Date, clientAddress?: string, comment?: string, host = expectedRole === "ADMIN" ? "hub.biel.dev.br" : "portal.biel.dev.br"
+  locale: EmailLocale, now: RecoveryClock, clientAddress?: string, comment?: string, host = expectedRole === "ADMIN" ? "hub.biel.dev.br" : "portal.biel.dev.br"
 ): Promise<RecoveryBrowserState> {
   const policy = normalizeRecoveryPolicy(selected);
   if (!policy || (comment !== undefined && !policy.adminReview)) throw FAILURE;
@@ -232,6 +234,7 @@ async function createMultiMethodRecovery(
   await prisma.$transaction(async (tx) => {
     await lockRateLimitIdentifierInTransaction(tx, `account-recovery:${expectedRole}:${normalizedEmail}`);
     if (!await lockActiveRecoveryAccountInTransaction(tx, account.id, expectedRole)) return null;
+    const lockedAt = recoveryNow(now);
     const currentOwner = await tx.user.findUnique({ where: { id: account.id }, select: {
       email: true, emailNormalized: true, secondFactorMethod: true
     } });
@@ -251,26 +254,27 @@ async function createMultiMethodRecovery(
     // mailbox monopolize the account. EMAIL alone is not an independent owner
     // proof: it cannot veto a new PASSKEY/TOTP or ADMIN-reviewed recovery.
     const latest = await tx.accountRecoveryRequest.findFirst({ where: { userId: account.id }, select: { createdAt: true }, orderBy: { createdAt: "desc" } });
-    if (latest && latest.createdAt.getTime() + 60_000 > now.getTime()) return null;
+    if (latest && latest.createdAt.getTime() + 60_000 > lockedAt.getTime()) return null;
     // Preserve every completed approval, including owner invitations and
     // independently reviewed EMAIL recoveries. For unfinished strong proofs,
     // check that the original factor still exists and matches its binding.
     const approved = await tx.accountRecoveryRequest.findFirst({ where: {
-      userId: account.id, status: "APPROVED", expiresAt: { gt: now }
+      userId: account.id, status: "APPROVED", expiresAt: { gt: lockedAt }
     }, select: { id: true } });
     if (approved || await hasLivePendingRecoveryProof(
       tx, account.id, expectedRole, hashEmailAddress(currentOwner.emailNormalized ?? currentOwner.email),
-      currentOwner.secondFactorMethod, now
+      currentOwner.secondFactorMethod, lockedAt
     )) return null;
     const accountLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery:${expectedRole}:${normalizedEmail}`, now);
     if (!accountLimit.allowed) return null;
+    const createdAt = recoveryNow(now);
     const code = generateNumericCode();
     const record = await tx.accountRecoveryRequest.create({ data: {
       id: requestId, userId: account.id, purpose: "RECOVERY", requestKeyHash: hashRecoveryRequestKey(requestKey),
       recoveryBrowserHash: browserHash(browserToken), recoveryProofs: policy.proofs, recoveryRole: expectedRole,
       recoveryAdminReview: policy.adminReview, recoveryComment,
       emailAddressHash: hashEmailAddress(account.emailNormalized ?? account.email),
-      emailChallengeHash: hashSecurityCode(code), expiresAt: new Date(now.getTime() + TTL_MS)
+      emailChallengeHash: hashSecurityCode(code), expiresAt: new Date(createdAt.getTime() + TTL_MS)
     } });
     if (policy.proofs.includes("EMAIL")) {
       // The emailed code is typed into the initiating browser. Do not disclose
@@ -284,31 +288,35 @@ async function createMultiMethodRecovery(
   return publicState;
 }
 
-export async function verifyMultiMethodRecoveryEmail(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now = new Date()): Promise<void> {
+export async function verifyMultiMethodRecoveryEmail(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
   if (!isRequestId(requestId) || !/^\d{6}$/.test(code)) throw FAILURE;
   const result = await prisma.$transaction(async (tx) => {
     const initial = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { userId: true } });
     if (!initial || !await lockActiveRecoveryAccountInTransaction(tx, initial.userId, expectedRole)) throw FAILURE;
     const row = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { ...recoverySelect, emailChallengeHash: true } });
-    if (!validPending(row, expectedRole, key, browserToken, now) || !row!.recoveryProofs.includes("EMAIL") || row!.emailVerifiedAt) throw FAILURE;
+    const lockedAt = recoveryNow(now);
+    if (!validPending(row, expectedRole, key, browserToken, lockedAt) || !row!.recoveryProofs.includes("EMAIL") || row!.emailVerifiedAt) throw FAILURE;
     const userLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-verification-user:${row!.userId}`, now);
     const requestLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-verification:${requestId}`, now);
     if (!userLimit.allowed || !requestLimit.allowed || !verifySecurityCode(code, row!.emailChallengeHash)) return false;
-    const changed = await tx.accountRecoveryRequest.updateMany({ where: { id: requestId, status: "PENDING", emailVerifiedAt: null, expiresAt: { gt: now }, requestKeyHash: row!.requestKeyHash }, data: { emailVerifiedAt: now } });
+    const verifiedAt = recoveryNow(now);
+    if (row!.expiresAt <= verifiedAt) throw FAILURE;
+    const changed = await tx.accountRecoveryRequest.updateMany({ where: { id: requestId, status: "PENDING", emailVerifiedAt: null, expiresAt: { gt: verifiedAt }, requestKeyHash: row!.requestKeyHash }, data: { emailVerifiedAt: verifiedAt } });
     if (changed.count !== 1) throw FAILURE;
     await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_VERIFIED", result: "SUCCESS", resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(requestId) } });
-    await afterProof(tx, requestId, now);
+    await afterProof(tx, requestId, verifiedAt);
+    if (row!.expiresAt <= recoveryNow(now)) throw FAILURE;
     return true;
   }, { isolationLevel: "Serializable" });
   if (!result) throw FAILURE;
 }
 
-export async function verifyMultiMethodRecoveryTotp(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now = new Date()): Promise<void> {
+export async function verifyMultiMethodRecoveryTotp(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
   if (!isRequestId(requestId) || !/^\d{6}$/.test(code) || !isRequestKey(key) || !isBrowserToken(browserToken)) throw FAILURE;
   // A public request ID alone cannot exhaust a genuine browser's TOTP budget.
   // Keep the code check after rate limiting so wrong codes still cost attempts.
   const preflight = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
-  if (!validPending(preflight, expectedRole, key, browserToken, now) ||
+  if (!validPending(preflight, expectedRole, key, browserToken, recoveryNow(now)) ||
       !preflight!.recoveryProofs.includes("TOTP") || preflight!.recoveryTotpVerifiedAt) throw FAILURE;
   const permitted = await prisma.$transaction(async (tx) => {
     const account = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp-user:${preflight!.userId}`, now);
@@ -320,7 +328,7 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
     const initial = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { userId: true } });
     if (!initial || !await lockActiveRecoveryAccountInTransaction(tx, initial.userId, expectedRole)) throw FAILURE;
     const row = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
-    if (!validPending(row, expectedRole, key, browserToken, now) || !row!.recoveryProofs.includes("TOTP") || row!.recoveryTotpVerifiedAt) throw FAILURE;
+    if (!validPending(row, expectedRole, key, browserToken, recoveryNow(now)) || !row!.recoveryProofs.includes("TOTP") || row!.recoveryTotpVerifiedAt) throw FAILURE;
     const [factor, owner] = await Promise.all([
       tx.totpFactor.findUnique({ where: { userId: row!.userId }, select: { id: true, secretCiphertext: true, keyVersion: true, confirmedAt: true, status: true, lastUsedStep: true } }),
       tx.user.findUnique({ where: { id: row!.userId }, select: { secondFactorMethod: true } })
@@ -328,7 +336,7 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
     if (factor?.status !== "ACTIVE" || owner?.secondFactorMethod !== "TOTP") throw FAILURE;
     // Start the TOTP clock after the SQL User lock, not before a potentially
     // long lock wait. Any pre-lock timestamp could accept an expired step.
-    const verificationNow = new Date();
+    const verificationNow = recoveryNow(now);
     if (row!.expiresAt <= verificationNow) throw FAILURE;
     const step = verifyTotpCode(decryptTotpSecret(factor.secretCiphertext), code, verificationNow, factor.lastUsedStep);
     if (step === null) throw FAILURE;
@@ -338,6 +346,7 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
     if (changed.count !== 1) throw FAILURE;
     await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_TOTP_VERIFIED", result: "SUCCESS", resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(requestId) } });
     await afterProof(tx, requestId, verificationNow);
+    if (row!.expiresAt <= recoveryNow(now)) throw FAILURE;
   }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
     // A concurrent factor rotation can invalidate this serializable snapshot;
     // expose the same generic denial used for other stale recovery proofs.

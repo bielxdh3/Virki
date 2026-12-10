@@ -41,7 +41,7 @@ export async function requestRecoveryAction(formData: FormData) {
   const email = readBoundedFormString(formData, "email", EMAIL_INPUT_MAX_LENGTH);
   try {
     if (email === null) throw new Error("Rejected.");
-    await requestAccountRecovery(email.trim(), "pt-BR", new Date(), requestHeaders.get("cf-connecting-ip")?.trim());
+    await requestAccountRecovery(email.trim(), "pt-BR", () => new Date(), requestHeaders.get("cf-connecting-ip")?.trim());
   } catch {
     await recordSecurityDenial(requestHeaders, "account-recovery-request", "rejected");
     // Keep account existence and mail-delivery state private.
@@ -57,7 +57,7 @@ export async function requestAdministrativeRecoveryAction(formData: FormData) {
   const email = readBoundedFormString(formData, "email", EMAIL_INPUT_MAX_LENGTH);
   try {
     if (email === null) throw new Error("Rejected.");
-    await requestAdministrativeAccountRecovery(email.trim(), "pt-BR", new Date(), requestHeaders.get("cf-connecting-ip")?.trim());
+    await requestAdministrativeAccountRecovery(email.trim(), "pt-BR", () => new Date(), requestHeaders.get("cf-connecting-ip")?.trim());
   } catch {
     await recordSecurityDenial(requestHeaders, "account-recovery-request", "rejected");
     // Keep account existence and mail-delivery state private.
@@ -196,7 +196,7 @@ async function startSelectedRecovery(formData: FormData, expectedRole: "USER" | 
     // Enforce the role and method policy on the server; browser radios are never authoritative.
     if (!policy || !email ||
       (policy.adminReview ? formData.has("comment") && comment === null : formData.has("comment"))) throw new Error("Rejected.");
-    recovery = await startMultiMethodRecovery(email.trim(), expectedRole, policy, "pt-BR", new Date(),
+    recovery = await startMultiMethodRecovery(email.trim(), expectedRole, policy, "pt-BR", () => new Date(),
       requestHeaders.get("cf-connecting-ip")?.trim(), policy.adminReview ? comment ?? undefined : undefined, requestHost(requestHeaders));
   } catch {
     await recordSecurityDenial(requestHeaders, "account-recovery-request", "rejected");
@@ -285,7 +285,7 @@ export async function verifyRecoveryAction(_state: RecoveryVerificationActionSta
   const requestKey = (await cookies()).get(RECOVERY_COOKIE_NAME)?.value;
   if (!requestKey) return { status: "error" };
   try {
-    await verifyAccountRecoveryEmail(requestId, requestKey, read(formData, "code"), new Date(), expectedRole);
+    await verifyAccountRecoveryEmail(requestId, requestKey, read(formData, "code"), () => new Date(), expectedRole);
   } catch {
     await recordSecurityDenial(await headers(), "account-recovery-verify", "rejected");
     return { status: "error" };
@@ -311,7 +311,7 @@ export async function verifySelectedRecoveryEmailAction(_state: RecoveryProofAct
     const browserState = recoveryBrowserState(await cookies(), requestId);
     if (!browserState) return { status: "error" };
     try {
-      await verifyMultiMethodRecoveryEmail(requestId, browserState.requestKey, browserState.browserToken, read(formData, "code"), expectedRole);
+      await verifyMultiMethodRecoveryEmail(requestId, browserState.requestKey, browserState.browserToken, read(formData, "code"), expectedRole, () => new Date());
       return { status: "verified" };
     } catch {
       await recordSecurityDenial(requestHeaders, "account-recovery-verify", "rejected");
@@ -327,7 +327,7 @@ export async function verifySelectedRecoveryTotpAction(_state: RecoveryProofActi
     const browserState = recoveryBrowserState(await cookies(), requestId);
     if (!browserState) return { status: "error" };
     try {
-      await verifyMultiMethodRecoveryTotp(requestId, browserState.requestKey, browserState.browserToken, read(formData, "code"), expectedRole);
+      await verifyMultiMethodRecoveryTotp(requestId, browserState.requestKey, browserState.browserToken, read(formData, "code"), expectedRole, () => new Date());
       return { status: "verified" };
     } catch {
       await recordSecurityDenial(requestHeaders, "account-recovery-verify", "rejected");
