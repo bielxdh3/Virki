@@ -97,6 +97,7 @@ try {
     "--env", `VIRKI_OIDC_COOKIE_KEY=${cookieKey}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${adapterKey}`,
     "--env", `VIRKI_TOTP_ENCRYPTION_KEY=${randomBytes(32).toString("hex")}`,
+    "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     image, "npm", "run", "start", "--workspace", "@virki/issuer",
   ]);

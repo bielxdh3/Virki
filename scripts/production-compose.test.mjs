@@ -415,6 +415,12 @@ test("production runtime smoke migrates an owned disposable database before star
   assert.match(source, /MIGRATION_DATABASE_URL/u);
   assert.match(source, /DATABASE_URL=\$\{runtimeDatabaseUrl\}/u,
     "the production OIDC source limiter must use the migrated disposable runtime role");
+  const issuerStart = source.indexOf('session.mutate("create-issuer"');
+  const hubStart = source.indexOf('session.mutate("create-hub"', issuerStart);
+  assert.ok(issuerStart >= 0 && hubStart > issuerStart, "the production issuer smoke container must be identifiable");
+  const issuerRun = source.slice(issuerStart, hubStart);
+  assert.ok(issuerRun.includes('"--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`'),
+    "production issuer smoke must receive its own ephemeral rate-limit hashing key");
   assert.doesNotMatch(source, /DATABASE_URL=postgresql:\/\/virki_app:local-validation-only@database:5432\/virki/u);
 });
 
