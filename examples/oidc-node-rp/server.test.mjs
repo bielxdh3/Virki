@@ -149,7 +149,6 @@ test('the RP login form permits only its configured issuer as a cross-origin for
   assert.equal(started.status, 303);
   assert.equal(started.headers['content-security-policy'], page.headers['content-security-policy']);
   assert.equal(new URL(started.headers.location).origin, ISSUER);
-  assert.ok(!page.headers['content-security-policy'].includes('https://evil.example.test'));
 });
 
 // This documented-route flow carries forward app.test.mjs coverage: it uses

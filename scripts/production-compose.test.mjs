@@ -48,8 +48,8 @@ test("ingress reaches application services without joining the database network"
   assert.deepEqual(serviceNetworks(cloudflareCompose, "cloudflared"), ["ingress"], "the tunnel reaches apps without database access");
   for (const compose of [productionCompose, developmentCompose]) {
     const normalized = compose.replace(/\r\n/gu, "\n");
-    assert.match(normalized, /^networks:\n  default:\n/mu);
-    assert.match(normalized, /^  ingress:\n/mu);
+    assert.match(normalized, /^networks:\n {2}default:\n/mu);
+    assert.match(normalized, /^ {2}ingress:\n/mu);
   }
 });
 
