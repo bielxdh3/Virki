@@ -30,7 +30,8 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
   const label = `org.virki.validation=${OWNER}`;
   const revision = "a".repeat(40);
   const img = `virki-production-ci:${revision}`;
-  const runtimeDatabaseUrl = `postgresql://virki_runtime:${"c".repeat(64)}@database:5432/virki_validation`;
+  const runtimeDatabaseUrl = new URL("postgresql://virki_runtime@database:5432/virki_validation");
+  runtimeDatabaseUrl.password = "c".repeat(64);
   const base = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
     "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m"];
   const check = (context, stage, args) => assert.doesNotThrow(() =>
@@ -234,14 +235,15 @@ test("runtime OIDC database session accepts only owned database and migration cr
     "--name", "migrator-run", "--network", "validation-network", "--label", label,
     "--env", "MIGRATION_DATABASE_URL", `virki-migrator-ci:${"a".repeat(40)}`,
     "npm", "run", "prisma:migrate:deploy"];
-  const goodUrl = `postgresql://virki_migrator:${"c".repeat(64)}@database:5432/virki_validation?schema=public`;
+  const goodUrl = new URL("postgresql://virki_migrator@database:5432/virki_validation?schema=public");
+  goodUrl.password = "c".repeat(64);
   const priorCalls = f.calls.length;
   assert.throws(() => f.session.mutate("run-runtime-migrations", migrationArgs, {
     env: { ...f.env, MIGRATION_DATABASE_URL: "postgresql://virki_migrator@foreign.example/virki_validation" },
   }), /owner-local/u);
   assert.equal(f.calls.length, priorCalls, "a foreign migration URL must be rejected before Docker contact");
   f.session.mutate("run-runtime-migrations", migrationArgs, {
-    env: { ...f.env, MIGRATION_DATABASE_URL: goodUrl },
+    env: { ...f.env, MIGRATION_DATABASE_URL: goodUrl.href },
   });
   f.session.cleanup(); f.session.finish(true);
 });
