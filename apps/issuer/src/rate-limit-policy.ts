@@ -19,6 +19,10 @@ export function selectAuthRateLimits(clientAddress: string, authenticatedSession
   ];
 }
 
+export function selectAuthPrevalidationRateLimits(clientAddress: string, path: string): RateLimitCheck[] | null {
+  return path === "/auth" ? [selectAuthRateLimits(clientAddress, null)[0]] : null;
+}
+
 export function isInteractionPath(path: string): boolean {
   return /^\/interaction\/[A-Za-z0-9_-]{8,80}$/u.test(path);
 }

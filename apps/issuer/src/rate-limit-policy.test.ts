@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { OIDC_AUTH_SOURCE_CEILING, getPublicOidcRateLimitEndpoint, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits } from "./rate-limit-policy";
+import { OIDC_AUTH_SOURCE_CEILING, getPublicOidcRateLimitEndpoint, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthPrevalidationRateLimits, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits } from "./rate-limit-policy";
 
 const basic = (value: string) => `Basic ${Buffer.from(value).toString("base64")}`;
 
@@ -20,6 +21,31 @@ test("no cookie shares the anonymous per-IP bucket and the ceiling is always pre
   assert.equal(anonymous[1].identifier, "oidc-source:203.0.113.5");
   assert.equal(anonymous[0].identifier, "oidc-auth-source:203.0.113.5");
   assert.equal(selectAuthRateLimits("2001:db8::1", "x")[0].identifier, "oidc-auth-source:2001:db8::1");
+});
+
+test("bare authorization path uses only the existing source quota before request validation", () => {
+  assert.deepEqual(
+    selectAuthPrevalidationRateLimits("203.0.113.5", "/auth"),
+    [selectAuthRateLimits("203.0.113.5", null)[0]],
+    "bare /auth uses the existing auth source bucket before method or query validation"
+  );
+  assert.equal(selectAuthPrevalidationRateLimits("203.0.113.5", "/auth/abcdefgh"), null,
+    "valid authorization actions retain their existing dedicated rate-limit flow");
+  assert.equal(selectAuthPrevalidationRateLimits("203.0.113.5", "/unknown"), null);
+});
+
+test("bare authorization source admission runs before method and query validation", () => {
+  const source = readFileSync(new URL("./server.ts", import.meta.url), "utf8");
+  const middleware = source.slice(source.indexOf("provider.use(async (rawContext, next)"));
+  const authRoute = middleware.slice(middleware.indexOf('if (context.path === "/auth") {'));
+  const sourceAdmission = authRoute.indexOf("selectAuthPrevalidationRateLimits(address, context.path)");
+  const methodValidation = authRoute.indexOf('if (context.method !== "GET")');
+  const queryValidation = authRoute.indexOf("hasValidOidcAuthorizationQuery");
+
+  assert.ok(sourceAdmission >= 0 && sourceAdmission < methodValidation,
+    "the existing source bucket must be consumed before rejecting unsupported methods");
+  assert.ok(sourceAdmission < queryValidation,
+    "the existing source bucket must be consumed before validating authorization parameters");
 });
 
 test("client id is parsed from Basic and malformed input becomes invalid", () => {
