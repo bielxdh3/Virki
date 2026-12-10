@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getBestEffortAuditAccounting } from "@virki/auth/audit";
 import type { AuditLogInput } from "@virki/auth/audit";
 import { createBoundedPreauthDenialAuditWriter } from "./preauth-denial-audit";
 
@@ -9,6 +10,7 @@ const denial: AuditLogInput = {
 };
 
 test("anonymous denial audit has a finite per-process time-window budget and resumes after the window", async () => {
+  const accountingBefore = getBestEffortAuditAccounting();
   let clock = 1_000;
   let writes = 0;
   const warnings: string[] = [];
@@ -20,6 +22,7 @@ test("anonymous denial audit has a finite per-process time-window budget and res
   await Promise.all(Array.from({ length: 100 }, () => record({ ...denial, ...sentinels })));
   assert.equal(writes, 4, "a fast database must not turn invalid anonymous requests into unlimited inserts");
   assert.equal(warnings.length, 1, "audit drops should have one sanitized capacity warning per window");
+  assert.equal(getBestEffortAuditAccounting().drops, accountingBefore.drops + 96);
   assert.doesNotMatch(warnings.join(" "), /cookie-sentinel-7d91|password-sentinel-4ac2|203\.0\.113\.77/u);
 
   clock += 1_001;
