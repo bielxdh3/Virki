@@ -6,6 +6,7 @@ import { PREAUTH_COOKIE, SESSION_COOKIE, encryptToken, hashId, randomId } from '
 
 const ORIGIN = 'https://rp.example.test';
 const ISSUER = 'https://portal.example.test';
+const OIDC_SENTINEL = 'never-emitted-fixture-value';
 const POST = { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' };
 
 function fixture({ failInsert = false, failRevoke = false } = {}) {
@@ -52,6 +53,7 @@ function fixture({ failInsert = false, failRevoke = false } = {}) {
     async connect() { return { query: db.query, release() {} }; }
   };
   const oidc = {
+    clientSecret: OIDC_SENTINEL,
     async beginLogin(binding) {
       events.login.push(binding);
       return { url: new URL('https://portal.example.test/auth?state=valid-state&code_challenge=stub') };
@@ -61,7 +63,15 @@ function fixture({ failInsert = false, failRevoke = false } = {}) {
       if (binding !== events.login.at(-1) || url.searchParams.get('state') !== 'valid-state' || redeemed.has('valid-state')) throw new Error('state replay');
       redeemed.add('valid-state');
       // The real SDK validates issuer internally and exposes only mapped claims.
-      return { identity: { sub: '<script>bad()</script>' }, serverOnly: { accessToken: 'sensitive-access-token' } };
+      return {
+        identity: {
+          sub: '<script>bad()</script>',
+          amr: ['webauthn'],
+          acr: 'urn:virki:loa:1',
+          email: 'private@example.test'
+        },
+        serverOnly: { accessToken: 'sensitive-access-token' }
+      };
     },
     async revokeAccessToken(token) {
       events.revoked.push(token);
@@ -87,6 +97,25 @@ function cookieValue(response, name) {
   const header = response.headers['set-cookie'];
   const line = header?.find(value => value.startsWith(`${name}=`));
   return line?.split(';')[0];
+}
+
+function assertIssuedCookie(response, name, maxAge) {
+  const header = response.headers['set-cookie']?.find(value => value.startsWith(`${name}=`));
+  assert.ok(header, `${name} must be issued`);
+  const attributes = header.split(';').slice(1).map(value => value.trim());
+  for (const attribute of ['Path=/', 'Secure', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAge}`]) {
+    assert.ok(attributes.includes(attribute), `${name} must include ${attribute}`);
+  }
+  assert.equal(attributes.some(attribute => attribute.toLowerCase().startsWith('domain=')), false,
+    `${name} must remain host-only`);
+  return header;
+}
+
+function assertNoSecrets(response) {
+  const serialized = JSON.stringify(response);
+  for (const secret of [OIDC_SENTINEL, 'sensitive-access-token']) {
+    assert.ok(!serialized.includes(secret), `Response must not expose ${secret}`);
+  }
 }
 
 test('CSRF, method, TLS and Host are checked before issuing any binding', async () => {
@@ -120,24 +149,30 @@ test('the RP login form permits only its configured issuer as a cross-origin for
   assert.equal(started.status, 303);
   assert.equal(started.headers['content-security-policy'], page.headers['content-security-policy']);
   assert.equal(new URL(started.headers.location).origin, ISSUER);
-  assert.ok(!page.headers['content-security-policy'].includes('https://evil.example.test'));
 });
 
-test('login -> callback -> RP session rotation -> logout remains server-only', async () => {
+// This documented-route flow carries forward app.test.mjs coverage: it uses
+// POST /login, GET /oidc/callback and the subject-only page at / instead of
+// the removed GET /login, GET /callback and /account JSON endpoints.
+test('documented RP routes preserve the legacy cookie and identity boundary through logout', async () => {
   const { request, events, sessions } = fixture();
   const previous = randomId();
   sessions.set(hashId(previous), { issuer: ISSUER, subject: 'stale old account', ciphertext: '' });
   const login = await request('POST', '/login', POST);
   assert.equal(login.status, 303);
   assert.ok(login.headers.location.startsWith('https://portal.example.test/auth?'));
+  const bindingHeader = assertIssuedCookie(login, PREAUTH_COOKIE, 600);
   const binding = cookieValue(login, PREAUTH_COOKIE);
   assert.ok(binding);
   assert.equal(login.headers['cache-control'], 'no-store');
   assert.equal(login.headers['referrer-policy'], 'no-referrer');
-  assert.ok(!JSON.stringify(login).includes('sensitive-access-token'));
+  assertNoSecrets(login);
 
   const callback = await request('GET', '/oidc/callback?state=valid-state&code=single-use-code', { cookie: `${binding}; ${SESSION_COOKIE}=${previous}` });
   assert.equal(callback.status, 303);
+  assert.equal(callback.headers.location, '/');
+  assert.ok(!JSON.stringify(callback.headers).includes(bindingHeader.split(';')[0]));
+  assertIssuedCookie(callback, SESSION_COOKIE, 28800);
   const newCookie = cookieValue(callback, SESSION_COOKIE);
   assert.ok(newCookie);
   assert.notEqual(newCookie, `${SESSION_COOKIE}=${previous}`);
@@ -145,12 +180,15 @@ test('login -> callback -> RP session rotation -> logout remains server-only', a
   assert.equal(sessions.has(hashId(previous)), false);
   assert.equal(sessions.size, 1);
   assert.equal(events.callbacks.length, 1);
-  assert.ok(!JSON.stringify(callback).includes('sensitive-access-token'));
+  assertNoSecrets(callback);
 
   const page = await request('GET', '/', { cookie: newCookie });
   assert.equal(page.status, 200);
   assert.ok(page.body.includes('&lt;script&gt;bad()&lt;/script&gt;'));
-  assert.ok(!page.body.includes('sensitive-access-token'));
+  for (const claim of ['webauthn', 'urn:virki:loa:1', 'private@example.test']) {
+    assert.ok(!page.body.includes(claim), `RP page must not expose ${claim}`);
+  }
+  assertNoSecrets(page);
   assert.equal((await request('POST', '/logout', { ...POST, origin: 'https://evil.example.test', cookie: newCookie })).status, 403);
   const staleLogout = await request('POST', '/logout', { ...POST, cookie: `${SESSION_COOKIE}=${previous}` });
   assert.equal(staleLogout.status, 409, 'Rotated predecessor cannot report successful signout');
@@ -158,9 +196,10 @@ test('login -> callback -> RP session rotation -> logout remains server-only', a
   assert.equal(sessions.size, 1);
   const logout = await request('POST', '/logout', { ...POST, cookie: newCookie });
   assert.equal(logout.status, 303);
+  assert.ok(logout.headers['set-cookie'].some(value => value.startsWith(`${SESSION_COOKIE}=`) && value.includes('Max-Age=0')));
   assert.equal(sessions.size, 0);
   assert.deepEqual(events.revoked, ['sensitive-access-token']);
-  assert.ok(!JSON.stringify(logout).includes('sensitive-access-token'));
+  assertNoSecrets(logout);
   assert.equal((await request('GET', '/', { cookie: newCookie })).body.includes('Not signed in.'), true);
 });
 

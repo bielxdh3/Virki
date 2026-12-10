@@ -70,6 +70,9 @@ export class SecurityMutationError extends Error {
   }
 }
 
+type SecurityClock = Date | (() => Date);
+function readSecurityClock(clock: SecurityClock): Date { return typeof clock === "function" ? clock() : clock; }
+
 /** Bound only by authenticated web actions; library fixtures may omit it. */
 export type SecurityMutationSession = { id: string; role: "USER" | "ADMIN" };
 
@@ -559,7 +562,7 @@ function isPrismaSerializationConflict(error: unknown): boolean {
 // A correct password must not let a caller mint unlimited TOTP challenges by
 // rotating untrusted device cookies. Charge on creation; same-device reuse is free.
 async function consumeLoginTotpCeremonyQuota(
-  transaction: Prisma.TransactionClient, userId: string, now: Date, trustedClientAddress?: string
+  transaction: Prisma.TransactionClient, userId: string, now: SecurityClock, trustedClientAddress?: string
 ): Promise<boolean> {
   const account = await consumeRateLimitAttemptInTransaction(transaction, `login-totp-ceremony-account:${userId}`, now, LOGIN_TOTP_CEREMONY_ACCOUNT_LIMIT);
   if (!account.allowed) return false;
@@ -572,7 +575,7 @@ async function consumeLoginTotpCeremonyQuota(
 // Persistent budget for login ceremonies that mail a code, charged even after a correct password so a
 // password holder cannot mail unbounded codes. Every device shares the account bucket; trusted devices
 // also have their own bucket, and the per-source bucket applies when the client address is known.
-async function consumeLoginEmailCeremonyQuota(transaction: Prisma.TransactionClient, userId: string, trustedDeviceIdHash: string | null, now: Date, trustedClientAddress?: string): Promise<boolean> {
+async function consumeLoginEmailCeremonyQuota(transaction: Prisma.TransactionClient, userId: string, trustedDeviceIdHash: string | null, now: SecurityClock, trustedClientAddress?: string): Promise<boolean> {
   const account = await consumeRateLimitAttemptInTransaction(transaction, `login-email-ceremony-account:${userId}`, now, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT);
   if (!account.allowed) return false;
   if (trustedDeviceIdHash) {
@@ -588,27 +591,31 @@ function loginAuditSource(expectedRole?: RequiredLoginRole): string {
   return expectedRole === "ADMIN" ? "hub-login" : expectedRole === "USER" ? "portal-login" : "local-login";
 }
 
-export async function verifyLoginEmailCode(ceremonyId: string, code: string, deviceToken: string, now = new Date(), expectedRole?: RequiredLoginRole): Promise<{ requiresTotp: boolean; session: CreatedLoginSession | null }> {
+export async function verifyLoginEmailCode(ceremonyId: string, code: string, deviceToken: string, now: SecurityClock = () => new Date(), expectedRole?: RequiredLoginRole): Promise<{ requiresTotp: boolean; session: CreatedLoginSession | null }> {
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken) || !/^\d{6}$/.test(code)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, codeHash: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { status: true } } } } } });
       const requiresTotpNow = challenge?.user.secondFactorMethod === "TOTP" && challenge.user.totpFactor?.status === "ACTIVE";
-      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "EMAIL" && !(challenge.factorChoice === "TOTP" && challenge.status === "PENDING")) || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.requiresTotp !== requiresTotpNow || challenge.status !== "PENDING" || challenge.consumedAt || challenge.expiresAt <= now || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "EMAIL" && !(challenge.factorChoice === "TOTP" && challenge.status === "PENDING")) || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.requiresTotp !== requiresTotpNow || challenge.status !== "PENDING" || challenge.consumedAt || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      const lockedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
       const ceremonyAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, now);
       if (!accountAttempt.allowed || !ceremonyAttempt.allowed) return { kind: "REJECTED" as const };
+      const verifiedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= verifiedAt) throw new SecurityMutationError();
       if (!verifySecurityCode(code, challenge.codeHash)) return { kind: "INVALID" as const };
       await refundRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, accountAttempt.windowStartedAt, 5);
       await refundRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, ceremonyAttempt.windowStartedAt, 5);
-      const verified = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, emailAddressHash: challenge.emailAddressHash, status: "PENDING", consumedAt: null, expiresAt: { gt: now } }, data: { status: "VERIFIED", emailVerifiedAt: now } });
+      const verified = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, emailAddressHash: challenge.emailAddressHash, status: "PENDING", consumedAt: null, expiresAt: { gt: verifiedAt } }, data: { status: "VERIFIED", emailVerifiedAt: verifiedAt } });
       if (verified.count !== 1) throw new SecurityMutationError();
-      await transaction.user.update({ where: { id: challenge.userId }, data: { emailVerifiedAt: now } });
+      await transaction.user.update({ where: { id: challenge.userId }, data: { emailVerifiedAt: verifiedAt } });
       // A TOTP account's device is trusted only after the TOTP step completes (verifyLoginTotpCode).
-      if (!challenge.requiresTotp) await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, now);
+      if (!challenge.requiresTotp) await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, verifiedAt);
       const session = challenge.requiresTotp
         ? null
-        : await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, now, ["pwd", "otp", "mfa"]);
+        : await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt, ["pwd", "otp", "mfa"]);
       await writeAuditLogInTransaction(transaction, {
         eventType: "DEVICE_VERIFIED",
         result: "SUCCESS",
@@ -617,6 +624,7 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
         message: "Login security ceremony verified.",
         metadata: { source: loginAuditSource(expectedRole), ceremonyRef: hashAuditIdentifier(ceremonyId) }
       });
+      if (challenge.expiresAt <= readSecurityClock(now)) throw new SecurityMutationError();
       return { kind: "SUCCESS" as const, value: { requiresTotp: challenge.requiresTotp, session } };
     }, { isolationLevel: "Serializable" });
     if (result.kind !== "SUCCESS") throw new SecurityMutationError();
@@ -626,25 +634,29 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
   }
 }
 
-export async function verifyLoginTotpCode(ceremonyId: string, code: string, deviceToken: string, now = new Date(), expectedRole?: RequiredLoginRole): Promise<CreatedLoginSession> {
+export async function verifyLoginTotpCode(ceremonyId: string, code: string, deviceToken: string, now: SecurityClock = () => new Date(), expectedRole?: RequiredLoginRole): Promise<CreatedLoginSession> {
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, secretCiphertext: true, status: true, lastUsedStep: true } } } } } });
-      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.secondFactorMethod !== "TOTP" || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.expiresAt <= now || challenge.user.totpFactor?.status !== "ACTIVE" || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.secondFactorMethod !== "TOTP" || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.user.totpFactor?.status !== "ACTIVE" || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      const lockedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
       const ceremonyAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, now);
       if (!accountAttempt.allowed || !ceremonyAttempt.allowed) return { kind: "REJECTED" as const };
+      const verifiedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= verifiedAt) throw new SecurityMutationError();
       const factor = challenge.user.totpFactor;
-      const step = verifyTotpCode(decryptTotpSecret(factor.secretCiphertext), code, now, factor.lastUsedStep);
+      const step = verifyTotpCode(decryptTotpSecret(factor.secretCiphertext), code, verifiedAt, factor.lastUsedStep);
       if (step === null) return { kind: "INVALID" as const };
       await refundRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, accountAttempt.windowStartedAt, 5);
       await refundRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, ceremonyAttempt.windowStartedAt, 5);
       const claimed = await transaction.totpFactor.updateMany({ where: { id: factor.id, status: "ACTIVE", lastUsedStep: factor.lastUsedStep }, data: { lastUsedStep: step } });
       if (claimed.count !== 1) throw new SecurityMutationError();
-      await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, now);
+      await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, verifiedAt);
       const methods = ["pwd", "otp", "mfa"];
-      const session = await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, now, methods);
+      const session = await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt, methods);
       await writeAuditLogInTransaction(transaction, {
         eventType: "DEVICE_VERIFIED",
         result: "SUCCESS",
@@ -653,6 +665,7 @@ export async function verifyLoginTotpCode(ceremonyId: string, code: string, devi
         message: "TOTP login verification succeeded.",
         metadata: { source: loginAuditSource(expectedRole), ceremonyRef: hashAuditIdentifier(ceremonyId) }
       });
+      if (challenge.expiresAt <= readSecurityClock(now)) throw new SecurityMutationError();
       return { kind: "SUCCESS" as const, value: session };
     }, { isolationLevel: "Serializable" });
     if (result.kind !== "SUCCESS") throw new SecurityMutationError();
@@ -822,13 +835,15 @@ export async function verifyLoginBackupCode(
   }
 }
 
-export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, deviceToken: string, now = new Date(), expectedRole?: RequiredLoginRole, trustedClientAddress?: string): Promise<{ kind: "EMAIL_REQUIRED" } | { kind: "RECOVERED"; session: CreatedLoginSession }> {
+export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, deviceToken: string, now: SecurityClock = () => new Date(), expectedRole?: RequiredLoginRole, trustedClientAddress?: string): Promise<{ kind: "EMAIL_REQUIRED" } | { kind: "RECOVERED"; session: CreatedLoginSession }> {
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken) || code.length > 32) throw new SecurityMutationError();
   const normalizedCode = normalizeRecoveryCodeInput(code);
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, status: true, lastUsedStep: true } } } } } });
-      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || challenge.user.secondFactorMethod !== "TOTP" || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.totpFactor?.status !== "ACTIVE" || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.expiresAt <= now || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || challenge.user.secondFactorMethod !== "TOTP" || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.totpFactor?.status !== "ACTIVE" || challenge.status !== "VERIFIED" || challenge.consumedAt || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      const lockedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
 
       if (!challenge.emailVerifiedAt) {
         // This step is reachable only from a TOTP-only ceremony, i.e. a device that is already trusted.
@@ -836,13 +851,17 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
         const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
         const ceremonyAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, now);
         if (!accountAttempt.allowed || !ceremonyAttempt.allowed) return { kind: "REJECTED" as const };
+        const verifiedAt = readSecurityClock(now);
+        if (challenge.expiresAt <= verifiedAt) throw new SecurityMutationError();
         const recoveryCode = await transaction.recoveryCode.findFirst({ where: { userId: challenge.userId, codeHash: hashRecoveryCode(normalizedCode), usedAt: null }, select: { id: true } });
         if (!recoveryCode) return { kind: "INVALID" as const };
         await refundRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, accountAttempt.windowStartedAt, 5);
         await refundRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, ceremonyAttempt.windowStartedAt, 5);
         if (!await consumeLoginEmailCeremonyQuota(transaction, challenge.userId, challenge.deviceIdHash, now, trustedClientAddress)) throw new SecurityMutationError();
+        const emailChallengeAt = readSecurityClock(now);
+        if (challenge.expiresAt <= emailChallengeAt) throw new SecurityMutationError();
         const emailCode = generateNumericCode();
-        const reopened = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, status: "VERIFIED", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now } }, data: { codeHash: hashSecurityCode(emailCode), status: "PENDING" } });
+        const reopened = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, status: "VERIFIED", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: emailChallengeAt } }, data: { codeHash: hashSecurityCode(emailCode), status: "PENDING" } });
         if (reopened.count !== 1) throw new SecurityMutationError();
         await enqueueEmailMessageForClient(transaction, {
           idempotencyKey: `security-ceremony-email-proof:${randomBytes(18).toString("base64url")}`,
@@ -851,18 +870,21 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
           locale: "pt-BR",
           payload: { publicValues: { displayName: challenge.user.displayName ?? "" }, protectedValues: { code: emailCode } }
         });
+        if (challenge.expiresAt <= readSecurityClock(now)) throw new SecurityMutationError();
         return { kind: "EMAIL_REQUIRED" as const };
       }
 
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
       const ceremonyAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, now);
       if (!accountAttempt.allowed || !ceremonyAttempt.allowed) return { kind: "REJECTED" as const };
+      const verifiedAt = readSecurityClock(now);
+      if (challenge.expiresAt <= verifiedAt) throw new SecurityMutationError();
       if (!isValidRecoveryCodeInput(code)) return { kind: "INVALID" as const };
 
       const factor = challenge.user.totpFactor;
       const recoveryCode = await transaction.recoveryCode.findFirst({ where: { userId: challenge.userId, codeHash: hashRecoveryCode(normalizedCode), usedAt: null }, select: { id: true } });
       if (!recoveryCode) return { kind: "INVALID" as const };
-      const consumedCode = await transaction.recoveryCode.updateMany({ where: { id: recoveryCode.id, usedAt: null }, data: { usedAt: now } });
+      const consumedCode = await transaction.recoveryCode.updateMany({ where: { id: recoveryCode.id, usedAt: null }, data: { usedAt: verifiedAt } });
       if (consumedCode.count !== 1) return { kind: "INVALID" as const };
 
       await refundRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, accountAttempt.windowStartedAt, 5);
@@ -871,13 +893,14 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
       if (disabled.count !== 1) throw new SecurityMutationError();
       await transaction.user.update({ where: { id: challenge.userId }, data: { secondFactorMethod: "EMAIL" } });
       await transaction.recoveryCode.deleteMany({ where: { userId: challenge.userId } });
-      await transaction.securityElevation.updateMany({ where: { userId: challenge.userId, status: { in: ["PENDING", "ACTIVE"] } }, data: { status: "REVOKED", revokedAt: now } });
-      await transaction.session.updateMany({ where: { userId: challenge.userId, revokedAt: null }, data: { revokedAt: now } });
-      await transaction.trustedDevice.updateMany({ where: { userId: challenge.userId, status: "TRUSTED" }, data: { status: "REVOKED", revokedAt: now, rememberedUntil: null, strongVerifiedAt: null } });
+      await transaction.securityElevation.updateMany({ where: { userId: challenge.userId, status: { in: ["PENDING", "ACTIVE"] } }, data: { status: "REVOKED", revokedAt: verifiedAt } });
+      await transaction.session.updateMany({ where: { userId: challenge.userId, revokedAt: null }, data: { revokedAt: verifiedAt } });
+      await transaction.trustedDevice.updateMany({ where: { userId: challenge.userId, status: "TRUSTED" }, data: { status: "REVOKED", revokedAt: verifiedAt, rememberedUntil: null, strongVerifiedAt: null } });
       await revokeUserOidcArtifactsInTransaction(transaction, challenge.userId);
       await revokeLoginChallenges(transaction, challenge.userId, undefined, challenge.id);
       await writeAuditLogInTransaction(transaction, { eventType: "SECOND_FACTOR_RECOVERED", result: "SUCCESS", actorUserId: challenge.userId, resource: "identity.2fa", message: "Lost authenticator recovered with email proof and a one-time recovery code.", metadata: { targetRef: hashAuditIdentifier(challenge.userId), ceremonyRef: hashAuditIdentifier(ceremonyId) } });
-      const session = await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, now, ["pwd", "otp", "mfa"], false);
+      const session = await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt, ["pwd", "otp", "mfa"], false);
+      if (challenge.expiresAt <= readSecurityClock(now)) throw new SecurityMutationError();
       return { kind: "RECOVERED" as const, session };
     }, { isolationLevel: "Serializable" });
 
@@ -933,11 +956,11 @@ export async function revokeTrustedDevice(userId: string, deviceKey: string, ses
   });
 }
 
-export async function requestAccountRecovery(email: string, locale: EmailLocale, now = new Date(), trustedClientAddress?: string): Promise<void> {
+export async function requestAccountRecovery(email: string, locale: EmailLocale, now: RecoveryClock = liveRecoveryNow, trustedClientAddress?: string): Promise<void> {
   return withResponseFloor(() => requestAccountRecoveryForRole("USER", email, locale, now, trustedClientAddress));
 }
 
-export async function requestAdministrativeAccountRecovery(email: string, locale: EmailLocale, now = new Date(), trustedClientAddress?: string): Promise<void> {
+export async function requestAdministrativeAccountRecovery(email: string, locale: EmailLocale, now: RecoveryClock = liveRecoveryNow, trustedClientAddress?: string): Promise<void> {
   return withResponseFloor(() => requestAccountRecoveryForRole("ADMIN", email, locale, now, trustedClientAddress));
 }
 
@@ -974,7 +997,7 @@ async function hasProtectedSiblingRecoveryInTransaction(
   }));
 }
 
-async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, email: string, locale: EmailLocale, now: Date, trustedClientAddress?: string): Promise<void> {
+async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, email: string, locale: EmailLocale, now: RecoveryClock, trustedClientAddress?: string): Promise<void> {
   if (process.env.NODE_ENV === "production" && !isTrustedClientAddress(trustedClientAddress)) return;
   if (trustedClientAddress) {
     if (!isTrustedClientAddress(trustedClientAddress)) return;
@@ -996,16 +1019,18 @@ async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, 
       const rateLimitIdentifier = `account-recovery:${expectedRole}:${normalizedEmail}`;
       await lockRateLimitIdentifierInTransaction(transaction, rateLimitIdentifier);
       if (!await lockActiveRecoveryAccountInTransaction(transaction, user.id, expectedRole)) return false;
+      const transactionNow = recoveryNow(now);
       const latestRequest = await transaction.accountRecoveryRequest.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-      if (latestRequest && latestRequest.createdAt.getTime() + RECOVERY_REQUEST_COOLDOWN_MS > now.getTime()) return false;
+      if (latestRequest && latestRequest.createdAt.getTime() + RECOVERY_REQUEST_COOLDOWN_MS > transactionNow.getTime()) return false;
       // Invitations, approved requests and verified owner factors cannot be
       // overridden by an anonymous legacy email challenge.
-      if (await hasProtectedSiblingRecoveryInTransaction(transaction, user.id, now)) return false;
+      if (await hasProtectedSiblingRecoveryInTransaction(transaction, user.id, transactionNow)) return false;
       const attempt = await consumeRateLimitAttemptInTransaction(transaction, rateLimitIdentifier, now);
       if (!attempt.allowed) return false;
+      const createdAt = recoveryNow(now);
       const requestKey = randomBytes(24).toString("base64url");
       const code = generateNumericCode();
-      const recoveryRequest = await transaction.accountRecoveryRequest.create({ data: { requestKeyHash: hashRecoveryRequestKey(requestKey), emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), userId: user.id, emailChallengeHash: hashSecurityCode(code), expiresAt: new Date(now.getTime() + RECOVERY_REQUEST_TTL_MS), purpose: "RECOVERY" } });
+      const recoveryRequest = await transaction.accountRecoveryRequest.create({ data: { requestKeyHash: hashRecoveryRequestKey(requestKey), emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), userId: user.id, emailChallengeHash: hashSecurityCode(code), expiresAt: new Date(createdAt.getTime() + RECOVERY_REQUEST_TTL_MS), purpose: "RECOVERY" } });
       const actionUrl = new URL(`/recover/open?request=${encodeURIComponent(requestKey)}`, actionBase).toString();
       await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery:${randomBytes(24).toString("base64url")}`, kind: "ACCOUNT_RECOVERY", recipientEmail: user.email, locale, payload: { publicValues: { displayName: user.displayName ?? "" }, protectedValues: { code, actionUrl } } });
       await writeAuditLogInTransaction(transaction, { eventType: "ACCOUNT_RECOVERY_REQUESTED", result: "SUCCESS", resource: "identity.recovery", message: "Account recovery requested.", metadata: { targetRef: hashAuditIdentifier(user.id), requestRef: hashAuditIdentifier(recoveryRequest.id) } });
@@ -1033,24 +1058,28 @@ export async function getAccountRecoveryState(requestId: string, requestKey: str
   return { id: request.id, status: request.status, emailVerified: Boolean(request.emailVerifiedAt), passkeyVerified: Boolean(request.recoveryPasskeyVerifiedAt), totpVerified: Boolean(request.recoveryTotpVerifiedAt), proofs: request.recoveryProofs, adminReview: request.recoveryAdminReview, expiresAt: request.expiresAt, purpose: request.purpose };
 }
 
-export async function verifyAccountRecoveryEmail(requestId: string, requestKey: string, code: string, now = new Date(), expectedRole: AccountRecoveryRole = "USER"): Promise<void> {
+export async function verifyAccountRecoveryEmail(requestId: string, requestKey: string, code: string, now: RecoveryClock = liveRecoveryNow, expectedRole: AccountRecoveryRole = "USER"): Promise<void> {
   if (!isDatabaseId(requestId) || !isCeremonyId(requestKey) || !/^\d{6}$/.test(code)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const initial = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { userId: true, user: { select: { role: true } } } });
       if (!initial || initial.user.role !== expectedRole || !await lockActiveRecoveryAccountInTransaction(transaction, initial.userId, expectedRole)) throw new SecurityMutationError();
+      const lockedAt = recoveryNow(now);
       const request = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, userId: true, requestKeyHash: true, recoveryBrowserHash: true, recoveryProofs: true, emailAddressHash: true, emailChallengeHash: true, emailVerifiedAt: true, status: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
-      if (!request || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.status !== "PENDING" || request.emailVerifiedAt || request.expiresAt <= now || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole)) throw new SecurityMutationError();
+      if (!request || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.status !== "PENDING" || request.emailVerifiedAt || request.expiresAt <= lockedAt || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole)) throw new SecurityMutationError();
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `account-recovery-verification-user:${request.userId}`, now);
       const requestAttempt = await consumeRateLimitAttemptInTransaction(transaction, `account-recovery-verification:${request.id}`, now);
       if (!accountAttempt.allowed || !requestAttempt.allowed) return { kind: "REJECTED" as const };
+      const verifiedAt = recoveryNow(now);
+      if (request.expiresAt <= verifiedAt) throw new SecurityMutationError();
       if (!verifySecurityCode(code, request.emailChallengeHash)) return { kind: "INVALID" as const };
-      if (await hasProtectedSiblingRecoveryInTransaction(transaction, request.userId, now, request.id)) throw new SecurityMutationError();
-      const verified = await transaction.accountRecoveryRequest.updateMany({ where: { id: request.id, requestKeyHash: request.requestKeyHash, status: "PENDING", emailVerifiedAt: null, expiresAt: { gt: now } }, data: { emailVerifiedAt: now } });
+      if (await hasProtectedSiblingRecoveryInTransaction(transaction, request.userId, verifiedAt, request.id)) throw new SecurityMutationError();
+      const verified = await transaction.accountRecoveryRequest.updateMany({ where: { id: request.id, requestKeyHash: request.requestKeyHash, status: "PENDING", emailVerifiedAt: null, expiresAt: { gt: verifiedAt } }, data: { emailVerifiedAt: verifiedAt } });
       if (verified.count !== 1) throw new SecurityMutationError();
       await transaction.accountRecoveryRequest.updateMany({ where: { userId: request.userId, id: { not: request.id }, status: "PENDING", emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null }, data: { status: "EXPIRED" } });
-      await transaction.user.update({ where: { id: request.userId }, data: { emailVerifiedAt: now } });
+      await transaction.user.update({ where: { id: request.userId }, data: { emailVerifiedAt: verifiedAt } });
       await writeAuditLogInTransaction(transaction, { eventType: "ACCOUNT_RECOVERY_EMAIL_VERIFIED", result: "SUCCESS", resource: "identity.recovery", message: "Account recovery email verified.", metadata: { requestRef: hashAuditIdentifier(requestId) } });
+      if (request.expiresAt <= recoveryNow(now)) throw new SecurityMutationError();
       return { kind: "SUCCESS" as const };
     });
     if (result.kind !== "SUCCESS") throw new SecurityMutationError();

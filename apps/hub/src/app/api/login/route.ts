@@ -55,7 +55,7 @@ export async function POST(request: Request) {
   const actorEmailHash = rateLimitIdentifier ? hashAuditEmail(rateLimitIdentifier) : undefined;
 
   const requiredRole = surface === "hub" ? "ADMIN" : "USER";
-  const authentication = await authenticateUserWithRateLimit(email, password, new Date(), request.headers.get("cf-connecting-ip")?.trim(), requiredRole);
+  const authentication = await authenticateUserWithRateLimit(email, password, () => new Date(), request.headers.get("cf-connecting-ip")?.trim(), requiredRole);
   const user = authentication.user;
 
   if (!user) {

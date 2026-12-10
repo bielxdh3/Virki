@@ -3,8 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { prisma } from "@virki/database";
 import type { Prisma } from "@virki/database";
-import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
-import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey } from "./security";
+import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
+import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
 test("TOTP recovery checks the durable per-account quota as well as the request quota", async (context) => {
@@ -74,6 +74,49 @@ test("TOTP recovery checks the durable per-account quota as well as the request 
   assert.deepEqual(lookedUp, [ownerHash, requestHash], "the account and request buckets are both checked for a bound recovery");
   assert.equal(rows.get(ownerHash)?.attempts, 5, "an exhausted durable account bucket remains at its cap");
   assert.equal(rows.get(requestHash)?.attempts, 1, "the existing request-level quota remains active");
+});
+
+test("modern recovery email proof expires while waiting for the User lock", async (context) => {
+  const requestAt = new Date("2026-11-17T12:00:00.000Z");
+  const expiresAt = new Date(requestAt.getTime() + 1_000);
+  let afterLock = requestAt;
+  let rateLimitReads = 0;
+  const userId = "modern-recovery-expiry-owner";
+  const email = "modern-recovery-expiry@integration.invalid";
+  const requestId = generateRecoveryPublicRequestId();
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const code = "123456";
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
+  const row = {
+    id: requestId, userId, purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
+    recoveryProofs: ["EMAIL"], recoveryAdminReview: false, expiresAt,
+    emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    emailChallengeHash: hashSecurityCode(code, testEnv), emailVerifiedAt: null,
+    recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null, reviewedByUserId: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+  };
+  const original = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(original);
+  const tx = {
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      if (strings.join("").includes('FROM "User"')) {
+        afterLock = new Date(expiresAt.getTime() + 1_000);
+        return [{ id: userId }];
+      }
+      return [];
+    },
+    accountRecoveryRequest: { findUnique: async () => row },
+    loginRateLimit: { findUnique: async () => { rateLimitReads++; return null; } }
+  } as unknown as Prisma.TransactionClient;
+  Object.defineProperty(prisma, "$transaction", {
+    ...original, value: async (operation: (transaction: Prisma.TransactionClient) => Promise<unknown>) => operation(tx)
+  });
+  context.after(() => Object.defineProperty(prisma, "$transaction", original));
+
+  await assert.rejects(verifyMultiMethodRecoveryEmail(requestId, requestKey, browserToken, code, "USER", () => afterLock));
+  assert.equal(rateLimitReads, 0, "an expired browser-bound proof must be rejected before charging verification budgets");
 });
 
 test("recovery retention fails closed on revoked factor, but surfaces an indeterminate database read", async (context) => {

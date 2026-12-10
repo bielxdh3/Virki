@@ -144,3 +144,78 @@ test("legacy mailbox verification cannot expire a pending strong proof or approv
   assert.equal(emailProofWrites, 1, "ordinary legacy email verification still works");
   assert.equal(expiredSiblingWrites, 1, "ordinary legacy sibling clean-up still executes");
 });
+
+test("legacy mailbox verification expires while waiting for the User lock", async t => {
+  const requestAt = new Date("2026-11-17T12:00:00.000Z");
+  const expiresAt = new Date(requestAt.getTime() + 1_000);
+  let afterLock = requestAt;
+  let rateLimitReads = 0;
+  const email = "legacy-expiry@example.invalid";
+  const owner = { id: "owner-legacy-expiry", email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" };
+  const key = "R".repeat(32);
+  const code = "123456";
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
+  const requestId = "legacy-expiry-request";
+  const recovery = {
+    id: requestId, userId: owner.id, requestKeyHash: hashRecoveryRequestKey(key),
+    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode(code, testEnv),
+    status: "PENDING", emailVerifiedAt: null, expiresAt,
+    recoveryProofs: [], recoveryBrowserHash: null, user: owner
+  };
+  const original = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(original);
+  const transaction = {
+    $queryRaw: async () => {
+      afterLock = new Date(expiresAt.getTime() + 1_000);
+      return [{ id: owner.id }];
+    },
+    accountRecoveryRequest: { findUnique: async () => recovery },
+    loginRateLimit: { findUnique: async () => { rateLimitReads++; return null; } }
+  } as unknown as Prisma.TransactionClient;
+  Object.defineProperty(prisma, "$transaction", { ...original, value: async (run: (tx: Prisma.TransactionClient) => Promise<unknown>) => run(transaction) });
+  t.after(() => Object.defineProperty(prisma, "$transaction", original));
+
+  await assert.rejects(verifyAccountRecoveryEmail(requestId, key, code, () => afterLock, "USER"));
+  assert.equal(rateLimitReads, 0, "expired recovery proof must stop before consuming verification budgets");
+});
+
+test("legacy recovery cooldown uses the time sampled after the User lock", async t => {
+  const requestAt = new Date("2026-11-17T12:00:00.000Z");
+  let afterLock = requestAt;
+  let creates = 0;
+  const email = "legacy-cooldown@example.invalid";
+  const owner = { id: "owner-legacy-cooldown", email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE", displayName: "Owner" };
+  const previousEnv = { nodeEnv: process.env.NODE_ENV, portalUrl: process.env.VIRKI_PORTAL_URL };
+  const originalFind = Object.getOwnPropertyDescriptor(prisma.user, "findUnique");
+  const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(originalFind && originalTransaction);
+  process.env.NODE_ENV = "test";
+  process.env.VIRKI_PORTAL_URL = "https://portal.biel.dev.br";
+  const tx = {
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      if (strings.join("").includes('FROM "User"')) {
+        afterLock = new Date(requestAt.getTime() + 20_000);
+        return [{ id: owner.id }];
+      }
+      return [];
+    },
+    loginRateLimit: { findUnique: async () => null, create: async () => ({}) },
+    accountRecoveryRequest: {
+      findFirst: async ({ orderBy }: { orderBy?: unknown }) => orderBy ? { createdAt: new Date(requestAt.getTime() - 50_000) } : null,
+      create: async () => { creates++; return { id: "new-recovery" }; }
+    }
+  } as unknown as Prisma.TransactionClient;
+  Object.defineProperty(prisma.user, "findUnique", { ...originalFind, value: async () => owner });
+  Object.defineProperty(prisma, "$transaction", { ...originalTransaction, value: async (run: (client: Prisma.TransactionClient) => Promise<unknown>) => run(tx) });
+  t.after(() => {
+    Object.defineProperty(prisma.user, "findUnique", originalFind);
+    Object.defineProperty(prisma, "$transaction", originalTransaction);
+    if (previousEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousEnv.nodeEnv;
+    if (previousEnv.portalUrl === undefined) delete process.env.VIRKI_PORTAL_URL;
+    else process.env.VIRKI_PORTAL_URL = previousEnv.portalUrl;
+  });
+
+  await assert.rejects(requestAccountRecovery(email, "pt-BR", () => afterLock));
+  assert.equal(creates, 1, "cooldown elapsed before the account lock was acquired, so the request may proceed");
+});
