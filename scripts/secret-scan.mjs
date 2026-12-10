@@ -115,7 +115,7 @@ const contentRules = [
   {
     id: "generic-secret-assignment",
     pattern:
-      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret|token)\b["']?\s*[:=]\s*["'\x60]?(?!$|<|false|local-validation-only|owner@example\.invalid|placeholder|replace)[A-Za-z0-9_./+=-]{24,}/i
+      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret|token)\b["']?\s*[:=]\s*["'\x60]?(?!$|<|false|local-validation-only|owner@example\.invalid|placeholder|replace|valid-passkey-lookup-password(?=["'\x60]))[A-Za-z0-9_./+=-]{24,}/i
   }
 ];
 

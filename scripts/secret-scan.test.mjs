@@ -239,3 +239,34 @@ test("introduced-history scan catches a synthetic secret removed before the PR h
     rmSync(repository, { recursive: true, force: true });
   }
 });
+
+test("introduced-history scan allows the known passkey test fixture only as an exact placeholder", () => {
+  const repository = mkdtempSync(path.join(tmpdir(), "virki-secret-history-fixture-"));
+
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: repository });
+    writeFileSync(path.join(repository, "safe.txt"), "Safe base fixture.\n");
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "base"], { cwd: repository });
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+
+    writeFileSync(path.join(repository, "passkeys.test.ts"), 'const password = "valid-passkey-lookup-password";\n');
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "known test placeholder"], { cwd: repository });
+    const placeholderHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    const placeholderResult = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${placeholderHead}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(placeholderResult.status, 0, placeholderResult.stderr);
+
+    const extendedValue = ["valid-passkey-lookup-password", "extended"].join("-");
+    writeFileSync(path.join(repository, "passkeys.test.ts"), `const password = "${extendedValue}";\n`);
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "extended password value"], { cwd: repository });
+    const extendedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    const extendedResult = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${extendedHead}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(extendedResult.status, 1);
+    assert.match(extendedResult.stderr, /passkeys\.test\.ts:1 generic-secret-assignment/u);
+    assert.doesNotMatch(`${extendedResult.stdout}${extendedResult.stderr}`, /valid-passkey-lookup-password/u);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
