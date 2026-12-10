@@ -131,6 +131,10 @@ const allowedPlaceholderValues = new Set([
   "replace-with-local-secret",
   "change-me-in-your-local-env"
 ]);
+const publishedSyntheticDatabaseFixtureLines = new Set([
+  ["const runtimeDatabaseUrl = `postgresql:", "/", "/virki_runtime:", '${"c".repeat(64)}', "@database:5432/virki_validation`;"].join(""),
+  ["const goodUrl = `postgresql:", "/", "/virki_migrator:", '${"c".repeat(64)}', "@database:5432/virki_validation?schema=public`;"].join("")
+]);
 
 const findings = [];
 
@@ -339,13 +343,18 @@ function scanLine(filePath, lineNumber, line) {
 
   const databaseUrlMatches = [...line.matchAll(databaseUrlPattern)];
 
-  if (databaseUrlMatches.some((match) => !isAllowedPlaceholder(match[2]))) {
+  if (databaseUrlMatches.some((match) => !isAllowedPlaceholder(match[2])) && !isAllowedPublishedSyntheticDatabaseFixture(filePath, line)) {
     findings.push({
       file: filePath,
       line: lineNumber,
       rule: "database-url-with-password"
     });
   }
+}
+
+function isAllowedPublishedSyntheticDatabaseFixture(filePath, line) {
+  return filePath.replaceAll("\\", "/") === "scripts/disposable-docker-session.test.mjs" &&
+    publishedSyntheticDatabaseFixtureLines.has(line);
 }
 
 function isAllowedPlaceholder(value) {

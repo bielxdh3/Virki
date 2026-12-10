@@ -270,3 +270,49 @@ test("introduced-history scan allows the known passkey test fixture only as an e
     rmSync(repository, { recursive: true, force: true });
   }
 });
+
+test("introduced-history scan allows only the two published synthetic database fixtures", () => {
+  const repository = mkdtempSync(path.join(tmpdir(), "virki-secret-history-db-fixture-"));
+  const databaseScheme = ["postgresql:", "/", "/"].join("");
+  const repeatedPassword = '${"c".repeat(64)}';
+  const fixtureLines = (host = "database") => [
+    "const runtimeDatabaseUrl = `" + databaseScheme + "virki_runtime:" + repeatedPassword + "@" + host + ":5432/virki_validation`;",
+    "const goodUrl = `" + databaseScheme + "virki_migrator:" + repeatedPassword + "@" + host + ":5432/virki_validation?schema=public`;"
+  ].join("\n") + "\n";
+
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: repository });
+    writeFileSync(path.join(repository, "safe.txt"), "Safe base fixture.\n");
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "base"], { cwd: repository });
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+
+    const fixturePath = path.join(repository, "scripts", "disposable-docker-session.test.mjs");
+    mkdirSync(path.dirname(fixturePath), { recursive: true });
+    writeFileSync(fixturePath, fixtureLines());
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "published synthetic fixtures"], { cwd: repository });
+    let head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    let result = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${head}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+
+    writeFileSync(path.join(repository, "other-fixture.mjs"), fixtureLines());
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "duplicate fixtures elsewhere"], { cwd: repository });
+    head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    result = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${head}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /other-fixture\.mjs:1 database-url-with-password/u);
+
+    writeFileSync(fixturePath, fixtureLines("other-database"));
+    execFileSync("git", ["-c", "core.autocrlf=false", "add", "."], { cwd: repository });
+    execFileSync("git", ["-c", "user.name=Secret Scan Test", "-c", "user.email=secret-scan@example.invalid", "commit", "--quiet", "-m", "alter fixture host"], { cwd: repository });
+    head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).trim();
+    result = spawnSync(process.execPath, [scannerPath, "--introduced-range", `${base}..${head}`], { cwd: repository, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /scripts\/disposable-docker-session\.test\.mjs:1 database-url-with-password/u);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /c{24,}/u);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
+});
