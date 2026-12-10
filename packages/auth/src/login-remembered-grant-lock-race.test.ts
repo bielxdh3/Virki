@@ -80,10 +80,11 @@ test("email login proof expires while waiting for the User lock", async (context
   let rateLimitReads = 0;
   const email = "login-time@example.invalid";
   const token = generateDeviceToken();
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
   const challenge = {
     id: "challenge", userId: "login-time-user", deviceIdHash: hashDeviceToken(token),
-    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode("123456"),
-    codeHash: hashSecurityCode("123456"), requiresTotp: false, factorChoice: "EMAIL",
+    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode("123456", testEnv),
+    codeHash: hashSecurityCode("123456", testEnv), requiresTotp: false, factorChoice: "EMAIL",
     status: "PENDING", expiresAt, consumedAt: null,
     user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE", secondFactorMethod: "EMAIL", totpFactor: null }
   };

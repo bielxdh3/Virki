@@ -154,10 +154,11 @@ test("legacy mailbox verification expires while waiting for the User lock", asyn
   const owner = { id: "owner-legacy-expiry", email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" };
   const key = "R".repeat(32);
   const code = "123456";
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
   const requestId = "legacy-expiry-request";
   const recovery = {
     id: requestId, userId: owner.id, requestKeyHash: hashRecoveryRequestKey(key),
-    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode(code),
+    emailAddressHash: hashEmailAddress(email), emailChallengeHash: hashSecurityCode(code, testEnv),
     status: "PENDING", emailVerifiedAt: null, expiresAt,
     recoveryProofs: [], recoveryBrowserHash: null, user: owner
   };

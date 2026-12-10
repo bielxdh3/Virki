@@ -87,12 +87,13 @@ test("modern recovery email proof expires while waiting for the User lock", asyn
   const requestKey = randomBytes(24).toString("base64url");
   const browserToken = randomBytes(32).toString("base64url");
   const code = "123456";
+  const testEnv: NodeJS.ProcessEnv = { NODE_ENV: "test" };
   const row = {
     id: requestId, userId, purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
     recoveryProofs: ["EMAIL"], recoveryAdminReview: false, expiresAt,
     emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
     recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
-    emailChallengeHash: hashSecurityCode(code), emailVerifiedAt: null,
+    emailChallengeHash: hashSecurityCode(code, testEnv), emailVerifiedAt: null,
     recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null, reviewedByUserId: null,
     user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
   };
