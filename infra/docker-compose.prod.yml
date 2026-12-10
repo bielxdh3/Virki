@@ -16,6 +16,7 @@ services:
     ports:
       - "127.0.0.1:${PUBLIC_SITE_PORT:-3000}:3000"
     command: npm run start --workspace @virki/public-site
+    networks: [ingress]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -70,6 +71,7 @@ services:
     ports:
       - "127.0.0.1:${HUB_PORT:-3001}:3001"
     command: npm run start --workspace @virki/hub
+    networks: [default, ingress]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -100,6 +102,7 @@ services:
       VIRKI_RATE_LIMIT_HASH_SECRET: ${VIRKI_RATE_LIMIT_HASH_SECRET:?VIRKI_RATE_LIMIT_HASH_SECRET must be set in local .env}
       OIDC_ISSUER_PORT: 3003
     command: npm run start --workspace @virki/issuer
+    networks: [default, ingress]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/.well-known/openid-configuration').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -124,6 +127,7 @@ services:
       postgres:
         condition: service_healthy
     command: npm run prisma:migrate:deploy
+    networks: [default]
 
   first-admin-bootstrap:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
@@ -141,6 +145,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
       VIRKI_AUDIT_HASH_SECRET: ${VIRKI_AUDIT_HASH_SECRET:?VIRKI_AUDIT_HASH_SECRET must be set in local .env}
     command: npm run bootstrap:first-admin --workspace @virki/auth
+    networks: [default]
 
   session-cleanup:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
@@ -161,6 +166,7 @@ services:
       SESSION_CLEANUP_INTERVAL_SECONDS: ${SESSION_CLEANUP_INTERVAL_SECONDS:-3600}
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-180}
     command: ["sh", "-c", "while true; do npm run sessions:cleanup --workspace @virki/auth || exit 1; sleep \"$${SESSION_CLEANUP_INTERVAL_SECONDS:-3600}\"; done"]
+    networks: [default]
 
   audit-maintenance:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
@@ -180,6 +186,7 @@ services:
       DATABASE_URL: ${AUDIT_MAINTENANCE_DATABASE_URL:?AUDIT_MAINTENANCE_DATABASE_URL must be set in local .env}
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-180}
     command: ["sh", "-c", "while true; do npm run audit:cleanup --workspace @virki/auth || exit 1; sleep 86400; done"]
+    networks: [default]
 
   email-worker:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
@@ -208,6 +215,7 @@ services:
       VIRKI_EMAIL_FROM: ${VIRKI_EMAIL_FROM:-}
       VIRKI_EMAIL_REPLY_TO: ${VIRKI_EMAIL_REPLY_TO:-}
     command: npm run email:worker --workspace @virki/auth
+    networks: [default]
 
   postgres:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -230,6 +238,13 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: [default]
 
 volumes:
   virki_postgres_data:
+
+networks:
+  default:
+    driver: bridge
+  ingress:
+    driver: bridge

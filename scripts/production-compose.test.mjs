@@ -28,6 +28,31 @@ function environmentKeys(block) {
   return [...match[1].matchAll(/^ {6}([A-Z][A-Z0-9_]*):/gmu)].map((entry) => entry[1]).sort();
 }
 
+function serviceNetworks(compose, service) {
+  const match = serviceBlock(compose, service).match(/^ {4}networks:\s*\[([^\]]+)\]/mu);
+  assert.ok(match, `Missing explicit network membership for ${service}`);
+  return match[1].split(",").map((network) => network.trim()).sort();
+}
+
+test("ingress reaches application services without joining the database network", () => {
+  for (const [name, compose] of [["production", productionCompose], ["development", developmentCompose]]) {
+    assert.deepEqual(serviceNetworks(compose, "public-site"), ["ingress"], `${name} public site is ingress-only`);
+    assert.deepEqual(serviceNetworks(compose, "hub"), ["default", "ingress"], `${name} Hub serves ingress and reaches PostgreSQL`);
+    assert.deepEqual(serviceNetworks(compose, "oidc-issuer"), ["default", "ingress"], `${name} issuer serves ingress and reaches PostgreSQL`);
+    assert.deepEqual(serviceNetworks(compose, "postgres"), ["default"], `${name} PostgreSQL is app-only`);
+  }
+
+  for (const service of ["migrate", "first-admin-bootstrap", "session-cleanup", "audit-maintenance", "email-worker"]) {
+    assert.deepEqual(serviceNetworks(productionCompose, service), ["default"], `${service} needs PostgreSQL without ingress access`);
+  }
+  assert.deepEqual(serviceNetworks(cloudflareCompose, "cloudflared"), ["ingress"], "the tunnel reaches apps without database access");
+  for (const compose of [productionCompose, developmentCompose]) {
+    const normalized = compose.replace(/\r\n/gu, "\n");
+    assert.match(normalized, /^networks:\n  default:\n/mu);
+    assert.match(normalized, /^  ingress:\n/mu);
+  }
+});
+
 test("production exposes only the public site and loopback application surfaces", () => {
   for (const service of ["public-site", "hub"]) {
     assert.match(serviceBlock(productionCompose, service), /127\.0\.0\.1:/u);
@@ -352,14 +377,15 @@ test("production application, maintenance, and migration services run non-root w
   assert.match(imageAssertion, /"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true"/u);
 });
 
-test("oidc-issuer is reachable only on the internal Compose network", () => {
+test("oidc-issuer has private database access and no published port", () => {
   for (const [name, compose] of [["production", productionCompose], ["development", developmentCompose]]) {
     const issuer = serviceBlock(compose, "oidc-issuer");
     assert.doesNotMatch(issuer, /^\s{4}ports:/mu, `${name} issuer must not publish ports`);
-    assert.doesNotMatch(issuer, /^\s{4}(?:expose|network_mode|networks):/mu, `${name} issuer must stay on the default internal network`);
+    assert.deepEqual(serviceNetworks(compose, "oidc-issuer"), ["default", "ingress"]);
     assert.doesNotMatch(issuer, /VIRKI_OIDC_BIND_ADDRESS/u);
   }
   assert.match(productionCompose, /VIRKI_OIDC_PROXY_URL:\s*http:\/\/oidc-issuer:3003/u);
+  assert.deepEqual(serviceNetworks(cloudflareCompose, "cloudflared"), ["ingress"]);
   assert.doesNotMatch(cloudflareCompose, /^\s{4}ports:/mu);
 });
 
