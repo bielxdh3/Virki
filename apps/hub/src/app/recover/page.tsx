@@ -9,7 +9,7 @@ import { getSurface, requestHost } from "../../lib/surface";
 import { RECOVERY_COOKIE_NAME } from "../../lib/recovery";
 import {
   openRecoveryAction, requestAdministrativeRecoveryAction, requestRecoveryAction, resumeProvenRecoveryAction,
-  startSelectedRecoveryPasskeyAction, verifySelectedRecoveryEmailAction, verifySelectedRecoveryPasskeyAction,
+  startSelectedRecoveryPasskeyAction, verifySelectedRecoveryCodeAction, verifySelectedRecoveryEmailAction, verifySelectedRecoveryPasskeyAction,
   verifySelectedRecoveryTotpAction
 } from "./actions";
 import { RecoveryCompletionForm } from "./recovery-completion-form";
@@ -49,7 +49,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
   const multiState = params?.requestId && requestKey && browserToken && recoveryPolicy
     ? await getMultiMethodRecoveryState(params.requestId, requestKey, browserToken, expectedRole, recoveryPolicy).catch(() => ({
         status: "PENDING" as const, proofs: recoveryPolicy.proofs, adminReview: recoveryPolicy.adminReview,
-        emailVerified: false, passkeyVerified: false, totpVerified: false,
+        emailVerified: false, passkeyVerified: false, totpVerified: false, recoveryCodeVerified: false,
         newMailboxRequired: !recoveryPolicy.proofs.includes("EMAIL"), newMailboxChallengeSent: false, newMailboxVerified: false
       }))
     : null;
@@ -63,12 +63,12 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
   // ADMIN credentials are enrolled separately under the hub relying party.
   const passkeysAvailable = passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, expectedRole);
   const availableMethods: RecoveryRequestMethod[] = expectedRole === "USER"
-    ? ["TOTP_EMAIL",
+    ? ["RECOVERY_CODE", "TOTP_EMAIL",
       ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN", "EMAIL_ADMIN"] as const : []),
+      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
       ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])]
-    : ["TOTP_EMAIL", ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN", "EMAIL_ADMIN"] as const : []),
+    : ["RECOVERY_CODE", "TOTP_EMAIL", ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
+      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
       ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])];
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
   const now = new Date();
@@ -155,6 +155,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
           needsAdminReview={multiState.adminReview} adminReviewed={false}
           verifyEmailAction={verifySelectedRecoveryEmailAction}
           verifyTotpAction={verifySelectedRecoveryTotpAction}
+          verifyRecoveryCodeAction={verifySelectedRecoveryCodeAction}
           startPasskeyAction={startSelectedRecoveryPasskeyAction}
           verifyPasskeyAction={verifySelectedRecoveryPasskeyAction}
         /> : null}

@@ -15,7 +15,9 @@ import { getCurrentSession } from "../../../lib/auth";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../lib/cloudflare-access";
 import { getSurface, hasSameOrigin } from "../../../lib/surface";
 import { PASSWORD_INPUT_MAX_LENGTH, readActionFormString, readBoundedFormString } from "../../../lib/action-input-limits";
-import { completeRecoveryEmailRebind, isRecoveryEmailRebindSession, startRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
+import { completeRecoveryEmailRebind, finalizeRecoveryEmailChange, getRecoveryEmailChangeSettings, isRecoveryEmailRebindSession, setRecoveryEmailChangeDelay, startRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
+import { getAdminMfaState } from "../../../lib/admin-mfa-state";
+import { isAdminMfaBootstrapAllowed, isAdminMfaEnrollmentSession, isAdminMfaProofSatisfied } from "../../../lib/admin-policy";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
 
@@ -67,8 +69,8 @@ export async function startTotpAction(_state: AccountSecurityState, formData: Fo
   }
   try {
     await consumeSecurityProofAttempt(session.user.id);
-    const user = await prisma.user.findUnique({ where: { id: session.user.id }, select: { email: true, passwordHash: true, isActive: true } });
-    if (!user?.isActive || !user.passwordHash || !await verifyPassword(user.passwordHash, password)) throw new Error("Rejected.");
+    const user = await prisma.user.findUnique({ where: { id: session.user.id }, select: { email: true, emailVerifiedAt: true, passwordHash: true, isActive: true } });
+    if (!user?.isActive || (session.user.role === "ADMIN" && !user.emailVerifiedAt) || !user.passwordHash || !await verifyPassword(user.passwordHash, password)) throw new Error("Rejected.");
     const enrollment = await startTotpEnrollment(session.user.id, user.email, securityMutationSession(session));
     revalidatePath("/account/security");
     return { status: "started", secret: enrollment.secret };
@@ -208,8 +210,45 @@ export async function getAccountSecurityData() {
     prisma.session.findMany({ where: { userId: session.user.id, id: { not: session.id }, revokedAt: null, expiresAt: { gt: now } }, select: { id: true, createdAt: true, expiresAt: true }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 49 }),
     prisma.session.count({ where: { userId: session.user.id, id: { not: session.id }, revokedAt: null, expiresAt: { gt: now } } })
   ]);
+  const recoveryEmailChange = await getRecoveryEmailChangeSettings(session.user.id);
   const sessions = [{ id: session.id, createdAt: session.createdAt, expiresAt: session.expiresAt }, ...otherSessions];
-  return { session, state, devices, sessions, otherSessionCount };
+  const adminReady = session.user.role === "ADMIN" ? await adminMfaReady(session.user.id) : false;
+  const adminSessionReady = session.user.role === "ADMIN" ? await adminMfaReady(session.user.id, session.authenticationMethods) : false;
+  const adminEnrollmentOnly = session.user.role === "ADMIN" && (!adminReady || !adminSessionReady || isAdminMfaEnrollmentSession(session.authenticationMethods));
+  return { session, state, devices, sessions, otherSessionCount, recoveryEmailChange, adminReady, adminSessionReady, adminEnrollmentOnly };
+}
+
+export async function updateRecoveryEmailChangeDelayAction(formData: FormData): Promise<void> {
+  return withHubAuditRequest(async () => {
+    const session = await requireAccountMutation(formData, "account-recovery-email-delay");
+    const delayHours = Number(read(formData, "delayHours"));
+    if (delayHours !== 24 && delayHours !== 48 && delayHours !== 72) {
+      await recordSecurityDenial(await headers(), "account-recovery-email-delay", "rejected", session);
+      redirect("/account/security?error=email-delay");
+    }
+    try {
+      await setRecoveryEmailChangeDelay(session.user.id, delayHours);
+    } catch {
+      await recordSecurityDenial(await headers(), "account-recovery-email-delay", "rejected", session);
+      redirect("/account/security?error=email-delay");
+    }
+    revalidatePath("/account/security");
+    redirect("/account/security?status=email-delay");
+  });
+}
+
+export async function finalizeRecoveryEmailChangeAction(formData: FormData): Promise<void> {
+  return withHubAuditRequest(async () => {
+    const session = await requireAccountMutation(formData, "account-recovery-email-change-finalize");
+    try {
+      await finalizeRecoveryEmailChange(session);
+    } catch {
+      await recordSecurityDenial(await headers(), "account-recovery-email-change-finalize", "rejected", session);
+      redirect("/account/security?error=email-change");
+    }
+    (await cookies()).delete(SESSION_COOKIE_NAME);
+    redirect("/login?emailChange=complete");
+  });
 }
 
 async function requireAccountMutation(formData: FormData, source: string) {
@@ -222,7 +261,38 @@ async function requireAccountMutation(formData: FormData, source: string) {
   const session = await getCurrentSession();
   if (!session) { await recordSecurityDenial(requestHeaders, source, "role"); forbidden(); }
   if ((surface === "hub" && session.user.role !== "ADMIN") || (surface === "portal" && session.user.role !== "USER")) { await recordSecurityDenial(requestHeaders, source, "role", session); forbidden(); }
+  if (surface === "hub" && session.user.role === "ADMIN") {
+    const factorState = await getAdminMfaState(session.user.id);
+    const factorReady = factorState.ready;
+    const ready = factorReady && isAdminMfaProofSatisfied(factorState, session.authenticationMethods);
+    const enrollmentSession = isAdminMfaEnrollmentSession(session.authenticationMethods);
+    const enrollmentAction = (source === "account-totp-start" || source === "account-totp-confirm") &&
+      isAdminMfaBootstrapAllowed(factorState, session.authenticationMethods);
+    const finishAction = source === "admin-mfa-enrollment-finish" && factorReady && enrollmentSession;
+    const recoveryEmailFinalize = source === "account-recovery-email-change-finalize" && session.authenticationMethods.includes("recovery");
+    if ((!ready || enrollmentSession) && !enrollmentAction && !finishAction && !recoveryEmailFinalize) {
+      await recordSecurityDenial(requestHeaders, source, "mfa", session);
+      forbidden();
+    }
+  }
   return session;
+}
+
+export async function finishAdminMfaEnrollmentAction(formData: FormData): Promise<void> {
+  return withHubAuditRequest(async () => {
+    const session = await requireAccountMutation(formData, "admin-mfa-enrollment-finish");
+    if (session.user.role !== "ADMIN" || !session.authenticationMethods.includes("admin-enrollment") || !await adminMfaReady(session.user.id)) {
+      await recordSecurityDenial(await headers(), "admin-mfa-enrollment-finish", "rejected", session);
+      redirect("/account/security?adminEnrollment=1");
+    }
+    await prisma.$transaction(async tx => {
+      const revoked = await tx.session.updateMany({ where: { id: session.id, userId: session.user.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } });
+      if (revoked.count !== 1) throw new Error("Rejected.");
+      await writeAuditLogInTransaction(tx, { eventType: "ADMIN_MFA_BOOTSTRAP_COMPLETED", result: "SUCCESS", actorUserId: session.user.id, actorRole: "ADMIN", resource: "identity.2fa", message: "ADMIN email verification and factor enrollment completed; a fresh login is required." });
+    });
+    (await cookies()).delete(SESSION_COOKIE_NAME);
+    redirect("/login?adminMfa=ready");
+  });
 }
 
 function securityMutationSession(session: { id: string; user: { role: string } }): SecurityMutationSession {

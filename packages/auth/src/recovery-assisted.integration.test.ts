@@ -11,11 +11,11 @@ import { prisma } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
 import { hashPassword, verifyPassword } from "./index";
 import {
-  finishRecoveryPasskeyAssertion, startMultiMethodRecovery, startRecoveryNewMailbox,
-  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail,
+  finishRecoveryPasskeyAssertion, normalizeRecoveryPolicy, startMultiMethodRecovery, startRecoveryNewMailbox,
+  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode, verifyMultiMethodRecoveryEmail,
   verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox
 } from "./recovery-methods";
-import { approveAccountRecovery, consumeApprovedAccountRecovery, createTotpSecret } from "./security";
+import { approveAccountRecovery, consumeApprovedAccountRecovery, createTotpSecret, hashRecoveryCode } from "./security";
 
 after(() => prisma.$disconnect());
 
@@ -93,38 +93,53 @@ async function unchangedOwner(ownerId: string, originalEmail: string, originalHa
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } })).status, "APPROVED");
 }
 
-test("PG18 EMAIL_ADMIN: verified old inbox plus elevated other ADMIN resets USER without replacement mailbox", assistedOptions, async () => {
-  await assertDedicatedPg18();
-  const owner = await createTestUser({ label: "assisted-email-user" });
-  const reviewer = await createTestUser({ role: "ADMIN", label: "assisted-email-reviewer" });
-  const { sessionId } = await seedAdminSessionWithElevation(reviewer.id, "ACCOUNT_STATE_CHANGE");
-  const selected = { proofs: ["EMAIL" as const], adminReview: true };
-  const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", new Date(), isolatedSource());
-  assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: request.requestId } }), 1);
+test("PG18 EMAIL_ADMIN: email-only assisted recovery is rejected by the fixed policy", () => {
+  assert.equal(normalizeRecoveryPolicy({ proofs: ["EMAIL"], adminReview: true }), null);
+});
 
-  await assert.rejects(approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, request.requestId),
-    "administrator cannot approve before the independent email proof");
-  await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken,
-    await latestCode(owner.email, "ACCOUNT_RECOVERY"), "USER");
-  const withoutElevation = await prisma.session.create({ data: {
-    userId: reviewer.id, tokenHash: randomBytes(32).toString("base64url"),
-    expiresAt: new Date(Date.now() + 3_600_000)
-  } });
-  await assert.rejects(approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, withoutElevation.id, request.requestId),
-    "ADMIN role alone cannot substitute active scope elevation");
-  const demoted = await createTestUser({ role: "ADMIN", label: "assisted-email-demoted-reviewer" });
-  const { sessionId: demotedSession } = await seedAdminSessionWithElevation(demoted.id, "ACCOUNT_STATE_CHANGE");
-  await prisma.user.update({ where: { id: demoted.id }, data: { role: "USER" } });
-  await assert.rejects(approveAccountRecovery({ id: demoted.id, role: "ADMIN" }, demotedSession, request.requestId),
-    "a reviewer demoted after elevation cannot authorize recovery");
-  await approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, request.requestId);
-  const resetPassword = "assisted-email-other-admin-normal-login";
-  const session = await consumeApprovedAccountRecovery(request.requestId, request.requestKey, resetPassword, new Date(), "USER", request.browserToken);
-  assert.ok(session, "approved browser-bound recovery creates a new bootstrap session");
-  const final = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
-  assert.equal(final.email, owner.email, "proving original email must never require a replacement mailbox");
-  assert.equal(await verifyPassword(final.passwordHash ?? "", resetPassword), true);
-  assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } })).status, "CONSUMED");
+test("PG18 RECOVERY_CODE: one-time code independently approves recovery without old-mailbox proof", assistedOptions, async () => {
+  await assertDedicatedPg18();
+  const owner = await createTestUser({ emailVerified: false, label: "assisted-recovery-code-owner" });
+  const recoveryCode = randomBytes(9).toString("hex").toUpperCase();
+  await prisma.recoveryCode.create({ data: { userId: owner.id, codeHash: hashRecoveryCode(recoveryCode) } });
+  const original = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { email: true, passwordHash: true, emailVerifiedAt: true } });
+  const request = await startMultiMethodRecovery(owner.email, "USER", { proofs: ["RECOVERY_CODE"], adminReview: false },
+    "pt-BR", new Date(), isolatedSource());
+  const started = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
+  assert.deepEqual(started.recoveryProofs, ["RECOVERY_CODE"]);
+  assert.equal(started.emailVerifiedAt, null, "the original mailbox is not treated as an independent proof");
+
+  await verifyMultiMethodRecoveryCode(request.requestId, request.requestKey, request.browserToken, recoveryCode, "USER");
+  const approved = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
+  assert.equal(approved.status, "APPROVED");
+  assert.equal(approved.emailVerifiedAt, null);
+  assert.ok(approved.recoveryCodeVerifiedAt);
+  assert.ok((await prisma.recoveryCode.findFirstOrThrow({ where: { userId: owner.id } })).usedAt);
+  await assert.rejects(verifyMultiMethodRecoveryCode(request.requestId, request.requestKey, request.browserToken, recoveryCode, "USER"),
+    "the recovery code cannot be replayed against the same request");
+
+  const nextPassword = "assisted-recovery-code-next-password";
+  await assert.rejects(consumeApprovedAccountRecovery(request.requestId, request.requestKey, nextPassword,
+    new Date(), "USER", request.browserToken), "a non-email proof still requires ownership of a replacement mailbox before reset");
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).passwordHash, original.passwordHash);
+
+  const replacement = uniqueEmail("assisted-code-replacement");
+  await startRecoveryNewMailbox(request.requestId, request.requestKey, request.browserToken, "USER", replacement);
+  await verifyRecoveryNewMailbox(request.requestId, request.requestKey, request.browserToken, "USER",
+    await latestCode(replacement, "RECOVERY_EMAIL_REBIND"));
+  assert.ok(await consumeApprovedAccountRecovery(request.requestId, request.requestKey, nextPassword,
+    new Date(), "USER", request.browserToken));
+  const recovered = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
+  assert.equal(recovered.email, original.email, "the new mailbox remains pending during the hold");
+  assert.equal(recovered.emailVerifiedAt, original.emailVerifiedAt,
+    "proof of a replacement inbox does not attest to the old mailbox");
+  assert.equal(await verifyPassword(recovered.passwordHash ?? "", nextPassword), true);
+  const pendingChange = await prisma.recoveryEmailChange.findFirstOrThrow({ where: { userId: owner.id } });
+  assert.equal(pendingChange.newEmail, replacement);
+  assert.ok(pendingChange.holdUntil.getTime() > pendingChange.createdAt.getTime());
+  assert.equal(await prisma.emailOutboxMessage.count({ where: {
+    recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+  } }), 1, "the previous mailbox receives the hold cancellation link");
 });
 
 test("PG18 TOTP_ADMIN: revoked reviewer cannot consume even after verified replacement inbox", assistedOptions, async () => {

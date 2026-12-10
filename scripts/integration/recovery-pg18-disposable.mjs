@@ -245,7 +245,7 @@ function runSuite(suite) {
 
 try {
   for (const suite of RECOVERY_PG18_SUITES) runSuite(suite);
-  console.log("PG18 RECOVERY REQUIRED GATE: 9 real PASS, 0 FAIL, 0 SKIP, both disposable containers removed.");
+  console.log("PG18 RECOVERY REQUIRED GATE: 10 real PASS, 0 FAIL, 0 SKIP, both disposable containers removed.");
 } catch (error) {
   console.error(error instanceof Error ? error.message : "Private PG18 recovery runner failed.");
   process.exitCode = 1;

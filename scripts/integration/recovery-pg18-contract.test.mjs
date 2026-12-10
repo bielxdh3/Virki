@@ -182,9 +182,9 @@ function tap(suite) {
     "# fail 0", "# cancelled 0", "# skipped 0", "# todo 0", "# duration_ms 123.4", ""].join("\n");
 }
 
-test("all nine specific PG18 tests have a distinct physical TAP contract", () => {
-  assert.deepEqual(RECOVERY_PG18_SUITES.map((suite) => suite.names.length), [5, 4]);
-  assert.equal(new Set(RECOVERY_PG18_SUITES.flatMap((suite) => suite.names)).size, 9);
+test("all ten specific PG18 tests have a distinct physical TAP contract", () => {
+  assert.deepEqual(RECOVERY_PG18_SUITES.map((suite) => suite.names.length), [5, 5]);
+  assert.equal(new Set(RECOVERY_PG18_SUITES.flatMap((suite) => suite.names)).size, 10);
   for (const suite of RECOVERY_PG18_SUITES) {
     const file = readFileSync(path.join(root, suite.file), "utf8");
     assert.equal((file.match(/^test\("PG18 /gmu) ?? []).length, suite.names.length,
@@ -441,11 +441,11 @@ function mockRun(scenario) {
   return { child, calls };
 }
 
-test("mocked runner proves two separate owned containers, databases and exact 5+4 real names", () => {
+test("mocked runner proves two separate owned containers, databases and exact 5+5 real names", () => {
   const { child, calls } = mockRun("ok");
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stdout, /9 real PASS, 0 FAIL, 0 SKIP/u);
+  assert.match(child.stdout, /10 real PASS, 0 FAIL, 0 SKIP/u);
   const started = calls.filter(x => x.action === "run");
   assert.equal(started.length, 2);
   assert.equal(new Set(started.map(x => x.owner)).size, 2);
@@ -474,7 +474,7 @@ test("Docker 29 lowercase absent proof still requires immutable ID cleanup and r
   assert.equal(lowercase.calls.filter((entry) => entry.action === "rm").length, 2);
   const unknown = mockRun("unknown-absence");
   assert.equal(unknown.child.status, 1, "permission denied is never confirmed removal");
-  assert.doesNotMatch(unknown.child.stdout, /9 real PASS/u);
+  assert.doesNotMatch(unknown.child.stdout, /10 real PASS/u);
   assert.equal(unknown.calls.filter((entry) => entry.action === "rm").length, 1);
 });
 
@@ -483,7 +483,7 @@ test("Docker cleanup requires one exact absence diagnostic without other output 
     const { child, calls } = mockRun(scenario);
     assert.equal(child.error, undefined, scenario);
     assert.equal(child.status, 1, scenario);
-    assert.doesNotMatch(child.stdout, /9 real PASS/u, scenario);
+    assert.doesNotMatch(child.stdout, /10 real PASS/u, scenario);
     assert.match(child.stderr, /Private PG18 cleanup uncertain \(removal-unconfirmed\)/u, scenario);
     assert.equal(calls.filter((entry) => entry.action === "rm").length, 1, scenario);
   }
@@ -500,7 +500,7 @@ test("Docker 29 cleanup accepts only one empty stdout newline with canonical mis
     const { child, calls } = mockRun(scenario);
     assert.equal(child.error, undefined, scenario);
     assert.equal(child.status, 0, scenario + ": " + child.stderr);
-    assert.match(child.stdout, /9 real PASS, 0 FAIL, 0 SKIP/u, scenario);
+    assert.match(child.stdout, /10 real PASS, 0 FAIL, 0 SKIP/u, scenario);
     assert.equal(calls.filter((entry) => entry.action === "rm").length, 2, scenario);
   }
   for (const scenario of ["docker29-stdout-double-lf", "docker29-stdout-mixed", "docker29-stdout-space"]) {
@@ -508,7 +508,7 @@ test("Docker 29 cleanup accepts only one empty stdout newline with canonical mis
     assert.equal(child.error, undefined, scenario);
     assert.equal(child.status, 1, scenario + ": contradicted stdout must block cleanup");
     assert.match(child.stderr, /Private PG18 cleanup uncertain \(removal-unconfirmed\)/u, scenario);
-    assert.doesNotMatch(child.stdout, /9 real PASS/u, scenario);
+    assert.doesNotMatch(child.stdout, /10 real PASS/u, scenario);
     assert.equal(calls.filter((entry) => entry.action === "rm").length, 1, scenario);
   }
 });
@@ -520,7 +520,7 @@ test("mocked runner rejects every missing/false-green summary and safely cleans 
     const { child, calls } = mockRun(scenario);
     assert.equal(child.error, undefined, scenario);
     assert.equal(child.status, 1, scenario);
-    assert.doesNotMatch(child.stdout, /9 real PASS/u, scenario);
+    assert.doesNotMatch(child.stdout, /10 real PASS/u, scenario);
     assert.equal(calls.filter(x => x.action === "run").length,
       scenario === "second-skip" ? 2 : ["pull-error", "bad-image-digest", "bad-image-id", "bad-platform"].includes(scenario) ? 0 : 1, scenario);
     assert.equal(calls.filter(x => x.action === "rm").length,
@@ -537,7 +537,7 @@ test("mocked runner rejects Docker identity spoofing, lost acknowledgments and c
     assert.equal(child.error, undefined, scenario);
     assert.equal(child.status, 1, scenario);
     assert.equal(calls.filter(x => x.action === "rm").length, removed, scenario);
-    assert.doesNotMatch(child.stdout, /9 real PASS/u, scenario);
+    assert.doesNotMatch(child.stdout, /10 real PASS/u, scenario);
     if (scenario === "zero-write") assert.equal(calls.filter(x => x.action === "run").length, 0);
   }
 });

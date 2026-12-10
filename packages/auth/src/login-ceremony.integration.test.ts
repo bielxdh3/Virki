@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
 import { hashOidcIdentifier } from "./oidc-secrets";
+import { hashSessionToken } from "./index";
 import {
   approveAccountRecovery,
   consumeApprovedAccountRecovery,
@@ -350,11 +351,16 @@ test("HTTP REGISTERED login still requires MFA for forced USER, ADMIN, and untru
   assert.equal(await prisma.session.count({ where: { userId: admin.id } }), 0);
 });
 
-test("an ADMIN never receives a remembered password-only session", integrationOptions, async () => {
-  const admin = await createTestUser({ role: "ADMIN", label: "login-admin-remember" });
+test("first ADMIN email login is restricted to verified MFA enrollment until a factor is set up", integrationOptions, async () => {
+  const admin = await createTestUser({ role: "ADMIN", emailVerified: false, label: "login-admin-remember" });
   const base = new Date();
   const { deviceToken, result } = await completeEmailLogin(admin.id, admin.email, base, "ADMIN");
   assert.ok(result.session);
+  assert.equal(result.adminMfaEnrollmentRequired, true);
+  const restricted = await prisma.session.findUniqueOrThrow({ where: { tokenHash: hashSessionToken(result.session!.token) } });
+  assert.deepEqual(restricted.authenticationMethods, ["pwd", "otp", "admin-enrollment"]);
+  assert.ok((await prisma.user.findUniqueOrThrow({ where: { id: admin.id } })).emailVerifiedAt,
+    "the email ceremony verifies the address before opening the restricted enrollment session");
 
   const again = await startLoginCeremony(admin.id, deviceToken, "pt-BR", new Date(base.getTime() + MINUTE), false, "ADMIN");
   assert.equal(again.kind, "CEREMONY");
