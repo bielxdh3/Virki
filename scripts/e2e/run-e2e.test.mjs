@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { Agent, createServer, request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -12,6 +13,14 @@ import { redactBrowserE2ELog } from "./redact-browser-e2e-log.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(scriptDirectory, "../..");
+
+test("OIDC issuer readiness probes provide a valid source for production quota checks", () => {
+  const globalSetupSource = readFileSync(resolve(scriptDirectory, "global-setup.mts"), "utf8");
+  assert.match(globalSetupSource, /const issuerReadinessHeaders = \{\s*"cf-connecting-ip": "127\.0\.0\.1"\s*\}/u);
+  assert.equal((globalSetupSource.match(/headers:\s*issuerReadinessHeaders/gu) ?? []).length, 2,
+    "both discovery and JWKS readiness requests must use the synthetic source address");
+  assert.equal(isIP("127.0.0.1"), 4);
+});
 
 test("RED→GREEN: Docker dependency bootstrap disconnects before private DB attachment", () => {
   const launcher = readFileSync(resolve(scriptDirectory, "run-isolated-linux-docker.ps1"), "utf8");

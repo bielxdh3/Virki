@@ -268,7 +268,11 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
   });
   replaceMethod(prisma, "$transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({
     $queryRaw: async () => [],
-    loginRateLimit: { findUnique: async () => null, create: async () => ({}) }
+    loginRateLimit: {
+      findUnique: async () => null,
+      create: async () => ({}),
+      deleteMany: async () => ({ count: 1 })
+    }
   }));
   replaceMethod(prisma, "passkeyCredential", { findMany: async () => {
     credentialReads++;
