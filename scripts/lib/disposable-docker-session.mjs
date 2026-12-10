@@ -138,6 +138,14 @@ export function createDisposableDockerSession({
       containers[1] === `virki-runtime-hub-${owner}` &&
       containers[2] === `virki-runtime-hub-native-${owner}` &&
       containers[3] === `virki-runtime-issuer-${owner}`;
+    const runtimeWithDatabase = kind === "runtime" && containers.length === 6 &&
+      network === `virki-runtime-${owner}` &&
+      containers[0] === `virki-runtime-public-${owner}` &&
+      containers[1] === `virki-runtime-hub-${owner}` &&
+      containers[2] === `virki-runtime-hub-native-${owner}` &&
+      containers[3] === `virki-runtime-issuer-${owner}` &&
+      containers[4] === `virki-runtime-db-${owner}` &&
+      containers[5] === `virki-runtime-migrator-${owner}`;
     const assertion = kind === "runtime" && containers.length === 1 &&
       network === `virki-image-assertion-unused-${owner}` &&
       containers[0] === `virki-image-assertion-${owner}`;
@@ -146,7 +154,7 @@ export function createDisposableDockerSession({
       containers[0] === `virki-migrator-db-${owner}` &&
       containers[1] === `virki-migrator-deploy-${owner}` &&
       containers[2] === `virki-migrator-status-${owner}`;
-    if (!UUID_V4.test(owner) || !(runtime || assertion || migration)) {
+    if (!UUID_V4.test(owner) || !(runtime || runtimeWithDatabase || assertion || migration)) {
       refuse("real Docker resource names must bind exactly to one disposable fixture owner");
     }
   }
@@ -248,7 +256,8 @@ export function createDisposableDockerSession({
   const acknowledgedStages = [];
   function verifyEnvironmentOverride(stage, options = {}) {
     if (options.env === undefined) {
-      if (["create-database", "run-deploy", "run-status"].includes(stage)) {
+      if (["create-database", "create-runtime-database", "run-deploy", "run-status",
+        "run-runtime-migrations"].includes(stage)) {
         refuse("missing scoped disposable database environment");
       }
       return;
@@ -259,9 +268,11 @@ export function createDisposableDockerSession({
     }
     const passwordKeys = ["POSTGRES_PASSWORD", "VIRKI_RUNTIME_DB_PASSWORD",
       "VIRKI_MIGRATOR_DB_PASSWORD", "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"];
-    const allowed = stage === "create-database"
+    const databaseStages = ["create-database", "create-runtime-database"];
+    const migrationStages = ["run-deploy", "run-status", "run-runtime-migrations"];
+    const allowed = databaseStages.includes(stage)
       ? new Set(["POSTGRES_USER", "POSTGRES_DB", ...passwordKeys])
-      : ["run-deploy", "run-status"].includes(stage)
+      : migrationStages.includes(stage)
         ? new Set(["MIGRATION_DATABASE_URL"])
         : new Set();
     for (const key of new Set([...Object.keys(env), ...Object.keys(supplied)])) {
@@ -269,16 +280,17 @@ export function createDisposableDockerSession({
         refuse("unreviewed Docker subprocess environment override");
       }
     }
-    if (stage === "create-database") {
+    if (databaseStages.includes(stage)) {
       if (supplied.POSTGRES_USER !== "virki_bootstrap" || supplied.POSTGRES_DB !== "virki_validation" ||
           passwordKeys.some((key) => !/^[a-f0-9]{64}$/u.test(supplied[key] ?? ""))) {
         refuse("disposable PostgreSQL environment does not match the fixture");
       }
-    } else if (["run-deploy", "run-status"].includes(stage)) {
+    } else if (migrationStages.includes(stage)) {
       let url;
       try { url = new URL(supplied.MIGRATION_DATABASE_URL); } catch { /* fail closed */ }
       if (url?.protocol !== "postgresql:" || url.username !== "virki_migrator" ||
-          !/^[a-f0-9]{64}$/u.test(url.password) || url.hostname !== `database-${owner}` ||
+          !/^[a-f0-9]{64}$/u.test(url.password) ||
+          url.hostname !== (stage === "run-runtime-migrations" ? "database" : `database-${owner}`) ||
           url.port !== "5432" || url.pathname !== "/virki_validation" ||
           url.search !== "?schema=public" || url.hash) {
         refuse("disposable migration database URL is not owner-local");
@@ -291,10 +303,13 @@ export function createDisposableDockerSession({
     if (cleanupStarted || !Array.isArray(args)) refuse("unreviewed public Docker read after cleanup or invalid arguments");
     const portRead = kind === "runtime" && args.length === 3 && args[0] === "port" &&
       ((args[1] === containers[0] && args[2] === "3000/tcp") ||
-        ((args[1] === containers[1] || (containers.length === 4 && args[1] === containers[2])) && args[2] === "3001/tcp"));
-    const readyArgs = ["exec", containers[0], "pg_isready", "-h", "127.0.0.1",
+        ((args[1] === containers[1] || ([4, 6].includes(containers.length) && args[1] === containers[2])) &&
+          args[2] === "3001/tcp"));
+    const databaseContainer = kind === "migrator" ? containers[0] :
+      kind === "runtime" && containers.length === 6 ? containers[4] : null;
+    const readyArgs = ["exec", databaseContainer, "pg_isready", "-h", "127.0.0.1",
       "-U", "virki_bootstrap", "-d", "virki_validation"];
-    const readyRead = kind === "migrator" && args.length === readyArgs.length &&
+    const readyRead = databaseContainer !== null && args.length === readyArgs.length &&
       args.every((value, index) => value === readyArgs[index]);
     if (!portRead && !readyRead) refuse("unreviewed public Docker read operation");
     verifyEnvironmentOverride("read", options);
@@ -307,6 +322,9 @@ export function createDisposableDockerSession({
     if (!cleanupOperation) {
       const order = kind === "migrator"
         ? ["create-network", "create-database", "run-deploy", "run-status"]
+        : containers.length === 6
+          ? ["create-network", "create-runtime-database", "run-runtime-migrations",
+            "create-public", "create-issuer", "create-hub", "create-native-hub"]
         : containers.length === 4
           ? ["create-network", "create-public", "create-issuer", "create-hub", "create-native-hub"]
           : containers.length === 3
@@ -324,7 +342,7 @@ export function createDisposableDockerSession({
     }
     if (!cleanupOperation) requireOwnedDisposableDockerMutation({ kind, owner, containers, network, stage, args });
     if (!cleanupOperation) verifyEnvironmentOverride(stage, options);
-    const initializerIdentity = !cleanupOperation && stage === "create-database"
+    const initializerIdentity = !cleanupOperation && ["create-database", "create-runtime-database"].includes(stage)
       ? verifyTrustedRoleSetup() : null;
     // Persist intent before invoking Docker; a lost ACK must never become PASS.
     persist("MUTATION_PENDING", stage);

@@ -482,6 +482,20 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.doesNotMatch(workflow, /uses: actions\/(?:checkout|setup-node)@v/u);
 });
 
+test("PR runtime smoke builds and supplies the exact-revision migrator fixture", () => {
+  const build = workflow.indexOf("name: Build production migrator image for runtime smoke");
+  const smoke = workflow.indexOf("name: Production runtime smoke");
+  assert.ok(build >= 0 && smoke > build,
+    "the PR validation job must build the migrator before running the production runtime smoke");
+  const buildStep = workflow.slice(build, smoke);
+  assert.match(buildStep, /if: github\.event_name == 'pull_request'/u);
+  assert.match(buildStep, /--target migrator --tag virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
+  const nextStep = workflow.indexOf("\n      - name:", smoke + 1);
+  const smokeStep = workflow.slice(smoke, nextStep < 0 ? undefined : nextStep);
+  assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
+});
+
 test("main-push image attestations bind both published digests to the exact hosted workflow", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   assert.ok(publicationNeedsAreSafe(workflow));

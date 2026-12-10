@@ -25,11 +25,12 @@ test("real role initializer path is regular and rejects simulated leaf, parent o
 });
 
 test("reviewed runtime and migrator profiles accept exact owned operations only", () => {
-  const runtime = { kind: "runtime", owner: OWNER, containers: ["public-run", "hub-run", "hub-native-run", "issuer-run"],
+  const runtime = { kind: "runtime", owner: OWNER, containers: ["public-run", "hub-run", "hub-native-run", "issuer-run", "database-run", "migrator-run"],
     network: "validation-network" };
   const label = `org.virki.validation=${OWNER}`;
   const revision = "a".repeat(40);
   const img = `virki-production-ci:${revision}`;
+  const runtimeDatabaseUrl = `postgresql://virki_runtime:${"c".repeat(64)}@database:5432/virki_validation`;
   const base = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
     "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m"];
   const check = (context, stage, args) => assert.doesNotThrow(() =>
@@ -69,7 +70,7 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "--env", `VIRKI_OIDC_COOKIE_KEY=${"A".repeat(43)}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${"a".repeat(64)}`,
     "--env", `VIRKI_TOTP_ENCRYPTION_KEY=${"a".repeat(64)}`,
-    "--env", "DATABASE_URL=postgresql://virki_app:local-validation-only@database:5432/virki",
+    "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     img, "npm", "run", "start", "--workspace", "@virki/issuer"]);
   const hubArgs = ["run", ...base, "--tmpfs",
     "/app/apps/hub/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", "hub-run",
@@ -80,7 +81,7 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "--env", "VIRKI_HUB_HOSTNAME=hub.biel.dev.br",
     "--env", "VIRKI_PORTAL_HOSTNAME=portal.biel.dev.br",
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
-    "--env", "DATABASE_URL=postgresql://virki_app:local-validation-only@database:5432/virki",
+    "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     ...["VIRKI_RATE_LIMIT_HASH_SECRET", "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY",
       "VIRKI_TOTP_ENCRYPTION_KEY", "VIRKI_EMAIL_OUTBOX_KEY", "VIRKI_OIDC_ADAPTER_KEY"]
       .flatMap((key) => ["--env", `${key}=${"a".repeat(64)}`]),
@@ -106,6 +107,27 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     args: [...nativeArgs.slice(0, nativeImageIndex), ...injection, ...nativeArgs.slice(nativeImageIndex)] }), /refused/u);
   assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime, stage: "create-native-hub",
     args: nativeArgs.map((value) => value === "hub-native-run" ? "hub-run" : value) }), /refused/u);
+  const roleSetup = `${path.resolve("infra/postgres-init/10-virki-database-roles.sh")}:` +
+    "/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro";
+  const runtimeDatabaseArgs = ["run", "--detach", "--name", "database-run",
+    "--network", runtime.network, "--network-alias", "database", "--label", label,
+    "--env", "POSTGRES_USER", "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_DB",
+    "--env", "VIRKI_RUNTIME_DB_PASSWORD", "--env", "VIRKI_MIGRATOR_DB_PASSWORD",
+    "--env", "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD", "--volume", roleSetup,
+    "postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"];
+  check(runtime, "create-runtime-database", runtimeDatabaseArgs);
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    stage: "create-runtime-database", args: runtimeDatabaseArgs.map((value) =>
+      value === "database" ? "foreign-database" : value) }), /refused/u,
+  "the runtime smoke database must use only its fixed network alias");
+  const runtimeMigrationArgs = ["run", ...base, "--rm", "--name", "migrator-run",
+    "--network", runtime.network, "--label", label, "--env", "MIGRATION_DATABASE_URL",
+    `virki-migrator-ci:${revision}`, "npm", "run", "prisma:migrate:deploy"];
+  check(runtime, "run-runtime-migrations", runtimeMigrationArgs);
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    stage: "run-runtime-migrations", args: runtimeMigrationArgs.map((value) =>
+      value === "prisma:migrate:deploy" ? "prisma db push" : value) }), /refused/u,
+  "the fixture must apply committed migrations instead of generating a schema");
   check(runtime, "run-assertion", ["run", "--rm", "--name", "public-run", "--label", label,
     "--network", "none", ...base, "--entrypoint", "node", img, "-e", pinnedRuntimeAssertion]);
   assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime, stage: "run-assertion",
@@ -151,6 +173,7 @@ function fixture({ failCreate = false, failStart = false, missingAfterFailure = 
     const action = args.slice(2);
     if (action[0] === "version") return { status: 0, stdout: `linux|${serverArch}\n`, stderr: "" };
     if (action[0] === "port") return { status: 0, stdout: "127.0.0.1:30000\n", stderr: "" };
+    if (action[0] === "exec") return { status: 0, stdout: "database is ready\n", stderr: "" };
     if (action[0] === "network" && action[1] === "create") {
       exists = !missingAfterFailure;
       return { status: failCreate ? 1 : 0, stdout: "", stderr: failCreate ? "ambiguous Docker CLI timeout" : "" };
@@ -183,6 +206,45 @@ function fixture({ failCreate = false, failStart = false, missingAfterFailure = 
     platform, nativeArch, receiptDirectory: root, spawn });
   return { root, calls, session, env, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("runtime OIDC database session accepts only owned database and migration credentials", (t) => {
+  const containers = ["public-run", "hub-run", "hub-native-run", "issuer-run", "database-run", "migrator-run"];
+  const f = fixture({ containers }); t.after(f.cleanup);
+  const label = `org.virki.validation=${OWNER}`;
+  f.session.mutate("create-network", ["network", "create", "--label", label, "validation-network"]);
+  const roleSetup = `${path.resolve("infra/postgres-init/10-virki-database-roles.sh")}:` +
+    "/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro";
+  const databaseArgs = ["run", "--detach", "--name", "database-run", "--network", "validation-network",
+    "--network-alias", "database", "--label", label, "--env", "POSTGRES_USER",
+    "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_DB", "--env", "VIRKI_RUNTIME_DB_PASSWORD",
+    "--env", "VIRKI_MIGRATOR_DB_PASSWORD", "--env", "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+    "--volume", roleSetup,
+    "postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24"];
+  const databaseEnv = {
+    ...f.env, POSTGRES_USER: "virki_bootstrap", POSTGRES_DB: "virki_validation",
+    POSTGRES_PASSWORD: "a".repeat(64), VIRKI_RUNTIME_DB_PASSWORD: "b".repeat(64),
+    VIRKI_MIGRATOR_DB_PASSWORD: "c".repeat(64), VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: "d".repeat(64),
+  };
+  f.session.mutate("create-runtime-database", databaseArgs, { env: databaseEnv });
+  const readyArgs = ["exec", "database-run", "pg_isready", "-h", "127.0.0.1",
+    "-U", "virki_bootstrap", "-d", "virki_validation"];
+  assert.equal(f.session.invoke(readyArgs).status, 0);
+  const migrationArgs = ["run", "--read-only", "--cap-drop", "ALL", "--security-opt",
+    "no-new-privileges:true", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m", "--rm",
+    "--name", "migrator-run", "--network", "validation-network", "--label", label,
+    "--env", "MIGRATION_DATABASE_URL", `virki-migrator-ci:${"a".repeat(40)}`,
+    "npm", "run", "prisma:migrate:deploy"];
+  const goodUrl = `postgresql://virki_migrator:${"c".repeat(64)}@database:5432/virki_validation?schema=public`;
+  const priorCalls = f.calls.length;
+  assert.throws(() => f.session.mutate("run-runtime-migrations", migrationArgs, {
+    env: { ...f.env, MIGRATION_DATABASE_URL: "postgresql://virki_migrator@foreign.example/virki_validation" },
+  }), /owner-local/u);
+  assert.equal(f.calls.length, priorCalls, "a foreign migration URL must be rejected before Docker contact");
+  f.session.mutate("run-runtime-migrations", migrationArgs, {
+    env: { ...f.env, MIGRATION_DATABASE_URL: goodUrl },
+  });
+  f.session.cleanup(); f.session.finish(true);
+});
 
 test("subprocess environment overrides cannot reroute Docker or disposable databases", (t) => {
   const f = fixture(); t.after(f.cleanup);

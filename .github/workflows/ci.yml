@@ -493,6 +493,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
+      - name: Build production migrator image for runtime smoke
+        if: github.event_name == 'pull_request'
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+
       - name: Verify production Docker revision label
         if: github.event_name == 'pull_request'
         run: |
@@ -517,6 +521,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           VIRKI_RUNTIME_IMAGE: virki-production-ci:${{ github.sha }}
+          VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: amd64
           VIRKI_BUILD_REVISION: ${{ github.sha }}
         run: npm run test:production:runtime
