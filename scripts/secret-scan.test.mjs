@@ -276,8 +276,8 @@ test("introduced-history scan allows only the two published synthetic database f
   const databaseScheme = ["postgresql:", "/", "/"].join("");
   const repeatedPassword = '${"c".repeat(64)}';
   const fixtureLines = (host = "database") => [
-    "const runtimeDatabaseUrl = `" + databaseScheme + "virki_runtime:" + repeatedPassword + "@" + host + ":5432/virki_validation`;",
-    "const goodUrl = `" + databaseScheme + "virki_migrator:" + repeatedPassword + "@" + host + ":5432/virki_validation?schema=public`;"
+    "  const runtimeDatabaseUrl = `" + databaseScheme + "virki_runtime:" + repeatedPassword + "@" + host + ":5432/virki_validation`;",
+    "  const goodUrl = `" + databaseScheme + "virki_migrator:" + repeatedPassword + "@" + host + ":5432/virki_validation?schema=public`;"
   ].join("\n") + "\n";
 
   try {

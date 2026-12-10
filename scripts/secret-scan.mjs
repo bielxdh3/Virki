@@ -132,8 +132,8 @@ const allowedPlaceholderValues = new Set([
   "change-me-in-your-local-env"
 ]);
 const publishedSyntheticDatabaseFixtureLines = new Set([
-  ["const runtimeDatabaseUrl = `postgresql:", "/", "/virki_runtime:", '${"c".repeat(64)}', "@database:5432/virki_validation`;"].join(""),
-  ["const goodUrl = `postgresql:", "/", "/virki_migrator:", '${"c".repeat(64)}', "@database:5432/virki_validation?schema=public`;"].join("")
+  ["  const runtimeDatabaseUrl = `postgresql:", "/", "/virki_runtime:", '${"c".repeat(64)}', "@database:5432/virki_validation`;"].join(""),
+  ["  const goodUrl = `postgresql:", "/", "/virki_migrator:", '${"c".repeat(64)}', "@database:5432/virki_validation?schema=public`;"].join("")
 ]);
 
 const findings = [];
