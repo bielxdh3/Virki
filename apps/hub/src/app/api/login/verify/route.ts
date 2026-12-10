@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   errorUrl.searchParams.set("error", "1");
   try {
     if (factor === "email") {
-      const result = await verifyLoginEmailCode(ceremony, code, deviceToken, new Date(), requiredRole);
+      const result = await verifyLoginEmailCode(ceremony, code, deviceToken, () => new Date(), requiredRole);
       if (result.requiresTotp) {
         const totpUrl = new URL("/login/verify", baseUrl);
         totpUrl.searchParams.set("ceremony", ceremony);
@@ -55,13 +55,13 @@ export async function POST(request: Request) {
       return sessionResponse(result.session, baseUrl, returnTo, surface, "email", auditMetadata);
     }
     if (factor === "totp") {
-      return sessionResponse(await verifyLoginTotpCode(ceremony, code, deviceToken, new Date(), requiredRole), baseUrl, returnTo, surface, "totp", auditMetadata);
+      return sessionResponse(await verifyLoginTotpCode(ceremony, code, deviceToken, () => new Date(), requiredRole), baseUrl, returnTo, surface, "totp", auditMetadata);
     }
     if (factor === "backup") {
       return sessionResponse(await verifyLoginBackupCode(ceremony, code, deviceToken, new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim()), baseUrl, returnTo, surface, "backup", auditMetadata);
     }
     if (factor === "recovery") {
-      const result = await verifyLoginRecoveryCode(ceremony, code, deviceToken, new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim());
+      const result = await verifyLoginRecoveryCode(ceremony, code, deviceToken, () => new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim());
       if (result.kind === "EMAIL_REQUIRED") {
         const emailUrl = new URL("/login/verify", baseUrl);
         emailUrl.searchParams.set("ceremony", ceremony);
