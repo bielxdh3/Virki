@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -34,6 +36,53 @@ function serviceNetworks(compose, service) {
   return match[1].split(",").map((network) => network.trim()).sort();
 }
 
+function renderMigrationNetworks(withRestoreOverride) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-compose-network-"));
+  const basePath = path.join(directory, "base.yml");
+  const environmentPath = path.join(directory, ".env");
+  const overridePath = path.join(directory, "restore.yml");
+  const base = [
+    "services:",
+    "  migrate:",
+    serviceBlock(productionCompose, "migrate").trimEnd(),
+    "  postgres:",
+    "    image: postgres:17-alpine",
+    "    networks: [default]",
+    "networks:",
+    "  default:",
+    "    driver: bridge",
+    "",
+  ].join("\n");
+  writeFileSync(basePath, base);
+  writeFileSync(environmentPath, [
+    "VIRKI_MIGRATOR_IMAGE=virki-migrator:test",
+    "MIGRATION_DATABASE_URL=postgresql://postgres/virki",
+    "",
+  ].join("\n"));
+
+  const args = ["compose", "--profile", "migration", "--env-file", environmentPath, "-f", basePath];
+  if (withRestoreOverride) {
+    writeFileSync(overridePath, [
+      "services:",
+      "  migrate:",
+      "    networks: [restore]",
+      "networks:",
+      "  restore:",
+      "    external: true",
+      "    name: virki-test-restore",
+      "",
+    ].join("\n"));
+    args.push("-f", overridePath);
+  }
+
+  try {
+    const rendered = execFileSync("docker", [...args, "config", "--format", "json"], { encoding: "utf8" });
+    return JSON.parse(rendered);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 test("ingress reaches application services without joining the database network", () => {
   for (const [name, compose] of [["production", productionCompose], ["development", developmentCompose]]) {
     assert.deepEqual(serviceNetworks(compose, "public-site"), ["ingress"], `${name} public site is ingress-only`);
@@ -42,7 +91,7 @@ test("ingress reaches application services without joining the database network"
     assert.deepEqual(serviceNetworks(compose, "postgres"), ["default"], `${name} PostgreSQL is app-only`);
   }
 
-  for (const service of ["migrate", "first-admin-bootstrap", "session-cleanup", "audit-maintenance", "email-worker"]) {
+  for (const service of ["first-admin-bootstrap", "session-cleanup", "audit-maintenance", "email-worker"]) {
     assert.deepEqual(serviceNetworks(productionCompose, service), ["default"], `${service} needs PostgreSQL without ingress access`);
   }
   assert.deepEqual(serviceNetworks(cloudflareCompose, "cloudflared"), ["ingress"], "the tunnel reaches apps without database access");
@@ -51,6 +100,16 @@ test("ingress reaches application services without joining the database network"
     assert.match(normalized, /^networks:\n {2}default:\n/mu);
     assert.match(normalized, /^ {2}ingress:\n/mu);
   }
+});
+
+test("restore migration override isolates migrate while normal migration uses the default network", () => {
+  const normal = renderMigrationNetworks(false);
+  const restored = renderMigrationNetworks(true);
+
+  assert.deepEqual(Object.keys(normal.services.migrate.networks).sort(), ["default"]);
+  assert.deepEqual(Object.keys(restored.services.migrate.networks).sort(), ["restore"]);
+  assert.deepEqual(Object.keys(normal.services.postgres.networks).sort(), ["default"]);
+  assert.deepEqual(Object.keys(restored.services.postgres.networks).sort(), ["default"]);
 });
 
 test("production exposes only the public site and loopback application surfaces", () => {

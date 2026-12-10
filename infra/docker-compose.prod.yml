@@ -127,7 +127,6 @@ services:
       postgres:
         condition: service_healthy
     command: npm run prisma:migrate:deploy
-    networks: [default]
 
   first-admin-bootstrap:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
