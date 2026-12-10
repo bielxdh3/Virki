@@ -26,6 +26,18 @@ test("OIDC readiness probes provide valid sources for production quota checks", 
   assert.equal(isIP("127.0.0.1"), 4);
 });
 
+test("authenticated browser E2E pins Playwright dependency installation to Ubuntu 24.04", () => {
+  const workflowLines = readFileSync(resolve(repositoryRoot, ".github/workflows/ci.yml"), "utf8").split(/\r?\n/u);
+  const jobStart = workflowLines.indexOf("  authenticated-e2e:");
+  assert.ok(jobStart >= 0, "authenticated browser E2E job must exist");
+  const nextJob = workflowLines.findIndex((line, index) => index > jobStart && /^  \S/u.test(line));
+  const jobSource = workflowLines.slice(jobStart, nextJob < 0 ? undefined : nextJob).join("\n");
+  assert.match(jobSource, /^    runs-on: ubuntu-24\.04$/mu,
+    "Playwright's locked system dependency list must resolve on the pinned Noble runner");
+  assert.match(jobSource, /npx playwright install --with-deps chromium/u,
+    "browser and operating system dependency installation must remain enabled");
+});
+
 test("RED→GREEN: Docker dependency bootstrap disconnects before private DB attachment", () => {
   const launcher = readFileSync(resolve(scriptDirectory, "run-isolated-linux-docker.ps1"), "utf8");
   const install = launcher.indexOf("Invoke-PinnedDocker exec --workdir /workspace $runnerName npm ci");

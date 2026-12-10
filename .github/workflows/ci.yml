@@ -771,7 +771,8 @@ jobs:
 
   authenticated-e2e:
     name: Authenticated browser E2E
-    runs-on: ubuntu-latest
+    # The locked Playwright dependency installer requests font packages absent from Resolute.
+    runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
       VIRKI_CORE_TEST_DATABASE_CONFIRM: disposable
