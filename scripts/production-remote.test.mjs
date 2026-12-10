@@ -100,8 +100,17 @@ assert_production_response_headers "$RESPONSE" "$EXPECTED_REFERRER"
 
 test("production health gate enforces the issuer's stricter no-referrer policy on OIDC discovery", () => {
   const server = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+  const compose = readFileSync(new URL("../infra/docker-compose.prod.yml", import.meta.url), "utf8");
   const health = server.match(/^assert_health\(\) \{[\s\S]*?^\}/mu);
   assert.ok(health, "The deployed production health gate must exist.");
+  const discoveryProbe = health[0].split("\n").find((line) => line.includes("discovery_response=$(curl"));
+  assert.ok(discoveryProbe?.includes("--header 'cf-connecting-ip: 127.0.0.1'"),
+    "the direct production discovery probe must identify its loopback source to the issuer limiter");
+  const issuerStart = compose.indexOf("  oidc-issuer:");
+  const migrateStart = compose.indexOf("\n  migrate:", issuerStart);
+  assert.ok(issuerStart >= 0 && migrateStart > issuerStart, "the production OIDC issuer service must exist");
+  assert.match(compose.slice(issuerStart, migrateStart), /fetch\([^\n]*cf-connecting-ip/u,
+    "the issuer healthcheck must identify its loopback source to the source limiter");
   assert.match(health[0], /assert_production_response_headers "\$public_response" 'no-referrer'/u);
   assert.match(health[0], /assert_production_response_headers "\$hub_response" 'strict-origin'/u);
   assert.match(health[0], /assert_production_response_headers "\$discovery_response" 'no-referrer'/u);

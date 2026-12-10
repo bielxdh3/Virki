@@ -336,7 +336,7 @@ export async function startPasskeyAuthentication(token: string, source: string, 
     const normalizedEmail = normalizeEmail(email);
     // Share the normal USER login's source, account/source, and aggregate account failure budget.
     // This retains its valid-password recovery behavior for an already blocked account.
-    const authentication = await authenticateUserWithRateLimit(normalizedEmail, password, new Date(), source, "USER");
+    const authentication = await authenticateUserWithRateLimit(normalizedEmail, password, () => new Date(), source, "USER");
     const actor = authentication.user;
     const user = actor?.role === "USER"
       ? await prisma.user.findUnique({ where: { id: actor.id }, select: { id: true, passwordHash: true, isActive: true, accountStatus: true, role: true } })

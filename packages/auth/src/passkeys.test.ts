@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { prisma } from "@virki/database";
 import { hashPassword } from "./index";
@@ -15,6 +16,12 @@ import {
   startPasskeyAuthentication,
   validatePasskeyName
 } from "./passkeys";
+
+test("passkey password proof defers the rate-limit clock until account locks are acquired", () => {
+  const source = readFileSync(new URL("./passkeys.ts", import.meta.url), "utf8");
+  assert.match(source,
+    /authenticateUserWithRateLimit\(normalizedEmail, password, \(\) => new Date\(\), source, "USER"\)/u);
+});
 
 test("WebAuthn cannot expand the USER origin to the ADMIN subdomain", () => {
   const env = { NODE_ENV: "production", VIRKI_PASSKEYS_ENABLED: "true" };

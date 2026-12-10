@@ -791,7 +791,7 @@ assert_health() {
   is_valid_dns_hostname "$portal_hostname" && is_valid_dns_hostname "$hub_hostname" && [[ "$oidc_issuer" == "https://$portal_hostname" ]] || fail 'Configured application hosts or OIDC issuer are invalid.'
   public_response=$(curl --silent --show-error --max-time 10 --dump-header - --output /dev/null --write-out $'\nVIRKI_STATUS:%{http_code}' "http://$public_binding") || fail 'Public site health request failed.'
   hub_response=$(curl --silent --show-error --max-time 10 --dump-header - --output /dev/null --write-out $'\nVIRKI_STATUS:%{http_code}' --header "Host: $hub_hostname" "http://$hub_binding/api/health") || fail 'Hub health request failed.'
-  discovery_response=$(curl --silent --show-error --max-time 10 --dump-header - --write-out $'\nVIRKI_STATUS:%{http_code}' --header "Host: $portal_hostname" "http://$hub_binding/.well-known/openid-configuration") || fail 'Portal OIDC discovery request failed.'
+  discovery_response=$(curl --silent --show-error --max-time 10 --dump-header - --write-out $'\nVIRKI_STATUS:%{http_code}' --header "Host: $portal_hostname" --header 'cf-connecting-ip: 127.0.0.1' "http://$hub_binding/.well-known/openid-configuration") || fail 'Portal OIDC discovery request failed.'
   access_response=$(curl --silent --show-error --max-time 10 --dump-header - --output /dev/null --write-out $'\nVIRKI_STATUS:%{http_code}' --header "Host: $hub_hostname" --header 'cf-access-jwt-assertion: forged-staging-probe' "http://$hub_binding/admin/accounts") || fail 'Hub Access boundary request failed.'
   public_status=${public_response##*$'\nVIRKI_STATUS:'}
   hub_status=${hub_response##*$'\nVIRKI_STATUS:'}
