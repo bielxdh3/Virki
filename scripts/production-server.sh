@@ -32,6 +32,8 @@ readonly lock_path="$root/.virki-operations.lock"
 source_dir=
 readonly temp_dir="$root/.deploy-tmp"
 readonly backup_dir="$root/backups"
+readonly backup_key_dir="${HOME:-}/.config/virki"
+readonly backup_key_path="$backup_key_dir/backup-encryption.key"
 readonly marker_path="$root/.virki-production-host"
 readonly revision_path="$root/.virki-deploy-revision"
 readonly source_state_path="$root/.virki-source-state"
@@ -1420,10 +1422,11 @@ create_verified_backup() {
   # A private subshell ensures backup cleanup never overrides deploy's EXIT guard.
   (
   local stamp isolation_id backup_path partial_backup_path container db_network alias database_url override migration_container bootstrap_password runtime_password migrator_password audit_maintenance_password verification_tmp backup_verified=false
+  assert_backup_encryption_ready
   stamp="$(date -u +%Y%m%d-%H%M%S)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   isolation_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   [[ "$isolation_id" =~ ^[a-f0-9]{24}$ ]] || fail 'Could not create a unique restore isolation identifier.'
-  backup_path="$backup_dir/virki-$stamp.dump"
+  backup_path="$backup_dir/virki-$stamp.dump.enc"
   partial_backup_path="$backup_dir/.${backup_path##*/}.$$.partial"
   local -a postgres_ids=()
   mapfile -t postgres_ids < <(compose ps -q postgres)
@@ -1448,7 +1451,8 @@ create_verified_backup() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' > "$partial_backup_path" || fail 'Production PostgreSQL backup failed.'
+  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' 2>/dev/null |
+    node "$source_dir/scripts/backup-encryption.mjs" encrypt "$backup_key_path" > "$partial_backup_path" || fail 'Production PostgreSQL backup encryption failed. / Falhou a criptografia do backup PostgreSQL de produção.'
   chmod 600 -- "$partial_backup_path"
   [[ -s "$partial_backup_path" ]] || fail 'Production PostgreSQL backup is empty.'
 
@@ -1474,7 +1478,9 @@ create_verified_backup() {
     --health-cmd 'pg_isready -h 127.0.0.1 -U virki_bootstrap -d virki_restore' --health-interval 1s --health-timeout 3s --health-retries 60 \
     postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24 >/dev/null || fail 'Disposable PostgreSQL restore target could not start.'
   wait_for_clone "$container"
-  docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore < "$partial_backup_path" >/dev/null
+  node "$source_dir/scripts/backup-encryption.mjs" decrypt "$backup_key_path" "$partial_backup_path" |
+    docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore >/dev/null ||
+    fail 'Authenticated production backup could not be restored into the disposable validation database. / Não foi possível restaurar o backup autenticado no banco descartável de validação.'
   docker exec --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD "$container" sh /docker-entrypoint-initdb.d/10-virki-database-roles.sh || fail 'Restored database role separation could not be applied.'
 
   local before_identity before_recovery after_identity after_recovery
@@ -1537,6 +1543,7 @@ cleanup_first_install_recovery_fixture() {
 create_first_install_recovery_backup() {
   local stamp isolation_id backup_path partial_backup_path container db_network alias database_url override migration_container
   local bootstrap_password runtime_password migrator_password audit_maintenance_password backup_hash verified_at verification_tmp
+  assert_backup_encryption_ready
   if [[ -e "$verification_path" || -L "$verification_path" ]]; then
     assert_backup_verified
     printf 'Reusing the verified partial-install backup for the accepted recovery source.\n'
@@ -1545,7 +1552,7 @@ create_first_install_recovery_backup() {
   stamp="$(date -u +%Y%m%d-%H%M%S)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   isolation_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   [[ "$isolation_id" =~ ^[a-f0-9]{24}$ ]] || fail 'Could not create a unique first-install recovery identifier.'
-  backup_path="$backup_dir/virki-$stamp.dump"
+  backup_path="$backup_dir/virki-$stamp.dump.enc"
   partial_backup_path="$backup_dir/.${backup_path##*/}.$$.partial"
   container="virki-restore-$isolation_id"
   alias="$container"
@@ -1572,7 +1579,8 @@ create_first_install_recovery_backup() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
 
-  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' 2>/dev/null > "$partial_backup_path" || fail 'Partial Virki database backup could not be created.'
+  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' 2>/dev/null |
+    node "$source_dir/scripts/backup-encryption.mjs" encrypt "$backup_key_path" > "$partial_backup_path" || fail 'Partial Virki database backup could not be encrypted. / Não foi possível criptografar o backup parcial do banco Virki.'
   chmod 600 -- "$partial_backup_path"
   [[ -s "$partial_backup_path" ]] || fail 'Partial Virki database backup is empty.'
   docker network create --internal --label "virki.restore.operation=$isolation_id" "$db_network" >/dev/null || fail 'Isolated first-install backup restore network could not be created.'
@@ -1607,7 +1615,8 @@ create_first_install_recovery_backup() {
   fixture_members=$(docker network inspect --format '{{range .Containers}}{{.Name}}|{{end}}' "$db_network") || fail 'Disposable PostgreSQL restore network membership could not be inspected.'
   [[ "$fixture_members" == "$container|" ]] || fail 'Disposable PostgreSQL restore network has an unexpected member.'
   wait_for_clone "$container"
-  docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore < "$partial_backup_path" >/dev/null 2>&1 || fail 'Partial Virki database backup could not be restored into the disposable validation database.'
+  node "$source_dir/scripts/backup-encryption.mjs" decrypt "$backup_key_path" "$partial_backup_path" 2>/dev/null |
+    docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore >/dev/null 2>&1 || fail 'Authenticated partial backup could not be restored into the disposable validation database. / Não foi possível restaurar o backup parcial autenticado no banco descartável de validação.'
   docker exec --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD "$container" sh /docker-entrypoint-initdb.d/10-virki-database-roles.sh >/dev/null 2>&1 || fail 'Database roles could not be reconciled on the restored partial-install copy.'
   local -x PGPASSWORD="$migrator_password"
   local recovered_role
@@ -1633,6 +1642,21 @@ create_first_install_recovery_backup() {
   printf 'Partial-install backup %s was restored and all committed migrations validated in a disposable PostgreSQL 17 database.\n' "${backup_path##*/}"
 }
 
+assert_backup_encryption_ready() {
+  local node_version node_minor helper="$source_dir/scripts/backup-encryption.mjs"
+  [[ -n "${HOME:-}" && "$backup_key_dir" != "$root" && "$backup_key_dir" != "$root/"* ]] ||
+    fail 'Backup encryption key custody must be outside the production root. / A custódia da chave de criptografia deve ficar fora da raiz de produção.'
+  [[ -d "$backup_key_dir" && ! -L "$backup_key_dir" && "$(readlink -f -- "$backup_key_dir")" == "$backup_key_dir" &&
+     "$(stat -c '%a' -- "$backup_key_dir")" == 700 && "$(stat -c '%u' -- "$backup_key_dir")" == "$(id -u)" ]] ||
+    fail 'Backup encryption key directory is missing or unsafe. / O diretório da chave de criptografia do backup está ausente ou inseguro.'
+  [[ -f "$helper" && ! -L "$helper" ]] || fail 'Backup encryption tooling is missing from the accepted source. / A ferramenta de criptografia do backup não está presente na origem aceita.'
+  node_version=$(node --version 2>/dev/null) || fail 'Node.js 22.13 or newer is required for authenticated backup encryption. / É necessário Node.js 22.13 ou mais recente para criptografia autenticada de backups.'
+  [[ "$node_version" =~ ^v22\.([0-9]+)\.[0-9]+$ ]] || fail 'Node.js 22.13 or newer is required for authenticated backup encryption. / É necessário Node.js 22.13 ou mais recente para criptografia autenticada de backups.'
+  node_minor=$((10#${BASH_REMATCH[1]}))
+  ((node_minor >= 13)) || fail 'Node.js 22.13 or newer is required for authenticated backup encryption.'
+  node "$helper" check-key "$backup_key_path" >/dev/null 2>&1 || fail 'Backup encryption key is missing or unsafe. / A chave de criptografia do backup está ausente ou insegura.'
+}
+
 assert_backup_verified() {
   [[ -f "$verification_path" && ! -L "$verification_path" && "$(stat -c '%a' -- "$verification_path")" == 600 && "$(stat -c '%u' -- "$verification_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
   local marked_revision backup_name backup_hash verified_at backup_path actual_hash verified_epoch now_epoch
@@ -1640,7 +1664,7 @@ assert_backup_verified() {
   backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$verification_path")
   backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$verification_path")
   verified_at=$(awk -F= '$1 == "verified_at" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
+  [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
   backup_path="$backup_dir/$backup_name"
   [[ -f "$backup_path" && ! -L "$backup_path" && "$(stat -c '%a' -- "$backup_path")" == 600 && "$(stat -c '%u' -- "$backup_path")" == "$(id -u)" ]] || fail 'Verified production backup file is missing or unsafe.'
   actual_hash=$(sha256sum -- "$backup_path" | awk '{print $1}')
@@ -1662,7 +1686,7 @@ read_migration_guard() {
   local -a fields=()
   mapfile -t fields < "$migration_guard_path"
   ((${#fields[@]} == 8)) || fail 'Migration checkpoint has an invalid field count.'
-  [[ "${fields[0]}" =~ ^phase=(PREPARED|VERIFIED)$ && "${fields[1]}" =~ ^revision=[a-f0-9]{40}$ && "${fields[2]}" =~ ^backup_name=virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump$ && "${fields[3]}" =~ ^backup_sha256=[a-f0-9]{64}$ && "${fields[4]}" =~ ^snapshot_identity=[0-9]+\|[0-9]+\|[0-9]+$ && "${fields[5]}" =~ ^snapshot_recovery=[a-f0-9]{64}$ && "${fields[6]}" =~ ^origin_backup_name=virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump$ && "${fields[7]}" =~ ^origin_backup_sha256=[a-f0-9]{64}$ ]] || fail 'Migration checkpoint format is invalid.'
+  [[ "${fields[0]}" =~ ^phase=(PREPARED|VERIFIED)$ && "${fields[1]}" =~ ^revision=[a-f0-9]{40}$ && "${fields[2]}" =~ ^backup_name=virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "${fields[3]}" =~ ^backup_sha256=[a-f0-9]{64}$ && "${fields[4]}" =~ ^snapshot_identity=[0-9]+\|[0-9]+\|[0-9]+$ && "${fields[5]}" =~ ^snapshot_recovery=[a-f0-9]{64}$ && "${fields[6]}" =~ ^origin_backup_name=virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "${fields[7]}" =~ ^origin_backup_sha256=[a-f0-9]{64}$ ]] || fail 'Migration checkpoint format is invalid.'
   migration_guard_phase=${fields[0]#phase=}
   migration_guard_revision=${fields[1]#revision=}
   migration_guard_backup_name=${fields[2]#backup_name=}
@@ -1688,7 +1712,7 @@ write_migration_guard() {
   local backup_name backup_hash checkpoint_tmp origin_name origin_hash
   backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$verification_path")
   backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  [[ "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Migration checkpoint backup identity is invalid.'
+  [[ "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Migration checkpoint backup identity is invalid.'
   origin_name=$backup_name
   origin_hash=$backup_hash
   if [[ "$phase" == PREPARED ]]; then
@@ -1766,7 +1790,7 @@ rebind_verified_migration_guard() {
   local new_name new_hash checkpoint_tmp
   new_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$verification_path")
   new_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  [[ "$new_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump$ && "$new_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Newly restored backup has an invalid identity.'
+  [[ "$new_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$new_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Newly restored backup has an invalid identity.'
   checkpoint_tmp=$(mktemp "$migration_guard_path.tmp.XXXXXXXX") || fail 'Backup renewal checkpoint temp file could not be created.'
   {
     printf 'phase=VERIFIED\n'
@@ -1881,18 +1905,21 @@ create_first_admin_rescue_snapshot() {
   # capture the exact current virgin DB (including its two audit rows) before
   # invoking the one-time interactive ADMIN creation transaction.
   local id snapshot partial digest
+  assert_backup_encryption_ready
   id="$(date -u +%Y%m%d-%H%M%S)-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
   [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[a-f0-9]{12}$ ]] || fail 'First ADMIN rescue snapshot identifier is invalid.'
-  snapshot="$backup_dir/virki-first-admin-rescue-$id.dump"
+  snapshot="$backup_dir/virki-first-admin-rescue-$id.dump.enc"
   partial="$backup_dir/.virki-first-admin-rescue-$id.$$.partial"
   [[ ! -e "$snapshot" && ! -L "$snapshot" && ! -e "$partial" && ! -L "$partial" ]] ||
     fail 'First ADMIN rescue snapshot path is already occupied.'
-  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' > "$partial" ||
-    fail 'First ADMIN rescue snapshot failed; no account was created.'
+  compose exec -T postgres sh -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-privileges' 2>/dev/null |
+    node "$source_dir/scripts/backup-encryption.mjs" encrypt "$backup_key_path" > "$partial" ||
+    fail 'First ADMIN rescue snapshot encryption failed; no account was created. / Falhou a criptografia do snapshot de resgate do primeiro ADMIN; nenhuma conta foi criada.'
   chmod 600 -- "$partial"
   [[ -s "$partial" ]] || fail 'First ADMIN rescue snapshot is empty.'
-  compose exec -T postgres pg_restore --list < "$partial" >/dev/null ||
-    fail 'First ADMIN rescue snapshot format could not be validated; no account was created.'
+  node "$source_dir/scripts/backup-encryption.mjs" decrypt "$backup_key_path" "$partial" |
+    compose exec -T postgres pg_restore --list >/dev/null ||
+    fail 'Authenticated first ADMIN rescue snapshot could not be validated; no account was created. / Não foi possível validar o snapshot autenticado de resgate do primeiro ADMIN; nenhuma conta foi criada.'
   mv --no-clobber -- "$partial" "$snapshot" || fail 'First ADMIN rescue snapshot could not be committed.'
   [[ ! -e "$partial" && -f "$snapshot" && ! -L "$snapshot" &&
      "$(stat -c '%a' -- "$snapshot")" == 600 && "$(stat -c '%u' -- "$snapshot")" == "$(id -u)" ]] ||
@@ -2209,6 +2236,10 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
   install_source
 fi
 verify_revision
+
+if [[ "$action" == deploy || "$action" == backup-verify || "$action" == first-install-recovery ]]; then
+  assert_backup_encryption_ready
+fi
 
 export VIRKI_PRODUCTION_IMAGE="virki-production-ci:$revision"
 export VIRKI_MIGRATOR_IMAGE="virki-migrator-ci:$revision"

@@ -49,7 +49,7 @@ test("V01 physically corrupts PREPARED PostgreSQL state, blocks resume on restar
   const socket = path.join(directory, "socket");
   const backups = path.join(directory, "backups");
   const log = path.join(directory, "postgres.log");
-  const backupName = "virki-20261025-123456-abcdef.dump";
+  const backupName = "virki-20261025-123456-abcdef.dump.enc";
   const backup = path.join(backups, backupName);
   const guard = path.join(directory, ".virki-migration-integrity-guard");
   const maintenance = path.join(directory, ".virki-maintenance");
