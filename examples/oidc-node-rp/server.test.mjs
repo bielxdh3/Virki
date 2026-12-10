@@ -6,7 +6,7 @@ import { PREAUTH_COOKIE, SESSION_COOKIE, encryptToken, hashId, randomId } from '
 
 const ORIGIN = 'https://rp.example.test';
 const ISSUER = 'https://portal.example.test';
-const CLIENT_SECRET = 'server-only-client-secret';
+const OIDC_SENTINEL = 'never-emitted-fixture-value';
 const POST = { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' };
 
 function fixture({ failInsert = false, failRevoke = false } = {}) {
@@ -53,7 +53,7 @@ function fixture({ failInsert = false, failRevoke = false } = {}) {
     async connect() { return { query: db.query, release() {} }; }
   };
   const oidc = {
-    clientSecret: CLIENT_SECRET,
+    clientSecret: OIDC_SENTINEL,
     async beginLogin(binding) {
       events.login.push(binding);
       return { url: new URL('https://portal.example.test/auth?state=valid-state&code_challenge=stub') };
@@ -113,7 +113,7 @@ function assertIssuedCookie(response, name, maxAge) {
 
 function assertNoSecrets(response) {
   const serialized = JSON.stringify(response);
-  for (const secret of [CLIENT_SECRET, 'sensitive-access-token']) {
+  for (const secret of [OIDC_SENTINEL, 'sensitive-access-token']) {
     assert.ok(!serialized.includes(secret), `Response must not expose ${secret}`);
   }
 }
