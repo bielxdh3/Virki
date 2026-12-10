@@ -1557,7 +1557,7 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
         await real.context.addCookies([{
           name: names[2], url: portalUrl,
           value: damage === "malformed" ? "bad-intent"
-            : damage === "wrong-method" ? `${originalId}.EMAIL_ADMIN`
+            : damage === "wrong-method" ? `${originalId}.TOTP_ADMIN`
               : `${randomBytes(32).toString("base64url")}.TOTP_EMAIL`,
           httpOnly: true, secure: productionMode, sameSite: "Lax"
         }]);
@@ -2430,9 +2430,10 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     contexts.push(portal.context);
     await expect(portal.page.getByRole("heading", { level: 1, name: "Recuperar conta" })).toBeVisible();
     await expect(portal.page.getByRole("heading", { name: "Recuperar acesso administrativo" })).toHaveCount(0);
-    for (const method of ["TOTP_EMAIL", "EMAIL_ADMIN", "TOTP_ADMIN"] as const) {
+    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
       await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
     }
+    await expect(portal.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
     for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
       await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
         process.env.VIRKI_E2E_PASSKEYS === "true" ? 1 : 0);
@@ -2441,9 +2442,10 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     const hub = await openRecovery(browser, "hub");
     contexts.push(hub.context);
     await expect(hub.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-    for (const method of ["TOTP_EMAIL", "EMAIL_ADMIN", "TOTP_ADMIN"] as const) {
+    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
       await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
     }
+    await expect(hub.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
     for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
       await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
         process.env.VIRKI_E2E_ADMIN_PASSKEYS === "true" ? 1 : 0);

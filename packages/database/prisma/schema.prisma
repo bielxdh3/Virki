@@ -45,6 +45,7 @@ enum EmailMessageKind {
   ACCOUNT_INVITATION
   RECOVERY_EMAIL_REBIND
   RECOVERY_EMAIL_REBIND_NOTICE
+  RECOVERY_EMAIL_CHANGE_CANCEL
   ACCOUNT_ACTIVATED
 }
 
@@ -115,6 +116,7 @@ model User {
   accountStatus            AccountStatus       @default(ACTIVE)
   emailVerifiedAt          DateTime?
   secondFactorMethod       SecondFactorMethod  @default(EMAIL)
+  recoveryEmailChangeDelayHours Int             @default(24)
   createdAt                DateTime            @default(now())
   updatedAt                DateTime            @updatedAt
   sessions                 Session[]
@@ -133,6 +135,7 @@ model User {
   passkeyCredentials       PasskeyCredential[]
   passkeyChallenges        PasskeyChallenge[]
   recoveryEmailRebinds     RecoveryEmailRebind[]
+  recoveryEmailChanges     RecoveryEmailChange[]
 }
 
 model Session {
@@ -430,6 +433,8 @@ model AccountRecoveryRequest {
   recoveryTotpVerifiedAt DateTime?
   recoveryTotpBindingHash String?
   recoveryTotpUsedStep Int?
+  recoveryCodeVerifiedAt DateTime?
+  recoveryCodeId      String?
   recoveryComment    String?
   // A verified replacement inbox is mandatory before consuming a recovery
   // that did not prove ownership of the original email address.
@@ -473,6 +478,22 @@ model RecoveryEmailRebind {
 
   @@index([userId, consumedAt, revokedAt])
   @@index([sessionId, expiresAt])
+}
+
+model RecoveryEmailChange {
+  id                    String   @id @default(cuid())
+  userId                String
+  oldEmailHash          String
+  newEmail              String
+  newEmailVerifiedAt    DateTime
+  holdUntil             DateTime
+  cancellationTokenHash String?  @unique
+  cancelledAt           DateTime?
+  finalizedAt           DateTime?
+  createdAt             DateTime @default(now())
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, holdUntil, cancelledAt, finalizedAt])
 }
 
 model AdministrativeCredential {

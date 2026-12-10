@@ -350,14 +350,16 @@ test("existing and nonexistent recovery IDs have identical public formats and un
   }
 });
 
-test("explicit recovery methods require two independent factors or one plus different admin", () => {
+test("explicit recovery methods require independent factors or one independent recovery code", () => {
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "TOTP"], adminReview: false }), { proofs: ["PASSKEY", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["TOTP", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "PASSKEY"], adminReview: false });
+  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["RECOVERY_CODE"], adminReview: false }), { proofs: ["RECOVERY_CODE"], adminReview: false });
   assert.equal(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL", "TOTP"], adminReview: false }), null, "an undocumented three-factor combination must not be accepted through the backend");
-  for (const proof of ["EMAIL", "PASSKEY", "TOTP"]) assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }), { proofs: [proof], adminReview: true });
+  for (const proof of ["PASSKEY", "TOTP"]) assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }), { proofs: [proof], adminReview: true });
   for (const policy of [
     { proofs: ["EMAIL"], adminReview: false },
+    { proofs: ["TOTP"], adminReview: false },
     { proofs: ["PASSKEY", "TOTP"], adminReview: true },
     { proofs: ["EMAIL", "EMAIL"], adminReview: false },
     { proofs: ["EMAIL", "PASSWORD"], adminReview: false },
@@ -371,7 +373,8 @@ test("proof checks never substitute a missing factor or a missing independent re
   assert.equal(isRecoveryProofSatisfied(["PASSKEY", "TOTP"], false, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: null, reviewedByUserId: null }), false);
   assert.equal(isRecoveryProofSatisfied(["PASSKEY", "TOTP"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: null }), true);
   assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: null }), false);
-  assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: "other-admin" }), true);
+  assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: "other-admin" }), false);
+  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }), true);
   assert.equal(isRecoveryProofSatisfied([], false, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: "other-admin" }), false);
 });
 

@@ -7,7 +7,7 @@ import { prisma, PrismaClient } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
 import { changeAdministrativePassword, startSecurityElevation, verifySecurityElevation } from "./administration";
 import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, getAccountRecoveryRequestId, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
-import { authenticateUser } from "./index";
+import { authenticateUser, hashSessionToken } from "./index";
 import { getOidcAuthenticationContext } from "../../../apps/issuer/src/authorization-policy";
 import {
   createPasskeyBrowserToken,
@@ -278,6 +278,43 @@ function assertion(key: ReturnType<typeof authenticator>, userId: string, challe
     clientExtensionResults: {}, authenticatorAttachment: "platform"
   };
 }
+
+test("ADMIN Hub passkey login requires verified email and records the Hub factor proof", integrationOptions, async (t) => {
+  const previousGlobal = process.env.VIRKI_PASSKEYS_ENABLED;
+  const previousAdmin = process.env.VIRKI_ADMIN_PASSKEYS_ENABLED;
+  process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = "true";
+  t.after(() => {
+    if (previousGlobal === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = previousGlobal;
+    if (previousAdmin === undefined) delete process.env.VIRKI_ADMIN_PASSKEYS_ENABLED; else process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = previousAdmin;
+  });
+
+  const admin = await createTestUser({ role: "ADMIN", emailVerified: false, label: "admin-hub-passkey-login" });
+  const key = authenticator();
+  await prisma.passkeyCredential.create({ data: {
+    userId: admin.id, credentialId: key.credentialId, rpID: "hub.biel.dev.br", publicKey: key.key,
+    counter: 0n, transports: ["internal"], backupEligible: false, backupState: false, name: "Hub login fixture"
+  } });
+
+  const unverifiedToken = createPasskeyBrowserToken();
+  const unverified = await startPasskeyAuthentication(unverifiedToken, "203.0.113.51", admin.email,
+    "hub.biel.dev.br", admin.password, "ADMIN");
+  await assert.rejects(finishPasskeyAuthentication(unverifiedToken,
+    assertion(key, admin.id, unverified.challenge, { targetOrigin: "https://hub.biel.dev.br", targetRpId: "hub.biel.dev.br" }),
+    "hub.biel.dev.br", "ADMIN"), "an ADMIN Hub passkey cannot bypass email verification");
+  assert.equal(await prisma.session.count({ where: { userId: admin.id, revokedAt: null } }), 0,
+    "unverified ADMIN credentials must not create a login session");
+
+  await prisma.user.update({ where: { id: admin.id }, data: { emailVerifiedAt: new Date() } });
+  const verifiedToken = createPasskeyBrowserToken();
+  const verified = await startPasskeyAuthentication(verifiedToken, "203.0.113.52", admin.email,
+    "hub.biel.dev.br", admin.password, "ADMIN");
+  const login = await finishPasskeyAuthentication(verifiedToken,
+    assertion(key, admin.id, verified.challenge, { targetOrigin: "https://hub.biel.dev.br", targetRpId: "hub.biel.dev.br" }),
+    "hub.biel.dev.br", "ADMIN");
+  const session = await prisma.session.findUniqueOrThrow({ where: { tokenHash: hashSessionToken(login.token) } });
+  assert.deepEqual(session.authenticationMethods, ["pwd", "webauthn"], "ADMIN passkey login records the Hub factor used for privileged access");
+});
 
 test("signed backup eligibility is immutable while synced backup state and zero-counter assertions remain legal", integrationOptions, async () => {
   const user = await createTestUser({ label: "passkey-synced-flags" });
