@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { prisma } from "@virki/database";
 import { hashPassword } from "./index";
+import { createRateLimitIdentifierHash } from "./rate-limit-config";
 import {
   createPasskeyBrowserToken,
   passkeysEnabledForRequest,
@@ -299,4 +300,60 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
   await assert.rejects(startPasskeyAuthentication(createPasskeyBrowserToken(), "203.0.113.127", email, "portal.biel.dev.br", "wrong-password"), /Passkey ceremony rejected/);
   assert.equal(credentialReads, 1, "bad password still cannot enumerate credentials");
   assert.equal(savedChallenges, 1, "bad password still cannot create a challenge");
+});
+
+test("a saturated email-only passkey lookup bucket cannot block another source", async (t) => {
+  const email = "Lookup-Budget@Example.invalid";
+  const normalizedEmail = "lookup-budget@example.invalid";
+  const source = "203.0.113.81";
+  const now = new Date();
+  const sharedEmailHash = createRateLimitIdentifierHash(`passkey-lookup:v1:${normalizedEmail}`);
+  type RateLimitRow = {
+    identifierHash: string;
+    attempts: number;
+    windowStartedAt: Date;
+    blockedUntil: Date | null;
+    expiresAt: Date;
+  };
+  const rows = new Map<string, RateLimitRow>([[sharedEmailHash, {
+    identifierHash: sharedEmailHash,
+    attempts: 8,
+    windowStartedAt: now,
+    blockedUntil: new Date(now.getTime() + 15 * 60_000),
+    expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
+  }]]);
+  let userLookups = 0;
+  function replaceMethod(target: object, name: string, method: unknown) {
+    const original = Reflect.get(target, name);
+    Object.defineProperty(target, name, { value: method, configurable: true, writable: true });
+    t.after(() => Object.defineProperty(target, name, { value: original, configurable: true, writable: true }));
+  }
+
+  replaceMethod(prisma, "$transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async (request: { where: { identifierHash: string } }) => rows.get(request.where.identifierHash) ?? null,
+      create: async (request: { data: RateLimitRow }) => {
+        rows.set(request.data.identifierHash, request.data);
+        return request.data;
+      },
+      update: async (request: { where: { identifierHash: string }; data: Partial<RateLimitRow> }) => {
+        const row = rows.get(request.where.identifierHash);
+        if (!row) throw new Error("rate-limit row was not seeded");
+        const updated = { ...row, ...request.data };
+        rows.set(request.where.identifierHash, updated);
+        return updated;
+      }
+    }
+  }));
+  replaceMethod(prisma.user, "findUnique", async () => { userLookups++; return null; });
+
+  await assert.rejects(
+    startPasskeyAuthentication(createPasskeyBrowserToken(), source, email, "portal.biel.dev.br", "irrelevant-password"),
+    /Passkey ceremony rejected/u
+  );
+  assert.equal(userLookups, 1, "a saturated lookup budget for another source must not reject this request before authentication");
+  const scopedHash = createRateLimitIdentifierHash(`passkey-lookup:v2:${JSON.stringify([normalizedEmail, source])}`);
+  assert.equal(rows.get(scopedHash)?.attempts, 1, "this source receives its own normalized account lookup budget");
+  assert.equal(rows.get(sharedEmailHash)?.attempts, 8, "the legacy email-only budget remains isolated from the new source-scoped bucket");
 });
