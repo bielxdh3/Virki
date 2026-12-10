@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encryptOidcPayload, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
+import { encryptOidcClientSecret, encryptOidcPayload, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 
 const env = { VIRKI_OIDC_ADAPTER_KEY: "ab".repeat(32) };
@@ -118,6 +118,30 @@ test("an unavailable client-secret decryption key makes the client unavailable w
       }
     };
     assert.equal(await new PrismaOidcAdapter("Client", database as never).find("client-id"), undefined);
+  } finally {
+    if (previous === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
+    else process.env.VIRKI_OIDC_ADAPTER_KEY = previous;
+  }
+});
+
+test("registered clients are configured for pairwise OIDC subjects", async () => {
+  const previous = process.env.VIRKI_OIDC_ADAPTER_KEY;
+  process.env.VIRKI_OIDC_ADAPTER_KEY = env.VIRKI_OIDC_ADAPTER_KEY;
+  const database = {
+    projectConnection: {
+      findUnique: async () => ({
+        clientId: "client-id",
+        clientSecretCiphertext: encryptOidcClientSecret("synthetic-client-secret", env),
+        name: "Synthetic project",
+        origin: "https://project.example.invalid",
+        redirectUris: ["https://project.example.invalid/callback"],
+        enabled: true
+      })
+    }
+  };
+  try {
+    const client = await new PrismaOidcAdapter("Client", database as never).find("client-id");
+    assert.equal(client?.subject_type, "pairwise");
   } finally {
     if (previous === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
     else process.env.VIRKI_OIDC_ADAPTER_KEY = previous;

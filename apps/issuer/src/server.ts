@@ -12,6 +12,7 @@ import { issuerCorsResponsePolicyMiddleware, issuerSensitiveResponseCachePolicyM
 import { readIssuer, readSigningJwks } from "./issuer-config";
 import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
+import { createPairwiseIdentifier, reencryptPairwiseSubjectMappings, type PairwiseSubjectDatabase } from "./pairwise-subject";
 import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
 const issuer = readIssuer(process.env);
@@ -92,6 +93,7 @@ const provider = new Provider(issuer, {
   ...OIDC_DISCOVERY_CONFIGURATION,
   clientBasedCORS: OIDC_PROVIDER_SECURITY_CONFIGURATION.clientBasedCORS,
   adapter: (model) => new PrismaOidcAdapter(model),
+  pairwiseIdentifier: createPairwiseIdentifier(prisma as unknown as PairwiseSubjectDatabase),
   clients: [],
   clientDefaults: {
     grant_types: ["authorization_code"],
@@ -151,9 +153,19 @@ const provider = new Provider(issuer, {
 });
 
 let securityDataCleanupRunning = false;
+let pairwiseSubjectKeyReencryptionComplete = !process.env.VIRKI_OIDC_ADAPTER_KEY_PREVIOUS;
 async function cleanupExpiredSecurityData(): Promise<void> {
   if (securityDataCleanupRunning) return;
   securityDataCleanupRunning = true;
+  if (!pairwiseSubjectKeyReencryptionComplete && process.env.VIRKI_OIDC_ADAPTER_KEY_PREVIOUS) {
+    try {
+      await reencryptPairwiseSubjectMappings(prisma as unknown as PairwiseSubjectDatabase);
+      pairwiseSubjectKeyReencryptionComplete = true;
+      console.info("Persistent OIDC subject mappings were re-encrypted.");
+    } catch {
+      console.error("Persistent OIDC subject key re-encryption failed.");
+    }
+  }
   try {
     const now = new Date();
     await Promise.all([deleteExpiredOidcArtifacts(prisma, now), cleanupExpiredLoginRateLimits(now)]);

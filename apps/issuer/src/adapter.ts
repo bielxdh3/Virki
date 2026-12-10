@@ -186,6 +186,7 @@ export class PrismaOidcAdapter implements Adapter {
       redirect_uris: redirectUris,
       grant_types: ["authorization_code"],
       response_types: ["code"],
+      subject_type: "pairwise",
       application_type: "web",
       token_endpoint_auth_method: "client_secret_basic",
       scope: "openid profile email",

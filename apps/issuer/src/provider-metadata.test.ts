@@ -7,12 +7,16 @@ import { OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, OIDC_SUPPORTED_ACR_
 import { OIDC_PROVIDER_SECURITY_CONFIGURATION } from "./provider-security-config";
 import { issuerCorsResponsePolicyMiddleware, issuerSensitiveResponseCachePolicyMiddleware } from "./http-security";
 
+const syntheticPairwiseIdentifier = async (_context: unknown, accountId: string, client: { clientId: string }) =>
+  createHash("sha256").update(`${client.clientId}\0${accountId}`).digest("base64url");
+
 test("OIDC discovery advertises supported ACR values and essential claims", async () => {
   assert.equal(OIDC_PROVIDER_SECURITY_CONFIGURATION.features.requestObjects.enabled, false);
   assert.equal(OIDC_PROVIDER_SECURITY_CONFIGURATION.pkce.required(), true);
   const provider = new Provider("https://issuer.example.test", {
     ...OIDC_DISCOVERY_CONFIGURATION,
     ...OIDC_PROVIDER_SECURITY_CONFIGURATION,
+    pairwiseIdentifier: syntheticPairwiseIdentifier,
     scopes: ["openid", "profile", "email"],
     clientDefaults: {
       grant_types: ["authorization_code"],
@@ -49,6 +53,7 @@ test("OIDC discovery advertises supported ACR values and essential claims", asyn
       request_uri_parameter_supported?: unknown;
       response_types_supported?: unknown;
       grant_types_supported?: unknown;
+      subject_types_supported?: unknown;
       jwks_uri?: string;
       userinfo_endpoint?: string;
     };
@@ -61,6 +66,7 @@ test("OIDC discovery advertises supported ACR values and essential claims", asyn
     assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
     assert.deepEqual(metadata.response_types_supported, ["code"]);
     assert.deepEqual(metadata.grant_types_supported, ["authorization_code"]);
+    assert.deepEqual(metadata.subject_types_supported, ["pairwise"]);
     assert.equal(response.headers.get("access-control-allow-origin"), "*");
     assert.equal(response.headers.get("access-control-allow-credentials"), null);
     assert.equal(metadata.request_parameter_supported, undefined);
@@ -110,6 +116,7 @@ test("registered OIDC client CORS enforces redirect-origin policy and never allo
   const provider = new Provider("https://issuer.example.test", {
     ...OIDC_DISCOVERY_CONFIGURATION,
     ...OIDC_PROVIDER_SECURITY_CONFIGURATION,
+    pairwiseIdentifier: syntheticPairwiseIdentifier,
     clients: [{
       client_id: clientId,
       client_secret: clientSecret,
@@ -181,8 +188,13 @@ test("registered OIDC client CORS enforces redirect-origin policy and never allo
     assert.equal(tokenResponse.status, 200);
     assert.equal(tokenResponse.headers.get("cache-control"), "no-store");
     assert.equal(tokenResponse.headers.get("pragma"), "no-cache");
-    const token = (await tokenResponse.json() as { access_token?: string }).access_token;
+    const tokenBody = await tokenResponse.json() as { access_token?: string; id_token?: string };
+    const token = tokenBody.access_token;
     assert.ok(token, "the registered client receives a real opaque access token");
+    assert.ok(tokenBody.id_token, "the registered client receives an ID Token");
+    const idTokenClaims = JSON.parse(Buffer.from(tokenBody.id_token.split(".")[1]!, "base64url").toString("utf8")) as { sub?: string };
+    assert.ok(idTokenClaims.sub);
+    assert.notEqual(idTokenClaims.sub, accountId, "the ID Token does not expose the internal account ID");
 
     const allowedOrigin = "https://project.integration.invalid";
     const allowed = await fetch(`http://127.0.0.1:${address.port}/me`, {
@@ -193,6 +205,8 @@ test("registered OIDC client CORS enforces redirect-origin policy and never allo
     assert.equal(allowed.headers.get("access-control-allow-credentials"), null);
     assert.match(allowed.headers.get("vary") ?? "", /(?:^|,\s*)Origin(?:,|$)/iu);
     assert.equal(allowed.headers.get("cache-control"), "no-store");
+    const userInfo = await allowed.json() as { sub?: string };
+    assert.equal(userInfo.sub, idTokenClaims.sub, "UserInfo returns the same pairwise subject as the ID Token");
 
     const attackerOrigin = "https://attacker.example";
     const denied = await fetch(`http://127.0.0.1:${address.port}/me`, {
@@ -247,6 +261,7 @@ test("token endpoint CORS is limited to registered public clients and their redi
   const provider = new Provider("https://issuer.example.test", {
     ...OIDC_DISCOVERY_CONFIGURATION,
     ...OIDC_PROVIDER_SECURITY_CONFIGURATION,
+    pairwiseIdentifier: syntheticPairwiseIdentifier,
     clients: [
       {
         client_id: confidentialClientId,
