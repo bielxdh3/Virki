@@ -64,3 +64,33 @@ test("OIDC rewrites default to Compose DNS for builds and allow loopback for dir
     else process.env.NODE_ENV = previousNodeEnv;
   }
 });
+
+test("OIDC rewrites reject invalid or unsafe proxy URLs", async () => {
+  const previousIssuer = process.env.VIRKI_OIDC_PROXY_URL;
+  const previousPortal = process.env.VIRKI_PORTAL_HOSTNAME;
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+
+  try {
+    const { default: config } = await import("./next.config.mjs");
+    for (const issuer of [
+      "not a URL",
+      "ftp://oidc-issuer:3003",
+      "file:///etc/passwd",
+      "http://user:secret@oidc-issuer:3003",
+      "http://oidc-issuer:3003?target=other",
+      "http://oidc-issuer:3003#target"
+    ]) {
+      process.env.VIRKI_OIDC_PROXY_URL = issuer;
+      await assert.rejects(config.rewrites(), { message: "Invalid OIDC proxy URL." });
+    }
+
+    process.env.VIRKI_OIDC_PROXY_URL = "https://oidc.example.test/base/";
+    const httpsRewrite = (await config.rewrites()).find((route) => route.source === "/.well-known/:path*");
+    assert.equal(httpsRewrite.destination, "https://oidc.example.test/base/.well-known/:path*");
+  } finally {
+    if (previousIssuer === undefined) delete process.env.VIRKI_OIDC_PROXY_URL;
+    else process.env.VIRKI_OIDC_PROXY_URL = previousIssuer;
+    if (previousPortal === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = previousPortal;
+  }
+});

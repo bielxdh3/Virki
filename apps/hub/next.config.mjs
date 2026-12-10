@@ -27,7 +27,17 @@ const nextConfig = {
     return [{ source: "/:path*", headers }];
   },
   async rewrites() {
-    const issuer = process.env.VIRKI_OIDC_PROXY_URL ?? "http://oidc-issuer:3003";
+    let issuer;
+    try {
+      const proxyUrl = new URL(process.env.VIRKI_OIDC_PROXY_URL ?? "http://oidc-issuer:3003");
+      if (!["http:", "https:"].includes(proxyUrl.protocol) ||
+          proxyUrl.username || proxyUrl.password || proxyUrl.search || proxyUrl.hash) {
+        throw new Error();
+      }
+      issuer = `${proxyUrl.origin}${proxyUrl.pathname.replace(/\/+$/u, "")}`;
+    } catch {
+      throw new Error("Invalid OIDC proxy URL.");
+    }
     const portalHost = process.env.VIRKI_PORTAL_HOSTNAME ?? "portal.biel.dev.br";
     if (portalHost.length > 253 ||
         !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(portalHost)) {
