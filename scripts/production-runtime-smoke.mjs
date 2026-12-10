@@ -190,7 +190,9 @@ try {
   if (!nativeLogin.headers["x-virki-request-id"] || !nativeRecovery.headers["x-virki-request-id"]) {
     throw new Error("The native OCI Hub must serve login and recovery and redirect anonymous ADMIN to its own canonical login.");
   }
-  const response = await waitForResponse(`http://127.0.0.1:${hubPort}/.well-known/openid-configuration`, { host: publicHost });
+  const response = await waitForResponse(`http://127.0.0.1:${hubPort}/.well-known/openid-configuration`, {
+    host: publicHost, "cf-connecting-ip": "127.0.0.1"
+  });
   assertSecurityHeaders(response.headers);
   const discovery = JSON.parse(response.body);
   if (
