@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getPublicOidcRateLimitEndpoint, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits } from "./rate-limit-policy";
+import { OIDC_AUTH_SOURCE_CEILING, getPublicOidcRateLimitEndpoint, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits } from "./rate-limit-policy";
 
 const basic = (value: string) => `Basic ${Buffer.from(value).toString("base64")}`;
 
@@ -117,6 +117,26 @@ test("unsupported methods on known public OIDC paths retain a source-only quota 
   assert.equal(getPlan?.("PUT", "/unknown"), null);
   assert.equal(getPublicOidcRateLimitEndpoint("PUT", "/me"), null,
     "provider method validation remains unchanged while the issuer meters the request");
+});
+
+test("authorization metadata and JWKS use source-only quotas without identity buckets", () => {
+  const paths = [
+    ["/.well-known/openid-configuration", "discovery"],
+    ["/.well-known/oauth-authorization-server", "discovery"],
+    ["/jwks", "jwks"]
+  ] as const;
+  for (const [path, endpoint] of paths) {
+    for (const method of ["GET", "HEAD", "POST"]) {
+      assert.deepEqual(getPublicOidcRateLimitPlan(method, path), { endpoint, sourceOnly: true }, `${method} ${path}`);
+    }
+    const checks = selectPublicOidcRateLimits("203.0.113.45", null, endpoint);
+    assert.deepEqual(checks[0], {
+      identifier: `oidc-public-source:${endpoint}:203.0.113.45`,
+      maxAttempts: OIDC_AUTH_SOURCE_CEILING
+    });
+  }
+  assert.deepEqual(getPublicOidcRateLimitPlan("GET", "/auth"), null,
+    "the existing authorization route keeps its dedicated auth quota flow");
 });
 
 test("noncanonical OIDC endpoint aliases are detectable before provider routing", () => {
