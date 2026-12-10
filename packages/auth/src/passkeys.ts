@@ -9,7 +9,7 @@ import {
 } from "@simplewebauthn/server";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
-  authenticateUser,
+  authenticateUserWithRateLimit,
   consumeRateLimitAttemptInTransaction,
   generateSessionToken,
   getSessionExpiresAt,
@@ -334,13 +334,10 @@ export async function startPasskeyAuthentication(token: string, source: string, 
     // Credential IDs/transports are stable metadata. Disclose only after a password proof,
     // so an arbitrary unauthenticated email cannot enumerate passkey enrollment.
     const normalizedEmail = normalizeEmail(email);
-    const accountLimit = await prisma.$transaction(tx => consumeRateLimitAttemptInTransaction(
-      tx, `passkey-lookup:v2:${JSON.stringify([normalizedEmail, source])}`, new Date(), 8
-    ));
-    if (!accountLimit.allowed) throw FAILURE;
-    // Use the existing constant-cost dummy-hash path for missing/inactive actors.
-    // The identity is still revalidated and pinned to the password verifier below.
-    const actor = await authenticateUser(normalizedEmail, password);
+    // Share the normal USER login's source, account/source, and aggregate account failure budget.
+    // This retains its valid-password recovery behavior for an already blocked account.
+    const authentication = await authenticateUserWithRateLimit(normalizedEmail, password, new Date(), source, "USER");
+    const actor = authentication.user;
     const user = actor?.role === "USER"
       ? await prisma.user.findUnique({ where: { id: actor.id }, select: { id: true, passwordHash: true, isActive: true, accountStatus: true, role: true } })
       : null;

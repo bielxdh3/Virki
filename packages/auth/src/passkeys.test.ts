@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { prisma } from "@virki/database";
 import { hashPassword } from "./index";
-import { createRateLimitIdentifierHash } from "./rate-limit-config";
+import { createLoginAccountRateLimitIdentifierHash, createRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import {
   createPasskeyBrowserToken,
   passkeysEnabledForRequest,
@@ -302,12 +302,25 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
   assert.equal(savedChallenges, 1, "bad password still cannot create a challenge");
 });
 
-test("a saturated email-only passkey lookup bucket cannot block another source", async (t) => {
+test("passkey password proof shares the login account budget and preserves recovery from another source", async (t) => {
   const email = "Lookup-Budget@Example.invalid";
   const normalizedEmail = "lookup-budget@example.invalid";
-  const source = "203.0.113.81";
+  const firstSource = "203.0.113.81";
+  const secondSource = "203.0.113.82";
   const now = new Date();
   const sharedEmailHash = createRateLimitIdentifierHash(`passkey-lookup:v1:${normalizedEmail}`);
+  const accountHash = createLoginAccountRateLimitIdentifierHash(scopeLoginRateLimitEmail(normalizedEmail, "USER"));
+  const firstSourceHash = createRateLimitIdentifierHash(`login-source-failure:v3:USER:${firstSource}`);
+  const password = "valid-passkey-lookup-password";
+  const actor = {
+    id: "passkey-lookup-user",
+    email: normalizedEmail,
+    displayName: "Member",
+    passwordHash: await hashPassword(password),
+    role: "USER",
+    isActive: true,
+    accountStatus: "ACTIVE"
+  };
   type RateLimitRow = {
     identifierHash: string;
     attempts: number;
@@ -315,14 +328,26 @@ test("a saturated email-only passkey lookup bucket cannot block another source",
     blockedUntil: Date | null;
     expiresAt: Date;
   };
-  const rows = new Map<string, RateLimitRow>([[sharedEmailHash, {
-    identifierHash: sharedEmailHash,
-    attempts: 8,
-    windowStartedAt: now,
-    blockedUntil: new Date(now.getTime() + 15 * 60_000),
-    expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
-  }]]);
+  const rows = new Map<string, RateLimitRow>([
+    [sharedEmailHash, {
+      identifierHash: sharedEmailHash,
+      attempts: 8,
+      windowStartedAt: now,
+      blockedUntil: new Date(now.getTime() + 15 * 60_000),
+      expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
+    }],
+    [accountHash, {
+      identifierHash: accountHash,
+      attempts: 19,
+      windowStartedAt: now,
+      blockedUntil: null,
+      expiresAt: new Date(now.getTime() + 24 * 60 * 60_000)
+    }]
+  ]);
   let userLookups = 0;
+  let credentialReads = 0;
+  let savedChallenges = 0;
+  let savedProofHash: string | undefined;
   function replaceMethod(target: object, name: string, method: unknown) {
     const original = Reflect.get(target, name);
     Object.defineProperty(target, name, { value: method, configurable: true, writable: true });
@@ -343,17 +368,46 @@ test("a saturated email-only passkey lookup bucket cannot block another source",
         const updated = { ...row, ...request.data };
         rows.set(request.where.identifierHash, updated);
         return updated;
+      },
+      deleteMany: async (request: { where: { identifierHash: { in: string[] } } }) => {
+        for (const identifierHash of request.where.identifierHash.in) rows.delete(identifierHash);
+        return { count: request.where.identifierHash.in.length };
       }
     }
   }));
-  replaceMethod(prisma.user, "findUnique", async () => { userLookups++; return null; });
+  replaceMethod(prisma.user, "findUnique", async () => { userLookups++; return actor; });
+  replaceMethod(prisma, "passkeyCredential", {
+    findMany: async () => {
+      credentialReads++;
+      return [{ credentialId: "listed-credential-id", transports: ["internal"] }];
+    }
+  });
+  replaceMethod(prisma, "passkeyChallenge", {
+    create: async (request: { data: { proofHash?: string } }) => {
+      savedChallenges++;
+      savedProofHash = request.data.proofHash;
+      return {};
+    },
+    findMany: async () => []
+  });
 
   await assert.rejects(
-    startPasskeyAuthentication(createPasskeyBrowserToken(), source, email, "portal.biel.dev.br", "irrelevant-password"),
+    startPasskeyAuthentication(createPasskeyBrowserToken(), firstSource, email, "portal.biel.dev.br", "wrong-password"),
     /Passkey ceremony rejected/u
   );
-  assert.equal(userLookups, 1, "a saturated lookup budget for another source must not reject this request before authentication");
-  const scopedHash = createRateLimitIdentifierHash(`passkey-lookup:v2:${JSON.stringify([normalizedEmail, source])}`);
-  assert.equal(rows.get(scopedHash)?.attempts, 1, "this source receives its own normalized account lookup budget");
-  assert.equal(rows.get(sharedEmailHash)?.attempts, 8, "the legacy email-only budget remains isolated from the new source-scoped bucket");
+  assert.equal(rows.get(accountHash)?.attempts, 20, "a failed passkey password proof consumes the shared login account budget");
+  assert.ok(rows.get(accountHash)?.blockedUntil && rows.get(accountHash)!.blockedUntil! > now, "the existing login threshold blocks the account after its final allowed failure");
+  assert.equal(userLookups, 1);
+  assert.equal(credentialReads, 0, "a failed password proof cannot enumerate credentials");
+  assert.equal(savedChallenges, 0, "a failed password proof cannot create a challenge");
+
+  const options = await startPasskeyAuthentication(createPasskeyBrowserToken(), secondSource, email, "portal.biel.dev.br", password);
+  assert.equal(options.allowCredentials?.[0]?.id, "listed-credential-id", "a correct password can recover the same blocked account from another source");
+  assert.equal(userLookups, 3, "the shared login verifier and current-password recheck both ran");
+  assert.equal(credentialReads, 1);
+  assert.equal(savedChallenges, 1);
+  assert.equal(savedProofHash, hashPasskeyChallenge(actor.passwordHash));
+  assert.equal(rows.get(sharedEmailHash)?.attempts, 8, "the legacy email-only bucket cannot block a valid proof from another source");
+  assert.equal(rows.has(accountHash), false, "valid password recovery clears the existing account-wide login block");
+  assert.equal(rows.get(firstSourceHash)?.attempts, 1, "the original failed proof remains counted in the shared source budget");
 });
