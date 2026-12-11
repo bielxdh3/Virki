@@ -523,6 +523,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(stale.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
     await expect(stale.page.getByLabel("Nova senha", { exact: true })).toBeVisible();
     await expect(stale.page.locator('form input[name="requestId"]')).toHaveValue(requestId);
+    await expect(stale.page.getByRole("button", { name: "Concluir recuperação" }))
+      .toBeEnabled(); // RecoveryCompletionForm deliberately gates submit until hydration.
     const staleCsrf = await stale.page.locator('form input[name="csrfToken"]').inputValue();
     expect(/^v2\./u.test(staleCsrf), "stale form must have a genuine page-issued recovery CSRF token").toBe(true);
     const replayPassword = `replayed-normal-admin-${randomUUID()}-password`;
