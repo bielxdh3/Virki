@@ -40,7 +40,7 @@ test("production backup/restore workflow accepts a simulated successful clone an
     "create_verified_backup", { revisions: candidate });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /backup restored and all committed migrations validated/u);
-  const names = result.files("backups").filter((name) => /^virki-.*\.dump$/u.test(name));
+  const names = result.files("backups").filter((name) => /^virki-.*\.dump\.enc$/u.test(name));
   assert.equal(names.length, 1);
   const marker = readFileSync(path.join(f.root, ".virki-migration-verification"), "utf8");
   assert.match(marker, new RegExp(`^revision=${candidate}$`, "mu"));

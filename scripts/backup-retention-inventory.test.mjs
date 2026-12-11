@@ -7,7 +7,7 @@ import test from "node:test";
 import { inventoryBackupDirectory } from "./backup-retention-inventory.mjs";
 
 const revision = "a".repeat(40);
-const backupName = "virki-20261003-120000-a1b2c3.dump";
+const backupName = "virki-20261003-120000-a1b2c3.dump.enc";
 
 async function withInventoryFixture(callback) {
   const root = await mkdtemp(path.join(os.tmpdir(), "virki-backup-inventory-"));
@@ -79,6 +79,29 @@ test("stale, mismatched and malformed verification evidence never makes a backup
     assert.equal(inventory.verificationMarker.currentForNextDeployment, false);
     assert.equal(inventory.files[0].classification, process.platform === "win32" ? "backup_without_durable_verification" : "verification_hash_mismatch");
     assert.deepEqual(inventory.retentionPlan.plannedDeletions, []);
+  });
+});
+
+test("legacy plaintext backups remain preserved but cannot satisfy the encrypted verification marker", async () => {
+  await withInventoryFixture(async (root) => {
+    const contents = "legacy plaintext backup fixture";
+    const legacyName = "virki-20261003-120001-abcdef.dump";
+    const digest = createHash("sha256").update(contents).digest("hex");
+    await writeFile(path.join(root, legacyName), contents, { mode: 0o600 });
+    await writeFile(path.join(root, ".virki-migration-verification"), [
+      `revision=${revision}`,
+      `backup_name=${legacyName}`,
+      `backup_sha256=${digest}`,
+      "verified_at=2026-10-03T12:00:00Z",
+      "",
+    ].join("\n"), { mode: 0o600 });
+
+    const inventory = await inventoryBackupDirectory(root, { now: Date.parse("2026-10-03T12:30:00Z"), getStatfs: fakeStatfs(60) });
+    assert.equal(inventory.verificationMarker.status, process.platform === "win32" ? "unsafe" : "malformed");
+    assert.equal(inventory.verificationMarker.currentForNextDeployment, false);
+    assert.equal(inventory.files[0].classification, "backup_without_durable_verification");
+    assert.equal(inventory.files[0].action, "PRESERVE");
+    assert.equal(await readFile(path.join(root, legacyName), "utf8"), contents);
   });
 });
 

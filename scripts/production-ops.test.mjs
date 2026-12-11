@@ -683,7 +683,7 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
     });
 
     await suite.test("recovery accepts one current verified backup and rejects every other backup entry", () => {
-      const backupName = "virki-20261010-120000-abcdef.dump";
+      const backupName = "virki-20261010-120000-abcdef.dump.enc";
       const target = partialRecoveryFixture("recovery-verified-backup", ({ root, backups }) => {
         writeFileSync(path.join(backups, backupName), "", { mode: 0o600 });
         writeFileSync(path.join(root, ".virki-migration-verification"), [
