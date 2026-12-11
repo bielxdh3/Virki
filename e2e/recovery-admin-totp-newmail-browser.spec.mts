@@ -131,6 +131,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
   const administrativePassword = randomBytes(32).toString("base64url");
   const newPassword = randomBytes(32).toString("base64url");
   const otherPassword = randomBytes(32).toString("base64url");
+  let recoveryPhase = "fixture-setup";
   try {
     const secret = createTotpSecret();
     const owner = await database.user.create({
@@ -169,6 +170,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       httpOnly: true, secure: true, sameSite: "Lax"
     }]);
     const ownerPage = await ownerContext.newPage();
+    recoveryPhase = "owner-security-page";
     if (accountRole === "ADMIN") await addCloudflareAccessHeader(ownerPage);
     await ownerPage.goto(`${recoveryOrigin}/${accountRole === "ADMIN" ? "admin" : "account"}/security`);
     await expect(ownerPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
@@ -181,6 +183,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const reviewerPage = await reviewerContext.newPage();
     await addCloudflareAccessHeader(reviewerPage);
     await signInReviewer(reviewerPage, database, reviewer);
+    recoveryPhase = "reviewer-signed-in";
 
     // A request on the opposite surface must be synthetic, never a cross-role
     // capability. The USER path proves Hub Access does not turn USER into ADMIN.
@@ -222,6 +225,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
         `${name} must stay host-only`).toBe(false);
     }
     await expect(recoveryPage).toHaveURL(/\/recover\?requestId=[A-Za-z0-9_-]{43}$/u);
+    recoveryPhase = "recovery-started";
     const requestId = new URL(recoveryPage.url()).searchParams.get("requestId")!;
     const recovery = await database.accountRecoveryRequest.findUnique({
       where: { id: requestId },
@@ -282,6 +286,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     await totpStage.locator('input[name="code"]').fill(totpAt(secret));
     await totpStage.getByRole("button", { name: "Confirmar", exact: true }).click();
     await expect(totpStage.getByText("Confirmado.", { exact: true })).toBeVisible();
+    recoveryPhase = "independent-totp-proved";
     await expect(recoveryPage.getByRole("status").filter({ hasText: "aprovação de outro administrador ativo" })).toBeVisible();
     const afterProof = await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
@@ -310,6 +315,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const elevation = reviewerPage.locator("section.surface").filter({
       has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
     });
+    recoveryPhase = "reviewer-elevation";
     const form = elevation.locator("form").first();
     await form.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
     await form.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password);
@@ -325,6 +331,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     await reviewerPage.locator("article.list-row").filter({ hasText: ownedEmail })
       .getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
     await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=recovery#admin-content`);
+    recoveryPhase = "recovery-approved";
     const approved = await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
       select: { status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true }
@@ -340,6 +347,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     })).toBe(0);
     await recoveryPage.reload();
     const mailbox = recoveryPage.locator('[aria-label="Verificação do novo e-mail"]');
+    recoveryPhase = "replacement-mail-verification";
     await expect(mailbox.getByRole("heading", { name: "Confirme um novo e-mail antes de trocar a senha" })).toBeVisible();
     await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     await mailbox.getByLabel("Novo endereço de e-mail", { exact: true }).fill(replacementEmail);
@@ -491,6 +499,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       ? `${recoveryOrigin}${protectedPath}`
       : `${recoveryOrigin}${protectedPath}?recovered=password`);
     await expect(recoveryPage.getByRole("heading", { level: 1, name: protectedHeading, exact: true })).toBeVisible();
+    recoveryPhase = "recovery-completed";
     const changedUser = await database.user.findUniqueOrThrow({
       where: { id: owner.id }, select: {
         email: true, emailNormalized: true, emailVerifiedAt: true,
@@ -601,6 +610,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     // revoked the prior factor, then prove it before reaching the Hub.
     const freshContext = await newContext();
     const freshPage = await freshContext.newPage();
+    recoveryPhase = "fresh-login-after-recovery";
     if (accountRole === "ADMIN") await addCloudflareAccessHeader(freshPage);
     expect((await freshPage.goto(`${recoveryOrigin}${protectedPath}`))?.status()).toBe(200);
     await expect(freshPage).toHaveURL(`${recoveryOrigin}/login?returnTo=${encodeURIComponent(protectedPath)}`);
@@ -693,10 +703,12 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(freshSession.id).not.toBe(consumed.bootstrapSessionId);
     expect(freshSession.revokedAt).toBeNull();
     expect(freshSession.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    recoveryPhase = "complete";
   } finally {
     // AuditLog is append-only and its actor FK RESTRICTs deletes. Never
     // UPDATE/DELETE audit rows or attempt a fragile User FK cleanup. The
     // dedicated disposable E2E runner drops virki_e2e_test after the suite.
+    if (recoveryPhase !== "complete") console.error(`E2E TOTP_ADMIN journey stopped: role=${accountRole}; phase=${recoveryPhase}.`);
     const closes = await Promise.allSettled(contexts.map((context) => context.close()));
     // Keep this owner-labelled fixture and its outbox/audit receipts intact.
     await database.$disconnect();

@@ -2623,6 +2623,10 @@ for (const role of ["USER", "ADMIN"] as const) {
       await expect(active.page).toHaveURL(`${origin}/recover?restart=1`);
       expect((await context.cookies(origin)).find(cookie => cookie.name === cookieName)?.value === before.value).toBe(true);
       await active.page.goto(`${origin}/recover`);
+      // The page-level route below takes precedence over the context-level route
+      // that normally adds Cloudflare Access. Preserve the Hub assertion on
+      // the real Server Action request after this navigation.
+      if (role === "ADMIN") await addCloudflareAccessHeader(active.page, { hubOnlyBrowserRedirects: true });
       await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
       await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
       // The fixed UI requires an explicit checkbox, but this test deliberately

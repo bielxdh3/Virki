@@ -499,6 +499,10 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
 
     const elevationSection = adminPage.locator("section.surface").filter({ has: adminPage.getByRole("heading", { name: "Elevação temporária", exact: true }) });
     const elevationForm = elevationSection.locator("form").first();
+    const elevationHeadings = await adminPage.locator("h1, h2").allTextContents();
+    const scopeSelectCount = await adminPage.locator('select[name="scope"]').count();
+    console.info(`E2E OIDC reviewer elevation page: path=${new URL(adminPage.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
+    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible({ timeout: 15_000 });
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_ACCESS_CHANGE");
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.recoveryReviewer.password);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(fixture.recoveryReviewer.administrativePassword);
