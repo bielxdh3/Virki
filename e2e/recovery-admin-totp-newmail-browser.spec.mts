@@ -755,7 +755,9 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       await expect(totpSection).toBeVisible();
       await totpSection.getByLabel("Senha atual", { exact: true }).fill(newPassword);
       await totpSection.getByRole("button", { name: "Configurar aplicativo autenticador", exact: true }).click();
-      const totpSecret = (await totpSection.locator('[data-sensitive-one-time-value="true"] code').textContent())?.trim();
+      const totpSecretCode = totpSection.locator('code[data-sensitive-one-time-value="true"]');
+      await expect(totpSecretCode, "ADMIN TOTP enrollment must render its one-time secret").toBeVisible({ timeout: 30_000 });
+      const totpSecret = (await totpSecretCode.textContent({ timeout: 5_000 }))?.trim();
       expect(totpSecret, "recovered ADMIN must receive a new, one-time TOTP enrollment secret").toBeTruthy();
       recoveryPhase = "admin-totp-enrollment";
       const pendingFactor = await database.totpFactor.findUniqueOrThrow({
