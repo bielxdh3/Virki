@@ -767,12 +767,14 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       const setupCode = await freshTotpCode(totpSecret!, pendingFactor.lastUsedStep);
       await totpSection.getByLabel("Código atual do aplicativo", { exact: true }).fill(setupCode);
       await totpSection.getByRole("button", { name: "Ativar TOTP", exact: true }).click();
-      await expect(totpSection.getByRole("button", { name: "Continuar para entrar", exact: true })).toBeVisible();
+      await expect(freshPage.getByRole("heading", { name: "Configuração concluída", exact: true })).toBeVisible();
       expect(await database.totpFactor.findUniqueOrThrow({
         where: { userId: owner.id }, select: { status: true, confirmedAt: true }
       })).toMatchObject({ status: "ACTIVE", confirmedAt: expect.any(Date) });
+      const continueToLogin = freshPage.getByRole("button", { name: "Continuar para entrar", exact: true });
+      await expect(continueToLogin).toBeVisible();
       recoveryPhase = "admin-enrollment-complete";
-      await totpSection.getByRole("button", { name: "Continuar para entrar", exact: true }).click();
+      await continueToLogin.click();
       await expect(freshPage).toHaveURL(`${hubUrl}/login?adminMfa=ready`);
 
       expect((await freshPage.goto(`${hubUrl}${protectedPath}`))?.status()).toBe(200);
