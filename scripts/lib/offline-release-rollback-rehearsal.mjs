@@ -2,6 +2,7 @@
 // checked-in production Bash runner. All Docker/Compose functions are stubs.
 // It must never execute production-server.sh as a whole or use SSH.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -11,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const productionSource = readFileSync(fileURLToPath(new URL("../production-server.sh", import.meta.url)), "utf8");
 const sha = /^[a-f0-9]{40}$/u;
 const exposedFunctions = new Set([
-  "cleanup_failed_backup_verification", "create_verified_backup", "cleanup_deploy_staging",
+  "cleanup_failed_backup_verification", "create_verified_backup", "assert_backup_encryption_ready", "cleanup_deploy_staging",
   "maintenance_on", "stop_routed_services", "apply_production_migrations",
   "resume_services", "activate_source", "assert_production_mail_worker_ready",
   // Keep the rehearsal linked to real checkpoint/recovery functions rather
@@ -26,18 +27,27 @@ export function disposableReleaseFixture(t, predecessor, candidate) {
   assert.match(candidate, sha);
   assert.notEqual(predecessor, candidate);
   const root = mkdtempSync(path.join(os.tmpdir(), "virki-disposable-release-rehearsal-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const operatorHome = `${root}-operator-home`;
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(operatorHome, { recursive: true, force: true });
+  });
   for (const name of ["backups", ".deploy-tmp", "releases", `releases/${predecessor}`,
     `releases/${candidate}`, `releases/${candidate}/infra`,
-    `releases/${candidate}/infra/postgres-init`]) {
+    `releases/${candidate}/infra/postgres-init`, `releases/${candidate}/scripts`]) {
     mkdirSync(path.join(root, name), { recursive: true, mode: 0o700 });
   }
+  const backupKeyDirectory = path.join(operatorHome, ".config", "virki");
+  mkdirSync(backupKeyDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(path.join(backupKeyDirectory, "backup-encryption.key"), randomBytes(32), { mode: 0o600 });
+  writeFileSync(path.join(root, "releases", candidate, "scripts", "backup-encryption.mjs"),
+    readFileSync(fileURLToPath(new URL("../backup-encryption.mjs", import.meta.url))), { mode: 0o600 });
   symlinkSync(`releases/${predecessor}`, path.join(root, "current"));
   writeFileSync(path.join(root, ".virki-deploy-revision"), `${predecessor}\n`, { mode: 0o600 });
   writeFileSync(path.join(root, "releases", predecessor, "identity.txt"), "original identity\n");
   writeFileSync(path.join(root, "backups", "prior.dump"), "original backup\n");
   writeFileSync(path.join(root, "releases", candidate, "infra", "postgres-init", "10-virki-database-roles.sh"), "# disposable role script\n");
-  return { root, predecessor, candidate };
+  return { root, predecessor, candidate, operatorHome };
 }
 
 function functionFromProduction(name) {
@@ -122,7 +132,7 @@ reconcile_application_database_roles() { printf 'reconcile_application_database_
  * a fresh local /tmp fixture. All service effects are stubbed and logged.
  */
 export function runProductionShellRehearsal(f, names, expression, options = {}) {
-  const { root, candidate } = f;
+  const { root, candidate, operatorHome } = f;
   assert.ok(path.basename(root).startsWith("virki-disposable-release-rehearsal-"));
   assert.ok(root.startsWith(os.tmpdir() + path.sep));
   assert.ok(!root.includes("\n") && !root.includes("'"));
@@ -142,6 +152,8 @@ revision="$2"
 failure="$3"
 readonly operations_log="$4"
 readonly backup_dir="$root/backups"
+readonly backup_key_dir="\${HOME:-}/.config/virki"
+readonly backup_key_path="$backup_key_dir/backup-encryption.key"
 readonly temp_dir="$root/.deploy-tmp"
 readonly release_dir="$root/releases"
 readonly current_link="$root/current"
@@ -156,7 +168,7 @@ ${expression}
 `;
   const result = spawnSync("bash", ["-s", "--", root, revision, failure, operationsLog], {
     input: program, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024,
-    env: { ...process.env },
+    env: { ...process.env, HOME: operatorHome },
   });
   assert.equal(result.error, undefined, String(result.error));
   return {

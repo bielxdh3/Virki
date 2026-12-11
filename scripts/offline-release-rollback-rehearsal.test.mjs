@@ -36,7 +36,7 @@ function assertApplicationRolesReconciledBeforeServices(result) {
 
 test("production backup/restore workflow accepts a simulated successful clone and hashes the preserved backup", linuxRehearsalOnly, (t) => {
   const f = disposableReleaseFixture(t, prior, candidate);
-  const result = runProductionShellRehearsal(f, ["cleanup_failed_backup_verification", "create_verified_backup"],
+  const result = runProductionShellRehearsal(f, ["cleanup_failed_backup_verification", "assert_backup_encryption_ready", "create_verified_backup"],
     "create_verified_backup", { revisions: candidate });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /backup restored and all committed migrations validated/u);
@@ -54,7 +54,7 @@ test("production backup/restore workflow accepts a simulated successful clone an
 
 test("failed clone migration removes only unverified backup and clone artifacts; predecessor persists", linuxRehearsalOnly, (t) => {
   const f = disposableReleaseFixture(t, prior, candidate);
-  const result = runProductionShellRehearsal(f, ["cleanup_failed_backup_verification", "create_verified_backup"],
+  const result = runProductionShellRehearsal(f, ["cleanup_failed_backup_verification", "assert_backup_encryption_ready", "create_verified_backup"],
     "create_verified_backup", { revisions: candidate, failure: "clone-migration" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /simulated clone migration failure/u);
@@ -69,7 +69,7 @@ test("failed clone migration removes only unverified backup and clone artifacts;
 test("failed real production migration remains in maintenance with intact predecessor release and backup", linuxRehearsalOnly, (t) => {
   const f = disposableReleaseFixture(t, prior, candidate);
   const result = runProductionShellRehearsal(f,
-    ["assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup", "write_migration_guard", "maintenance_on", "stop_routed_services", "cleanup_failed_backup_verification", "create_verified_backup", "apply_production_migrations"],
+    ["assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup", "write_migration_guard", "maintenance_on", "stop_routed_services", "cleanup_failed_backup_verification", "assert_backup_encryption_ready", "create_verified_backup", "apply_production_migrations"],
     "maintenance_on; create_verified_backup; apply_production_migrations", { failure: "production-migration", revisions: candidate });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /simulated production migration failure/u);
