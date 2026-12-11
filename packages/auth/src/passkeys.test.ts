@@ -20,7 +20,7 @@ import {
 test("passkey password proof defers the rate-limit clock until account locks are acquired", () => {
   const source = readFileSync(new URL("./passkeys.ts", import.meta.url), "utf8");
   assert.match(source,
-    /authenticateUserWithRateLimit\(normalizedEmail, password, \(\) => new Date\(\), source, "USER"\)/u);
+    /authenticateUserWithRateLimit\(normalizedEmail, password, \(\) => new Date\(\), source, role\)/u);
 });
 
 test("WebAuthn cannot expand the USER origin to the ADMIN subdomain", () => {
