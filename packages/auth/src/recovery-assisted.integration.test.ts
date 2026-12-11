@@ -12,7 +12,7 @@ import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithE
 import { hashPassword, verifyPassword } from "./index";
 import {
   finishRecoveryPasskeyAssertion, normalizeRecoveryPolicy, startMultiMethodRecovery, startRecoveryNewMailbox,
-  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode, verifyMultiMethodRecoveryEmail,
+  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode,
   verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox
 } from "./recovery-methods";
 import { approveAccountRecovery, consumeApprovedAccountRecovery, createTotpSecret, hashRecoveryCode } from "./security";
