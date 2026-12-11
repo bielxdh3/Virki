@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
-import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
+import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { hashSessionToken } from "./index";
+import { startMultiMethodRecovery, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import {
-  approveAccountRecovery,
   consumeApprovedAccountRecovery,
   createTotpSecret,
   disableTotp,
@@ -14,18 +14,15 @@ import {
   generateDeviceToken,
   generateRecoveryCode,
   getLoginCeremonyFailureStage,
-  getAccountRecoveryRequestId,
   hashDeviceToken,
   hashRecoveryCode,
   LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT,
   LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT,
   type LoginCeremonyStart,
-  requestAccountRecovery,
   regenerateRecoveryCodes,
   revokeTrustedDevice,
   SecurityMutationError,
   startLoginCeremony,
-  verifyAccountRecoveryEmail,
   verifyLoginEmailCode,
   verifyLoginRecoveryCode,
   verifyLoginTotpCode,
@@ -208,15 +205,6 @@ function totpAt(secret: string, when: Date): string {
   const offset = digest[digest.length - 1] & 0x0f;
   const binary = ((digest[offset] & 0x7f) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3];
   return String(binary % 1_000_000).padStart(6, "0");
-}
-
-async function openLatestRecovery(email: string, now: Date) {
-  const emails = (await queuedEmails(email)).filter((message) => message.kind === "ACCOUNT_RECOVERY");
-  const latest = emails.at(-1);
-  const requestKey = requestKeyFromActionUrl(latest?.actionUrl);
-  const opened = await getAccountRecoveryRequestId(requestKey, now);
-  assert.ok(opened, "the newest emailed recovery link opens");
-  return { requestId: opened.id, requestKey, code: latest?.code };
 }
 
 test("a TOTP device is trusted only after the TOTP step completes", integrationOptions, async () => {
@@ -795,20 +783,19 @@ test("recovery-code regeneration rechecks active account state under the account
 });
 
 test("an approved account recovery purges OIDC artifacts for that account only", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "oidc-recovery-owner" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "oidc-recovery-owner" });
   const other = await createTestUser({ label: "oidc-recovery-other" });
-  const admin = await createTestUser({ role: "ADMIN", label: "oidc-recovery-admin" });
   await seedOidcArtifact(owner.id);
   await seedOidcArtifact(other.id);
 
   const start = new Date();
-  const { sessionId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", start);
-  await requestAccountRecovery(owner.email, "pt-BR", start);
-  const legit = await openLatestRecovery(owner.email, start);
-  await verifyAccountRecoveryEmail(legit.requestId, legit.requestKey, legit.code ?? "", start);
-  await approveAccountRecovery({ id: admin.id, role: "ADMIN" }, sessionId, legit.requestId, start);
-  const approved = await openLatestRecovery(owner.email, start);
-  await consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "integration-oidc-password-1", start);
+  const recovery = await startMultiMethodRecovery(owner.email, "USER", { proofs: ["EMAIL", "TOTP"], adminReview: false }, "pt-BR", start);
+  const code = (await queuedEmails(owner.email)).filter((message) => message.kind === "ACCOUNT_RECOVERY").at(-1)?.code;
+  assert.match(code ?? "", /^\d{6}$/u);
+  await verifyMultiMethodRecoveryEmail(recovery.requestId, recovery.requestKey, recovery.browserToken, code!, "USER", start);
+  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(secret, start), "USER", start);
+  await consumeApprovedAccountRecovery(recovery.requestId, recovery.requestKey, "integration-oidc-password-1", start, "USER", recovery.browserToken);
 
   assert.equal(await countOidcArtifacts(owner.id), 0);
   assert.equal(await countOidcArtifacts(other.id), 1);

@@ -496,7 +496,7 @@ function seedRecoveryProofPolicyFixtures() {
   return `
 BEGIN;
 UPDATE "AccountRecoveryRequest"
-SET "recoveryProofs" = ARRAY['EMAIL', 'TOTP']::TEXT[],
+SET "recoveryProofs" = ARRAY['RECOVERY_CODE']::TEXT[],
     "recoveryRole" = 'USER'::"UserRole",
     "recoveryAdminReview" = FALSE,
     "purpose" = 'RECOVERY'::"RecoveryRequestPurpose",
