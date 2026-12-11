@@ -91,12 +91,12 @@ async function latestCode(db: PrismaClient, email: string, kind: string, key?: s
 
 async function elevateWithUi(page: Page, db: PrismaClient, actor: Reviewer | Owner, scope: "ADMIN_CREDENTIAL_CHANGE" | "ACCOUNT_STATE_CHANGE") {
   const section = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-  const start = section.locator("form").first();
+  const start = section.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
   await start.locator('select[name="scope"]').selectOption(scope);
   await start.getByLabel("Senha normal atual", { exact: true }).fill(actor.password);
   await start.getByLabel("Senha administrativa", { exact: true }).fill(actor.administrativePassword);
   await start.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-  const verify = section.locator("form").nth(1);
+  const verify = section.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
   await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
   const requestKey = await verify.locator('input[name="requestKey"]').inputValue();
   await verify.getByLabel("Código", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
