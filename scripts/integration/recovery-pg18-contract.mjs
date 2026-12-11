@@ -103,7 +103,8 @@ export const RECOVERY_PG18_SUITES = Object.freeze([
     databasePrefix: "virki_w2_assisted_",
     file: "packages/auth/src/recovery-assisted.integration.test.ts",
     names: Object.freeze([
-      "PG18 EMAIL_ADMIN: verified old inbox plus elevated other ADMIN resets USER without replacement mailbox",
+      "PG18 EMAIL_ADMIN: email-only assisted recovery is rejected by the fixed policy",
+      "PG18 RECOVERY_CODE: one-time code independently approves recovery without old-mailbox proof",
       "PG18 TOTP_ADMIN: revoked reviewer cannot consume even after verified replacement inbox",
       "PG18 TOTP_ADMIN: USER reset succeeds only after independent review and new mailbox ownership proof",
       "PG18 PASSKEY_ADMIN: signed hub RP assertion, no self-review, independent elevated ADMIN and pre-reset mailbox safety"

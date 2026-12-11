@@ -1,9 +1,10 @@
+import { createHash, randomBytes } from "node:crypto";
 import { Prisma, prisma } from "@virki/database";
-import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, writeAuditLogInTransaction } from "./index";
+import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, writeAuditLogInTransaction } from "./index";
 import { isSingleMailboxAddress } from "./email-address";
 import { enqueueEmailMessageForClient, getEmailEnqueueStatus } from "./email";
 import {
-  generateNumericCode, hashEmailAddress, hashSecurityCode,
+  generateNumericCode, getRecoveryActionBaseUrl, hashEmailAddress, hashSecurityCode,
   lockActiveRecoveryAccountInTransaction, verifySecurityCode
 } from "./security";
 
@@ -18,6 +19,152 @@ export type RecoveryEmailRebindActor = {
 export const RECOVERY_EMAIL_REBIND_WINDOW_MS = 20 * 60_000;
 const CODE_TTL_MS = 10 * 60_000;
 const ERROR = new Error("Recovery email verification rejected.");
+
+export type RecoveryEmailChangeDelayHours = 24 | 48 | 72;
+
+export function isRecoveryEmailChangeDelayHours(value: unknown): value is RecoveryEmailChangeDelayHours {
+  return value === 24 || value === 48 || value === 72;
+}
+
+export function getRecoveryEmailHoldUntil(delayHours: number, startedAt: Date): Date | null {
+  if (!isRecoveryEmailChangeDelayHours(delayHours) || !(startedAt instanceof Date) || !Number.isFinite(startedAt.getTime())) return null;
+  return new Date(startedAt.getTime() + delayHours * 60 * 60_000);
+}
+
+export function isRecoveryEmailChangeCancellable(change: { newEmailVerifiedAt: Date | null; holdUntil: Date; cancelledAt: Date | null; finalizedAt?: Date | null }, now: Date): boolean {
+  return Boolean(change.newEmailVerifiedAt && change.cancelledAt === null && change.finalizedAt == null &&
+    change.holdUntil instanceof Date && Number.isFinite(change.holdUntil.getTime()) &&
+    now instanceof Date && Number.isFinite(now.getTime()) && now < change.holdUntil);
+}
+
+export function isRecoveryEmailChangeFinalizable(change: { newEmailVerifiedAt: Date | null; holdUntil: Date; cancelledAt: Date | null; finalizedAt?: Date | null }, now: Date): boolean {
+  return Boolean(change.newEmailVerifiedAt && change.cancelledAt === null && change.finalizedAt == null &&
+    change.holdUntil instanceof Date && Number.isFinite(change.holdUntil.getTime()) &&
+    now instanceof Date && Number.isFinite(now.getTime()) && now >= change.holdUntil);
+}
+
+function hashRecoveryEmailChangeToken(token: string): string {
+  return createHash("sha256").update("Virki recovery email cancellation v1:").update(token, "utf8").digest("hex");
+}
+
+export async function createPendingRecoveryEmailChangeInTransaction(tx: Prisma.TransactionClient, input: {
+  userId: string; oldEmail: string; newEmail: string; displayName: string; role: "USER" | "ADMIN";
+  newEmailVerifiedAt: Date; startedAt: Date; delayHours: number; locale?: "pt-BR" | "en";
+}): Promise<void> {
+  const holdUntil = getRecoveryEmailHoldUntil(input.delayHours, input.startedAt);
+  if (!holdUntil || !normalizeNewRecoveryEmail(input.newEmail) || input.newEmail !== input.newEmail.trim().toLowerCase() || !getRecoveryActionBaseUrl("USER")) throw ERROR;
+  const oldEmailHash = hashEmailAddress(input.oldEmail);
+  const token = randomBytes(32).toString("base64url");
+  const actionUrl = new URL(`/recover/email-change/cancel?token=${encodeURIComponent(token)}`, getRecoveryActionBaseUrl("USER")!).toString();
+  const now = input.startedAt;
+  await tx.recoveryEmailChange.updateMany({
+    where: { userId: input.userId, cancelledAt: null, finalizedAt: null },
+    data: { cancelledAt: now, cancellationTokenHash: null }
+  });
+  const request = await tx.recoveryEmailChange.create({ data: {
+    userId: input.userId, oldEmailHash, newEmail: input.newEmail,
+    newEmailVerifiedAt: input.newEmailVerifiedAt, holdUntil,
+    cancellationTokenHash: hashRecoveryEmailChangeToken(token), createdAt: now
+  } });
+  await enqueueEmailMessageForClient(tx, {
+    idempotencyKey: `recovery-email-change-cancel:${request.id}`,
+    kind: "RECOVERY_EMAIL_CHANGE_CANCEL", recipientEmail: input.oldEmail,
+    locale: input.locale ?? "pt-BR",
+    payload: { publicValues: { displayName: input.displayName }, protectedValues: { actionUrl } }
+  });
+  await writeAuditLogInTransaction(tx, {
+    eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_REQUESTED", result: "SUCCESS", actorUserId: input.userId,
+    actorRole: input.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(request.id) },
+    message: "Verified replacement email is held for a configured cancellation period."
+  });
+}
+
+export async function getRecoveryEmailChangeSettings(userId: string) {
+  const [user, pendingChange] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { recoveryEmailChangeDelayHours: true } }),
+    prisma.recoveryEmailChange.findFirst({ where: { userId, cancelledAt: null, finalizedAt: null }, select: {
+      id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true
+    }, orderBy: { createdAt: "desc" } })
+  ]);
+  return user ? {
+    delayHours: isRecoveryEmailChangeDelayHours(user.recoveryEmailChangeDelayHours) ? user.recoveryEmailChangeDelayHours : 24,
+    pendingChange
+  } : null;
+}
+
+export async function setRecoveryEmailChangeDelay(userId: string, hours: number): Promise<void> {
+  if (!isRecoveryEmailChangeDelayHours(hours)) throw ERROR;
+  await prisma.$transaction(async tx => {
+    const users = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "User" WHERE "id" = ${userId} AND "isActive" = TRUE
+        AND "accountStatus" = 'ACTIVE'::"AccountStatus" FOR UPDATE
+    `;
+    if (users.length !== 1) throw ERROR;
+    const updated = await tx.user.updateMany({ where: { id: userId, isActive: true, accountStatus: "ACTIVE" }, data: { recoveryEmailChangeDelayHours: hours } });
+    if (updated.count !== 1) throw ERROR;
+    await writeAuditLogInTransaction(tx, { eventType: "RECOVERY_EMAIL_CHANGE_DELAY_UPDATED", result: "SUCCESS", actorUserId: userId, resource: "identity.recovery", metadata: { delayHours: String(hours) } });
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+export async function cancelRecoveryEmailChange(token: string, sourceAddress?: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token) || (sourceAddress && !isTrustedClientAddress(sourceAddress)) || (process.env.NODE_ENV === "production" && !isTrustedClientAddress(sourceAddress))) throw ERROR;
+  const tokenHash = hashRecoveryEmailChangeToken(token);
+  const allowed = await prisma.$transaction(async tx => {
+    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-cancel-source:${sourceAddress ?? "unknown"}`, new Date(), 20);
+    const capability = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-cancel-token:${tokenHash}`, new Date(), 6);
+    return address.allowed && capability.allowed;
+  });
+  if (!allowed) throw ERROR;
+  const candidate = await prisma.recoveryEmailChange.findUnique({ where: { cancellationTokenHash: tokenHash }, select: { id: true, userId: true } });
+  if (!candidate) throw ERROR;
+  await prisma.$transaction(async tx => {
+    const owner = await tx.user.findUnique({ where: { id: candidate.userId }, select: { role: true, email: true, emailNormalized: true, isActive: true, accountStatus: true } });
+    if (!owner || (owner.role !== "USER" && owner.role !== "ADMIN") || !owner.isActive || owner.accountStatus !== "ACTIVE" ||
+        !await lockActiveRecoveryAccountInTransaction(tx, candidate.userId, owner.role)) throw ERROR;
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "RecoveryEmailChange" WHERE "id" = ${candidate.id} AND "userId" = ${candidate.userId} FOR UPDATE`;
+    if (rows.length !== 1) throw ERROR;
+    const change = await tx.recoveryEmailChange.findUnique({ where: { id: candidate.id }, select: { id: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true, cancellationTokenHash: true } });
+    if (!change || change.cancellationTokenHash !== tokenHash || !isRecoveryEmailChangeCancellable(change, new Date())) throw ERROR;
+    const cancelled = await tx.$executeRaw`
+      UPDATE "RecoveryEmailChange" SET "cancelledAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL
+      WHERE "id" = ${change.id} AND "userId" = ${candidate.userId}
+        AND "cancellationTokenHash" = ${tokenHash} AND "cancelledAt" IS NULL AND "finalizedAt" IS NULL
+        AND "holdUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+    `;
+    if (cancelled !== 1) throw ERROR;
+    await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_CANCELLED", result: "SUCCESS", actorUserId: candidate.userId, actorRole: owner.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(change.id) }, message: "Recovery email change was cancelled from the original mailbox." });
+  }, { isolationLevel: "ReadCommitted" });
+}
+
+export async function finalizeRecoveryEmailChange(actor: { id: string; user: { id: string; role: string } }): Promise<void> {
+  if ((actor.user.role !== "USER" && actor.user.role !== "ADMIN") || !/^[A-Za-z0-9_-]{8,80}$/u.test(actor.id)) throw ERROR;
+  await prisma.$transaction(async tx => {
+    if (!await lockActiveRecoveryAccountInTransaction(tx, actor.user.id, actor.user.role as "USER" | "ADMIN")) throw ERROR;
+    const user = await tx.user.findUnique({ where: { id: actor.user.id }, select: { email: true, emailNormalized: true, role: true, emailVerifiedAt: true } });
+    if (!user || user.role !== actor.user.role) throw ERROR;
+    const change = await tx.recoveryEmailChange.findFirst({ where: { userId: actor.user.id, cancelledAt: null, finalizedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true, oldEmailHash: true } });
+    if (!change || !isRecoveryEmailChangeFinalizable(change, new Date()) || change.oldEmailHash !== hashEmailAddress(user.emailNormalized ?? user.email) ||
+        await tx.user.count({ where: { id: { not: actor.user.id }, OR: [{ email: change.newEmail }, { emailNormalized: change.newEmail }] } }) !== 0) throw ERROR;
+    const claimed = await tx.$executeRaw`
+      UPDATE "RecoveryEmailChange" SET "finalizedAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL
+      WHERE "id" = ${change.id} AND "userId" = ${actor.user.id}
+        AND "cancelledAt" IS NULL AND "finalizedAt" IS NULL
+        AND "oldEmailHash" = ${change.oldEmailHash}
+        AND "holdUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
+    `;
+    if (claimed !== 1) throw ERROR;
+    const rebound = await tx.user.updateMany({ where: { id: actor.user.id, role: actor.user.role as "USER" | "ADMIN", email: user.email, emailNormalized: user.emailNormalized }, data: {
+      email: change.newEmail, emailNormalized: change.newEmail, emailVerifiedAt: change.newEmailVerifiedAt
+    } });
+    if (rebound.count !== 1) throw ERROR;
+    const now = new Date();
+    await tx.deviceChallenge.updateMany({ where: { userId: actor.user.id, consumedAt: null }, data: { status: "REVOKED", consumedAt: now } });
+    await tx.accountRecoveryRequest.updateMany({ where: { userId: actor.user.id, status: { in: ["PENDING", "APPROVED"] } }, data: { status: "EXPIRED" } });
+    await tx.session.updateMany({ where: { userId: actor.user.id, revokedAt: null }, data: { revokedAt: now } });
+    await enqueueEmailMessageForClient(tx, { idempotencyKey: `recovery-email-change-finalized:${change.id}`, kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: user.email, locale: "pt-BR", payload: { publicValues: {} } });
+    await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED", result: "SUCCESS", actorUserId: actor.user.id, actorRole: user.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(change.id) }, message: "Recovery email change finalized after its cancellation hold." });
+  }, { isolationLevel: "ReadCommitted" });
+}
 
 // The regular session TTL is longer. Only the newly created recovery session
 // may perform this one-time migration, and only during its first 20 minutes.
@@ -87,7 +234,8 @@ async function requireBoundRecoverySession(tx: Prisma.TransactionClient, actor: 
       userId: true, createdAt: true, expiresAt: true, revokedAt: true, authenticationMethods: true
     } }),
     tx.user.findUnique({ where: { id: actor.user.id }, select: {
-      id: true, email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, displayName: true
+      id: true, email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, displayName: true,
+      recoveryEmailChangeDelayHours: true
     } })
   ]);
   const freshNow = new Date();
@@ -183,11 +331,11 @@ export async function completeRecoveryEmailRebind(actor: RecoveryEmailRebindActo
         AND "expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
     `;
     if (claimed !== 1) throw ERROR;
-    const swapped = await tx.user.updateMany({ where: {
-      id: user.id, role: user.role, isActive: true, accountStatus: "ACTIVE",
-      email: user.email, emailNormalized: user.emailNormalized
-    }, data: { email: request.newEmail, emailNormalized: request.newEmail, emailVerifiedAt: now } });
-    if (swapped.count !== 1) throw ERROR;
+    await createPendingRecoveryEmailChangeInTransaction(tx, {
+      userId: user.id, oldEmail: user.email, newEmail: request.newEmail,
+      displayName: user.displayName ?? "", role: user.role, newEmailVerifiedAt: now,
+      startedAt: now, delayHours: user.recoveryEmailChangeDelayHours
+    });
     // Every old-inbox challenge and pending recovery becomes invalid.
     await tx.deviceChallenge.updateMany({ where: { userId: user.id, consumedAt: null },
       data: { status: "REVOKED", consumedAt: now } });
@@ -197,12 +345,6 @@ export async function completeRecoveryEmailRebind(actor: RecoveryEmailRebindActo
     await tx.recoveryEmailRebind.updateMany({ where: {
       userId: user.id, id: { not: request.id }, consumedAt: null, revokedAt: null
     }, data: { revokedAt: now } });
-    // Best-effort delivery is asynchronous; the original mailbox may be lost.
-    await enqueueEmailMessageForClient(tx, {
-      idempotencyKey: `recovery-email-rebind-notice:${request.id}`,
-      kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: user.email, locale: "pt-BR",
-      payload: { publicValues: { displayName: user.displayName ?? "" } }
-    });
     // A recovery bootstrap is one-time. Normal login must use the new email.
     await tx.session.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: now } });
     await writeAuditLogInTransaction(tx, {

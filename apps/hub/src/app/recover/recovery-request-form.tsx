@@ -8,6 +8,7 @@ export type { RecoveryRequestMethod } from "./recovery-method-selection";
 type RecoveryMethodOption = { value: RecoveryRequestMethod; title: string; description: string };
 
 const independentMethods: readonly RecoveryMethodOption[] = [
+  { value: "RECOVERY_CODE", title: "C\u00f3digo de recuperaci\u00f3n / Recovery code", description: "Use a saved recovery code / Use um c\u00f3digo guardado ao configurar o autenticador." },
   { value: "PASSKEY_EMAIL", title: "Passkey + e-mail", description: "Confirme a sua chave de acesso e o e-mail cadastrado." },
   { value: "TOTP_EMAIL", title: "Autenticador + e-mail", description: "Confirme o código do aplicativo autenticador e o e-mail cadastrado." },
   { value: "PASSKEY_TOTP", title: "Passkey + autenticador", description: "Confirme a sua chave de acesso e o código do aplicativo autenticador." }
@@ -16,7 +17,6 @@ const independentMethods: readonly RecoveryMethodOption[] = [
 const assistedMethods: readonly RecoveryMethodOption[] = [
   { value: "PASSKEY_ADMIN", title: "Passkey + outro administrador", description: "Confirme a sua chave de acesso; outro administrador ativo deverá aprovar." },
   { value: "TOTP_ADMIN", title: "Autenticador + outro administrador", description: "Confirme o código do aplicativo; outro administrador ativo deverá aprovar." },
-  { value: "EMAIL_ADMIN", title: "E-mail + outro administrador", description: "Confirme o e-mail cadastrado; outro administrador ativo deverá aprovar." }
 ];
 
 export function truncateRecoveryComment(value: string): string {
