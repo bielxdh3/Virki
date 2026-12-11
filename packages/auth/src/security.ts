@@ -10,6 +10,7 @@ import {
 import { isIP } from "node:net";
 import { enqueueEmailMessageForClient, type EmailLocale } from "./email";
 import { hashOidcIdentifier } from "./oidc-secrets";
+import { decryptLoginCeremonySelector, encryptLoginCeremonySelector, hashRecoveryRequestKey, type SelectorStorageEnvironment } from "./selector-storage";
 import {
   consumeRateLimitAttemptInTransaction,
   refundRateLimitAttemptInTransaction,
@@ -22,12 +23,13 @@ import {
   verifyPassword,
   writeAuditLogInTransaction
 } from "./index";
-import { prisma, Prisma } from "@virki/database";
+import { prisma, Prisma, type PrismaClient } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 
 export { DEVICE_COOKIE_NAME } from "./constants";
+export { hashRecoveryRequestKey };
 export const SECURITY_CEREMONY_TTL_MS = 10 * 60 * 1000;
 export const DEVICE_TRUST_TTL_MS = 180 * 24 * 60 * 60 * 1000;
 export const REMEMBERED_BROWSER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -449,8 +451,8 @@ export async function startLoginCeremony(
         const candidateHash = candidateToken ? hashDeviceToken(candidateToken) : undefined;
         if (candidateHash) {
           stage = "trusted-device-lock";
-          await transaction.$queryRaw<Array<{ deviceKey: string }>>`
-            SELECT "deviceKey" FROM "TrustedDevice"
+          await transaction.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "TrustedDevice"
             WHERE "userId" = ${userId} AND "deviceIdHash" = ${candidateHash}
             FOR UPDATE
           `;
@@ -510,11 +512,12 @@ export async function startLoginCeremony(
         const recent = await transaction.deviceChallenge.findFirst({
           where: { userId, deviceIdHash, requiresTotp, factorChoice, status: totpOnly ? "VERIFIED" : "PENDING", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now }, createdAt: { gt: new Date(now.getTime() - LOGIN_EMAIL_CEREMONY_REUSE_MS), lte: now } },
           orderBy: { createdAt: "desc" },
-          select: { ceremonyId: true }
+          select: { ceremonyIdCiphertext: true, ceremonyIdHash: true }
         });
         if (recent) {
           stage = "transaction-commit";
-          return { kind: "CEREMONY", ceremonyId: recent.ceremonyId, factor: totpOnly ? "TOTP" : "EMAIL", newDevice: !isTrusted, deviceToken: resolvedDeviceToken };
+          const ceremonyId = decryptLoginCeremonySelector(recent.ceremonyIdCiphertext, recent.ceremonyIdHash);
+          return { kind: "CEREMONY", ceremonyId, factor: totpOnly ? "TOTP" : "EMAIL", newDevice: !isTrusted, deviceToken: resolvedDeviceToken };
         }
 
         if (factorChoice === "TOTP") {
@@ -531,11 +534,12 @@ export async function startLoginCeremony(
         stage = "challenge-code-hash";
         const codeHash = hashSecurityCode(code);
         stage = "challenge-create";
-        await transaction.deviceChallenge.create({ data: { userId, ceremonyId, deviceIdHash, emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), codeHash, requiresTotp, factorChoice, status: totpOnly ? "VERIFIED" : "PENDING", expiresAt: new Date(now.getTime() + SECURITY_CEREMONY_TTL_MS), createdAt: now } });
+        const ceremonyIdHash = hashRecoveryRequestKey(ceremonyId);
+        await transaction.deviceChallenge.create({ data: { userId, ceremonyIdHash, ceremonyIdCiphertext: encryptLoginCeremonySelector(ceremonyId, ceremonyIdHash), deviceIdHash, emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), codeHash, requiresTotp, factorChoice, status: totpOnly ? "VERIFIED" : "PENDING", expiresAt: new Date(now.getTime() + SECURITY_CEREMONY_TTL_MS), createdAt: now } });
         if (!totpOnly) {
           stage = "outbox-enqueue";
           await enqueueEmailMessageForClient(transaction, {
-            idempotencyKey: `security-ceremony:${ceremonyId}`,
+            idempotencyKey: `security-ceremony:${ceremonyIdHash}`,
             kind: isTrusted ? "EMAIL_TWO_FACTOR" : "NEW_DEVICE_VERIFICATION",
             recipientEmail: user.email,
             locale,
@@ -597,7 +601,7 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken) || !/^\d{6}$/.test(code)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
-      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, codeHash: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { status: true } } } } } });
+      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, codeHash: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { status: true } } } } } });
       const requiresTotpNow = challenge?.user.role === "ADMIN"
         ? challenge.user.totpFactor?.status === "ACTIVE"
         : challenge?.user.secondFactorMethod === "TOTP" && challenge.user.totpFactor?.status === "ACTIVE";
@@ -648,7 +652,7 @@ export async function verifyLoginTotpCode(ceremonyId: string, code: string, devi
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
-      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, secretCiphertext: true, status: true, lastUsedStep: true } } } } } });
+      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, secretCiphertext: true, status: true, lastUsedStep: true } } } } } });
       if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || (challenge.user.role !== "ADMIN" && challenge.user.secondFactorMethod !== "TOTP") || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.user.totpFactor?.status !== "ACTIVE" || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
       const lockedAt = readSecurityClock(now);
       if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
@@ -690,7 +694,7 @@ export async function getLoginBackupOption(ceremonyId: string, deviceToken: stri
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken)) return false;
   const now = new Date();
   const challenge = await prisma.deviceChallenge.findUnique({
-    where: { ceremonyId },
+    where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) },
     select: {
       deviceIdHash: true, emailAddressHash: true, factorChoice: true, requiresTotp: true,
       status: true, consumedAt: true, expiresAt: true, emailVerifiedAt: true,
@@ -718,7 +722,7 @@ export async function getLoginChallengeFactor(
 ): Promise<"email" | "totp" | "backup" | null> {
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken)) return null;
   const challenge = await prisma.deviceChallenge.findUnique({
-    where: { ceremonyId },
+    where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) },
     select: {
       deviceIdHash: true, factorChoice: true, requiresTotp: true, status: true, consumedAt: true, expiresAt: true,
       user: { select: { role: true, isActive: true, accountStatus: true } }
@@ -748,11 +752,11 @@ export async function selectLoginBackupFactor(ceremonyId: string, deviceToken: s
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken)) throw new SecurityMutationError();
   try {
     await prisma.$transaction(async (transaction) => {
-      const initial = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { userId: true } });
+      const initial = await transaction.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) }, select: { userId: true } });
       if (!initial || !await lockActiveLoginAccountInTransaction(transaction, initial.userId, expectedRole)) throw new SecurityMutationError();
       const now = new Date();
       const challenge = await transaction.deviceChallenge.findUnique({
-        where: { ceremonyId },
+        where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) },
         select: {
           id: true, userId: true, deviceIdHash: true, emailAddressHash: true, factorChoice: true,
           requiresTotp: true, status: true, consumedAt: true, expiresAt: true, emailVerifiedAt: true,
@@ -791,11 +795,11 @@ export async function verifyLoginBackupCode(
     (trustedClientAddress !== undefined && !isTrustedClientAddress(trustedClientAddress))) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
-      const initial = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { userId: true } });
+      const initial = await transaction.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) }, select: { userId: true } });
       if (!initial || !await lockActiveLoginAccountInTransaction(transaction, initial.userId, expectedRole)) throw new SecurityMutationError();
       const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
       const challenge = await transaction.deviceChallenge.findUnique({
-        where: { ceremonyId },
+        where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) },
         select: {
           id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true,
           factorChoice: true, requiresTotp: true, status: true, consumedAt: true, expiresAt: true,
@@ -850,7 +854,7 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
   const normalizedCode = normalizeRecoveryCodeInput(code);
   try {
     const result = await prisma.$transaction(async (transaction) => {
-      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, status: true, lastUsedStep: true } } } } } });
+      const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremonyId) }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, status: true, lastUsedStep: true } } } } } });
       if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || challenge.user.secondFactorMethod !== "TOTP" || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.totpFactor?.status !== "ACTIVE" || challenge.status !== "VERIFIED" || challenge.consumedAt || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
       const lockedAt = readSecurityClock(now);
       if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
@@ -874,7 +878,7 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
         const reopened = await transaction.deviceChallenge.updateMany({ where: { id: challenge.id, deviceIdHash: challenge.deviceIdHash, status: "VERIFIED", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: emailChallengeAt } }, data: { codeHash: hashSecurityCode(emailCode), status: "PENDING" } });
         if (reopened.count !== 1) throw new SecurityMutationError();
         await enqueueEmailMessageForClient(transaction, {
-          idempotencyKey: `security-ceremony-email-proof:${randomBytes(18).toString("base64url")}`,
+          idempotencyKey: `security-ceremony-email-proof:${hashRecoveryRequestKey(randomBytes(18).toString("base64url"))}`,
           kind: "EMAIL_TWO_FACTOR",
           recipientEmail: challenge.user.email,
           locale: "pt-BR",
@@ -923,11 +927,17 @@ export async function verifyLoginRecoveryCode(ceremonyId: string, code: string, 
 }
 
 export async function listTrustedDevices(userId: string, now = new Date()) {
-  return prisma.trustedDevice.findMany({ where: { userId, status: "TRUSTED", revokedAt: null, createdAt: { gt: new Date(now.getTime() - DEVICE_TRUST_TTL_MS) } }, orderBy: { lastSeenAt: "desc" }, take: 25, select: { deviceKey: true, label: true, lastSeenAt: true, createdAt: true } });
+  return prisma.trustedDevice.findMany({ where: { userId, status: "TRUSTED", revokedAt: null, createdAt: { gt: new Date(now.getTime() - DEVICE_TRUST_TTL_MS) } }, orderBy: { lastSeenAt: "desc" }, take: 25, select: { id: true, label: true, lastSeenAt: true, createdAt: true } });
 }
 
-export async function revokeTrustedDevice(userId: string, deviceKey: string, session?: SecurityMutationSession): Promise<void> {
-  if (!isCeremonyId(deviceKey)) throw new SecurityMutationError();
+export type TrustedDeviceSelector = { id: string } | { legacyDeviceKey: string };
+
+export async function revokeTrustedDevice(userId: string, selector: TrustedDeviceSelector, session?: SecurityMutationSession): Promise<void> {
+  const selectorWhere = "id" in selector
+    ? isDatabaseId(selector.id) ? { id: selector.id, userId } : null
+    : isCeremonyId(selector.legacyDeviceKey) ? { deviceKeyHash: hashRecoveryRequestKey(selector.legacyDeviceKey), userId } : null;
+  if (!selectorWhere) throw new SecurityMutationError();
+  const deviceRef = "id" in selector ? selector.id : selector.legacyDeviceKey;
   const now = new Date();
   await prisma.$transaction(async (transaction) => {
     // Production account actions require the stronger User -> Session lock to
@@ -941,8 +951,10 @@ export async function revokeTrustedDevice(userId: string, deviceKey: string, ses
       `;
     }
     await lockSecurityMutationSession(transaction, userId, session);
-    const device = await transaction.trustedDevice.findFirst({ where: { deviceKey, userId }, select: { deviceIdHash: true } });
-    const revoked = await transaction.trustedDevice.updateMany({ where: { deviceKey, userId, status: "TRUSTED" }, data: { status: "REVOKED", revokedAt: now, rememberedUntil: null, strongVerifiedAt: null } });
+    const device = await transaction.trustedDevice.findFirst({ where: selectorWhere, select: { id: true, deviceIdHash: true } });
+    const revoked = device
+      ? await transaction.trustedDevice.updateMany({ where: { id: device.id, userId, status: "TRUSTED" }, data: { status: "REVOKED", revokedAt: now, rememberedUntil: null, strongVerifiedAt: null } })
+      : { count: 0 };
     if (!device || revoked.count !== 1) throw new SecurityMutationError();
     await transaction.session.updateMany({
       where: {
@@ -954,7 +966,7 @@ export async function revokeTrustedDevice(userId: string, deviceKey: string, ses
       data: { revokedAt: now }
     });
     await revokeLoginChallenges(transaction, userId, device.deviceIdHash);
-    await writeAuditLogInTransaction(transaction, { eventType: "TRUSTED_DEVICE_REVOKED", result: "SUCCESS", actorUserId: userId, resource: "identity.device", message: "Trusted device revoked.", metadata: { deviceRef: hashAuditIdentifier(deviceKey) } });
+    await writeAuditLogInTransaction(transaction, { eventType: "TRUSTED_DEVICE_REVOKED", result: "SUCCESS", actorUserId: userId, resource: "identity.device", message: "Trusted device revoked.", metadata: { deviceRef: hashAuditIdentifier(deviceRef) } });
     await assertSecurityMutationSessionCurrent(transaction, userId, session);
     if (session) {
       const actorRevoked = await transaction.session.updateMany({
@@ -964,6 +976,37 @@ export async function revokeTrustedDevice(userId: string, deviceKey: string, ses
       if (actorRevoked.count !== 1) throw new SecurityMutationError();
     }
   });
+}
+
+export async function backfillLegacyLoginCeremonySelectors(
+  database: Pick<PrismaClient, "$transaction"> = prisma,
+  env: SelectorStorageEnvironment = process.env
+): Promise<number> {
+  let reencrypted = 0;
+  while (true) {
+    let count: number;
+    try {
+      count = await database.$transaction(async (transaction) => {
+        const legacy = await transaction.$queryRaw<Array<{ id: string; ceremonyIdHash: string; ceremonyIdCiphertext: string }>>`
+          SELECT "id", "ceremonyIdHash", "ceremonyIdCiphertext"
+          FROM "DeviceChallenge"
+          WHERE "ceremonyIdCiphertext" NOT LIKE 'v1.%'
+          ORDER BY "id"
+          LIMIT 100
+          FOR UPDATE
+        `;
+        for (const challenge of legacy) {
+          const ceremonyIdCiphertext = encryptLoginCeremonySelector(challenge.ceremonyIdCiphertext, challenge.ceremonyIdHash, env);
+          await transaction.deviceChallenge.update({ where: { id: challenge.id }, data: { ceremonyIdCiphertext } });
+        }
+        return legacy.length;
+      });
+    } catch {
+      throw new SecurityMutationError();
+    }
+    if (count === 0) return reencrypted;
+    reencrypted += count;
+  }
 }
 
 export async function requestAccountRecovery(email: string, locale: EmailLocale, now: RecoveryClock = liveRecoveryNow, trustedClientAddress?: string): Promise<void> {
@@ -1171,7 +1214,7 @@ export async function approveAccountRecovery(actor: { id: string; role: string }
     });
     if (!multiMethod) {
       const actionUrl = new URL(`/recover/open?request=${encodeURIComponent(requestKey)}`, actionBase!).toString();
-      await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-approved:${randomBytes(24).toString("base64url")}`, kind: "ACCOUNT_RECOVERY", recipientEmail: request.user.email, locale: "pt-BR", payload: { publicValues: { displayName: request.user.displayName ?? "" }, protectedValues: { actionUrl } } });
+      await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-approved:${hashRecoveryRequestKey(randomBytes(24).toString("base64url"))}`, kind: "ACCOUNT_RECOVERY", recipientEmail: request.user.email, locale: "pt-BR", payload: { publicValues: { displayName: request.user.displayName ?? "" }, protectedValues: { actionUrl } } });
     }
     await writeAuditLogInTransaction(transaction, { eventType: "ACCOUNT_RECOVERY_APPROVED", result: "SUCCESS", actorUserId: actor.id, resource: "identity.recovery", message: "Account recovery approved.", metadata: { requestRef: hashAuditIdentifier(requestId) } });
     await assertSecurityElevationCurrentAfterWrite(transaction, actor.id, sessionId, "ACCOUNT_STATE_CHANGE");
@@ -1183,7 +1226,7 @@ export async function approveAccountRecovery(actor: { id: string; role: string }
 export async function consumeApprovedAccountRecovery(requestId: string, requestKey: string, newPassword: string, now: RecoveryClock = liveRecoveryNow, expectedRole: AccountRecoveryRole = "USER", browserToken = ""): Promise<CreatedLoginSession | void> {
   if (!isDatabaseId(requestId) || !isCeremonyId(requestKey) || !isAcceptableRecoveryPassword(expectedRole, newPassword)) throw new SecurityMutationError();
   const requestKeyHash = hashRecoveryRequestKey(requestKey);
-  const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, userId: true, emailAddressHash: true, status: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryCodeVerifiedAt: true, recoveryCodeId: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
+  const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, userId: true, emailAddressHash: true, status: true, purpose: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryCodeVerifiedAt: true, recoveryCodeId: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
   if (!request || !isAccountRecoveryEligible(request.user, expectedRole) || !safeEqual(request.requestKeyHash, requestKeyHash) || request.status !== "APPROVED" || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || (!request.recoveryProofs.length && request.purpose !== "INVITATION")) throw new SecurityMutationError();
   if (Boolean(request.recoveryProofs.length) !== Boolean(request.recoveryBrowserHash) ||
     (request.recoveryProofs.length ? request.recoveryRole !== expectedRole || !isRecoveryCapabilityAuthorized(request, requestKey, browserToken) : Boolean(request.recoveryRole))) throw new SecurityMutationError();
@@ -1329,7 +1372,7 @@ export async function invalidateRememberedLoginGrants(transaction: Prisma.Transa
 }
 
 async function trustLoginDevice(transaction: Prisma.TransactionClient, userId: string, deviceIdHash: string, now: Date): Promise<void> {
-  await transaction.trustedDevice.upsert({ where: { userId_deviceIdHash: { userId, deviceIdHash } }, update: { status: "TRUSTED", revokedAt: null, lastSeenAt: now, rememberedUntil: null, strongVerifiedAt: null }, create: { deviceKey: randomBytes(24).toString("base64url"), userId, deviceIdHash, status: "TRUSTED", lastSeenAt: now } });
+  await transaction.trustedDevice.upsert({ where: { userId_deviceIdHash: { userId, deviceIdHash } }, update: { status: "TRUSTED", revokedAt: null, lastSeenAt: now, rememberedUntil: null, strongVerifiedAt: null }, create: { deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), userId, deviceIdHash, status: "TRUSTED", lastSeenAt: now } });
 }
 
 async function establishRememberedLoginGrant(transaction: Prisma.TransactionClient, userId: string, deviceIdHash: string, now: Date): Promise<void> {
@@ -1506,10 +1549,6 @@ function safeEqual(left: string, right: string): boolean {
 
 export function hashEmailAddress(email: string): string {
   return createHash("sha256").update(email.trim().toLowerCase(), "utf8").digest("hex");
-}
-
-export function hashRecoveryRequestKey(requestKey: string): string {
-  return createHash("sha256").update(requestKey, "utf8").digest("hex");
 }
 
 function isDeviceToken(value: string): boolean {

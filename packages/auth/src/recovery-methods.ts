@@ -292,7 +292,7 @@ async function createMultiMethodRecovery(
       // The emailed code is typed into the initiating browser. Do not disclose
       // a browser-bound request key in an email link or use the legacy open route.
       const actionUrl = new URL("/recover", actionBase!).toString();
-      await enqueueEmailMessageForClient(tx, { idempotencyKey: `account-recovery:${randomBytes(24).toString("base64url")}`, kind: "ACCOUNT_RECOVERY", recipientEmail: account.email, locale, payload: { publicValues: { displayName: account.displayName ?? "" }, protectedValues: { code, actionUrl } } });
+      await enqueueEmailMessageForClient(tx, { idempotencyKey: `account-recovery:${hashRecoveryRequestKey(randomBytes(24).toString("base64url"))}`, kind: "ACCOUNT_RECOVERY", recipientEmail: account.email, locale, payload: { publicValues: { displayName: account.displayName ?? "" }, protectedValues: { code, actionUrl } } });
     }
     await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_REQUESTED", result: "SUCCESS", resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(record.id), targetRef: hashAuditIdentifier(account.id) } });
   }, { isolationLevel: "Serializable" });
@@ -667,7 +667,7 @@ export async function startRecoveryNewMailbox(
     });
     if (changed.count !== 1) throw FAILURE;
     await enqueueEmailMessageForClient(tx, {
-      idempotencyKey: `recovery-new-mail:${requestId}:${randomBytes(16).toString("hex")}`,
+      idempotencyKey: `recovery-new-mail:${hashRecoveryRequestKey(`${requestId}:${randomBytes(16).toString("hex")}`)}`,
       kind: "RECOVERY_EMAIL_REBIND", recipientEmail: newEmail, locale: "pt-BR",
       payload: { protectedValues: { code } }
     });

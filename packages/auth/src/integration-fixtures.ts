@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { prisma } from "@virki/database";
 import { decryptEmailPayload } from "./email";
 import { hashPassword } from "./index";
+import { hashRecoveryRequestKey } from "./selector-storage";
 import { encryptTotpSecret } from "./security";
 import type { ElevationScope } from "./elevation-scopes";
 
@@ -58,7 +59,7 @@ export async function seedAdminSessionWithElevation(userId: string, scope: Eleva
     data: {
       userId,
       sessionId: session.id,
-      requestKey: randomBytes(24).toString("base64url"),
+      requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
       protocolVersion: 1,
       credentialKeyVersion: credential.keyVersion,
       scope,

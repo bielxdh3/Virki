@@ -14,6 +14,7 @@ import {
   getPendingAccountRecoveryQueueWhere,
   hashDeviceToken,
   hashEmailAddress,
+  hashRecoveryRequestKey,
   hashRecoveryCode,
   hashSecurityCode,
   isAccountRecoveryEligible,
@@ -106,6 +107,7 @@ test("session-bound trusted-device revocation checks current actor session befor
   let sessionValid = false;
   let sessionReads = 0;
   const operations: string[] = [];
+  let selectorWhere: unknown;
   const sessionRevocations: Array<{ where: Record<string, unknown>; data: { revokedAt: unknown } }> = [];
   const transaction = {
     $queryRaw: async (query: TemplateStringsArray, ...params: unknown[]) => {
@@ -120,7 +122,7 @@ test("session-bound trusted-device revocation checks current actor session befor
       return [{ id: "user-2" }];
     },
     trustedDevice: {
-      findFirst: async () => ({ deviceIdHash: "device-hash" }),
+      findFirst: async (args: { where: unknown }) => { selectorWhere = args.where; return { id: "device-id", deviceIdHash: "device-hash" }; },
       updateMany: async () => { operations.push("revoke-device"); return { count: 1 }; }
     },
     session: {
@@ -137,7 +139,7 @@ test("session-bound trusted-device revocation checks current actor session befor
     ...originalTransaction,
     value: async (operation: (tx: never) => Promise<unknown>) => operation(transaction as never)
   });
-  const args = ["user-2", "D".repeat(32), { id: "session-2", role: "ADMIN" }] as const;
+  const args = ["user-2", { legacyDeviceKey: "D".repeat(32) }, { id: "session-2", role: "ADMIN" }] as const;
   await assert.rejects(revokeTrustedDevice(...args), SecurityMutationError);
   assert.deepEqual(operations, []);
   assert.equal(sessionReads, 1);
@@ -145,6 +147,8 @@ test("session-bound trusted-device revocation checks current actor session befor
   sessionValid = true;
   sessionReads = 0;
   await revokeTrustedDevice(...args);
+  assert.deepEqual(selectorWhere, { deviceKeyHash: hashRecoveryRequestKey("D".repeat(32)), userId: "user-2" },
+    "legacy forms must be resolved by a digest without querying a plaintext selector column");
   assert.deepEqual(operations, ["revoke-device", "revoke-device-sessions", "revoke-challenges", "success-audit", "revoke-actor-session"]);
   assert.deepEqual(sessionRevocations.map(({ where }) => where), [
     { userId: "user-2", deviceIdHash: "device-hash", revokedAt: null, id: { not: "session-2" } },
@@ -458,6 +462,8 @@ test("security counts exclude used recovery codes and devices beyond the trust l
       revokedAt: null,
       createdAt: { gt: new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000) }
     });
+    assert.deepEqual((deviceQuery as { select: unknown }).select, { id: true, label: true, lastSeenAt: true, createdAt: true },
+      "the account security page must receive only the row ID needed for revocation, never the selector digest or legacy key");
   } finally {
     prisma.user.findUnique = userFindUnique;
     prisma.trustedDevice.findMany = deviceFindMany;
@@ -470,10 +476,9 @@ test("administrator recovery queue excludes requests at or past expiry", () => {
   assert.equal(predicate.status, "PENDING");
   assert.deepEqual(predicate.expiresAt, { gt: now });
   assert.deepEqual(predicate.OR, [
-    { recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "EMAIL" }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
+    { purpose: "INVITATION", recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
   ]);
   assert.deepEqual(predicate.user, { role: { in: ["USER", "ADMIN"] }, isActive: true, accountStatus: "ACTIVE" });
   assert.deepEqual(getPendingAccountRecoveryQueueWhere(now, "admin-1").user, {
@@ -555,6 +560,7 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
     userId,
     emailAddressHash: createHash("sha256").update(emailNormalized, "utf8").digest("hex"),
     status: "APPROVED",
+    purpose: "INVITATION",
     recoveryProofs: [],
     recoveryBrowserHash: null,
     recoveryAdminReview: true,

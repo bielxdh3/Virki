@@ -5,7 +5,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret, hashRecoveryCode } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, hashRecoveryCode, hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 
@@ -136,9 +136,10 @@ test("ADMIN separate credential: normal password + active TOTP rotates codes, de
         expiresAt: new Date(Date.now() + 600_000), authenticationMethods: ["pwd", "otp", "mfa"]
       }, select: { id: true }
     });
+    const oldRequestKey = randomBytes(32).toString("base64url");
     const oldElevation = await database.securityElevation.create({
       data: {
-        requestKey: randomBytes(32).toString("base64url"), userId: admin.id,
+        requestKeyHash: hashRecoveryRequestKey(oldRequestKey), userId: admin.id,
         sessionId: activeSession.id, protocolVersion: 1, credentialKeyVersion: oldCredential.keyVersion,
         scope: "ACCOUNT_STATE_CHANGE", challengeHash: "owned-disposable-fixture",
         status: "ACTIVE", activatedAt: new Date(), expiresAt: new Date(Date.now() + 600_000)
@@ -321,15 +322,16 @@ test("ADMIN separate credential: normal password + active TOTP rotates codes, de
     await expect(elevationVerify).toBeVisible();
     const requestKey = await elevationVerify.locator('input[name="requestKey"]').inputValue();
     expect(requestKey.length).toBeGreaterThan(10);
+    const requestKeyHash = hashRecoveryRequestKey(requestKey);
     const pendingElevation = await database.securityElevation.findUniqueOrThrow({
-      where: { requestKey }, select: { userId: true, sessionId: true, status: true, scope: true, credentialKeyVersion: true }
+      where: { requestKeyHash }, select: { userId: true, sessionId: true, status: true, scope: true, credentialKeyVersion: true }
     });
     expect(pendingElevation).toEqual({
       userId: admin.id, sessionId: activeSession.id, status: "PENDING",
       scope: "ADMIN_CREDENTIAL_CHANGE", credentialKeyVersion: changed.keyVersion
     });
     const outbox = await database.emailOutboxMessage.findFirst({
-      where: { idempotencyKey: `admin-elevation:${requestKey}`, recipientEmail: ownerEmail, kind: "ADMIN_EMAIL_VERIFICATION" },
+      where: { idempotencyKey: `admin-elevation:${requestKeyHash}`, recipientEmail: ownerEmail, kind: "ADMIN_EMAIL_VERIFICATION" },
       select: { payload: true }
     });
     expect(outbox, "an actual elevation must enqueue an email OTP").not.toBeNull();
@@ -340,7 +342,7 @@ test("ADMIN separate credential: normal password + active TOTP rotates codes, de
     await expect(page).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     const activatedElevation = await database.securityElevation.findUniqueOrThrow({
-      where: { requestKey }, select: { status: true, activatedAt: true, credentialKeyVersion: true }
+      where: { requestKeyHash }, select: { status: true, activatedAt: true, credentialKeyVersion: true }
     });
     expect(activatedElevation.status).toBe("ACTIVE");
     expect(activatedElevation.activatedAt).not.toBeNull();

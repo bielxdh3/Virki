@@ -36,7 +36,9 @@ test("new mailbox accepts a single normalized address, never an address list or 
 test("recovery email delay accepts only account settings of 24, 48, or 72 hours", () => {
   const startedAt = new Date("2026-12-10T12:00:00.000Z");
   for (const hours of [24, 48, 72] as const) {
-    assert.equal(getRecoveryEmailHoldUntil(hours, startedAt).toISOString(), new Date(startedAt.getTime() + hours * 60 * 60_000).toISOString());
+    const holdUntil = getRecoveryEmailHoldUntil(hours, startedAt);
+    assert.ok(holdUntil);
+    assert.equal(holdUntil.toISOString(), new Date(startedAt.getTime() + hours * 60 * 60_000).toISOString());
   }
   for (const hours of [0, 12, 36, 96, NaN]) assert.equal(getRecoveryEmailHoldUntil(hours, startedAt), null);
 });

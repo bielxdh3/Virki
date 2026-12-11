@@ -16,7 +16,7 @@ import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../..
 import { getSurface, hasSameOrigin } from "../../../lib/surface";
 import { PASSWORD_INPUT_MAX_LENGTH, readActionFormString, readBoundedFormString } from "../../../lib/action-input-limits";
 import { completeRecoveryEmailRebind, finalizeRecoveryEmailChange, getRecoveryEmailChangeSettings, isRecoveryEmailRebindSession, setRecoveryEmailChangeDelay, startRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
-import { getAdminMfaState } from "../../../lib/admin-mfa-state";
+import { adminMfaReady, getAdminMfaState } from "../../../lib/admin-mfa-state";
 import { isAdminMfaBootstrapAllowed, isAdminMfaEnrollmentSession, isAdminMfaProofSatisfied } from "../../../lib/admin-policy";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
@@ -112,7 +112,9 @@ export async function regenerateRecoveryCodesAction(_state: AccountSecurityState
 export async function revokeTrustedDeviceAction(formData: FormData): Promise<void> {
   return withHubAuditRequest(async () => {
   const session = await requireAccountMutation(formData, "account-device-revoke");
-  try { await revokeTrustedDevice(session.user.id, read(formData, "deviceKey"), securityMutationSession(session)); }
+  const deviceId = read(formData, "deviceId");
+  const selector = deviceId ? { id: deviceId } : { legacyDeviceKey: read(formData, "deviceKey") };
+  try { await revokeTrustedDevice(session.user.id, selector, securityMutationSession(session)); }
   catch { await recordSecurityDenial(await headers(), "account-device-revoke", "rejected", session); redirect("/account/security?error=device"); }
   revalidatePath("/account/security");
   redirect("/account/security?status=device");

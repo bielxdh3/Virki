@@ -349,7 +349,9 @@ test("ADMIN server actions and passkey mutations keep a late authorization fence
     const begin = passkeys.indexOf(start);
     const finish = passkeys.indexOf(end, begin + start.length);
     const body = passkeys.slice(begin, finish >= 0 ? finish : undefined);
-    assert.match(body, /const passkeyElevationId = role === "ADMIN" \? await requireFreshAdminPasskeyElevation\(tx, userId, sessionId\) : undefined;/u);
+    assert.match(body, /role === "ADMIN"[\s\S]*?requireFreshAdminPasskeyElevation\(tx, userId, sessionId\)/u);
+    assert.ok(body.lastIndexOf("await assertSecurityElevationCurrentAfterWrite(") > body.lastIndexOf("await writeAuditLogInTransaction("),
+      `${start} must recheck the ADMIN proof after the potentially blocking audit write`);
     assert.match(body, /assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId,\s*"ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000, passkeyElevationId\)/u);
   }
 });

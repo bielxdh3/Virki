@@ -54,6 +54,24 @@ test("CSRF and role denial envelope contains verified pseudonyms and no request 
   } finally { prisma.auditLog.create = original; }
 });
 
+test("ADMIN MFA denial stores only its fixed reason and proof-rejection event", async () => {
+  const original = prisma.auditLog.create;
+  let row: Record<string, unknown> | undefined;
+  prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => { row = input.data; return {}; }) as unknown as typeof original;
+  try {
+    await recordSecurityDenial(new Headers({ host: "hub.example.invalid" }), "account-security", "mfa", {
+      id: "session-1", createdAt: new Date(), expiresAt: new Date(), authenticationMethods: ["pwd"],
+      user: { id: "admin-1", role: "ADMIN", email: "admin@example.invalid", displayName: "Admin" }
+    });
+    assert.equal(row?.eventType, "SECURITY_PROOF_REJECTED");
+    assert.equal(row?.reason, "mfa");
+    assert.equal(row?.actorRole, "ADMIN");
+    assert.doesNotMatch(JSON.stringify(row), /admin@example|session-1/u);
+  } finally {
+    prisma.auditLog.create = original;
+  }
+});
+
 test("CSRF denial attribution requires a live session lookup and skips missing cookies", async () => {
   type SessionCsrfDenialRecorder = (requestHeaders: Pick<Headers, "get">, source: string, sessionToken?: string) => Promise<void>;
   const recordSessionCsrfDenial = (auditDenial as unknown as { recordSessionCsrfDenial?: SessionCsrfDenialRecorder }).recordSessionCsrfDenial;

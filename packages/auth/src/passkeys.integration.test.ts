@@ -6,7 +6,7 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simp
 import { prisma, PrismaClient } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
 import { changeAdministrativePassword, startSecurityElevation, verifySecurityElevation } from "./administration";
-import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, getAccountRecoveryRequestId, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
+import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, getAccountRecoveryRequestId, hashRecoveryRequestKey, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
 import { authenticateUser, hashSessionToken } from "./index";
 import { getOidcAuthenticationContext } from "../../../apps/issuer/src/authorization-policy";
 import {
@@ -232,7 +232,7 @@ test("ADMIN registration challenge is invalid after administrative credential ro
   const emailProof = (await queuedEmails(admin.email)).filter(message => message.kind === "ADMIN_EMAIL_VERIFICATION").at(-1)?.code;
   assert.ok(emailProof, "the V2 elevation must have an actual queued independent email proof");
   await verifySecurityElevation({ actor, sessionId, requestKey: elevated.requestKey, code: emailProof });
-  const freshElevation = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: elevated.requestKey } });
+  const freshElevation = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(elevated.requestKey) } });
   assert.equal(freshElevation.status, "ACTIVE");
   assert.equal(freshElevation.credentialKeyVersion, rotatedCredential.keyVersion);
   const preservedV1 = await prisma.passkeyChallenge.findUnique({

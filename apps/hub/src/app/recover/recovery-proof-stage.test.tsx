@@ -15,7 +15,7 @@ function render(requiredProofs: RecoveryProof[], verifiedProofs: RecoveryProof[]
       csrf="csrf-value" csrfFieldName="csrfToken" requestId="request-value"
       requiredProofs={requiredProofs} verifiedProofs={verifiedProofs}
       needsAdminReview={needsAdminReview} adminReviewed={adminReviewed}
-      verifyEmailAction={verify} verifyTotpAction={verify}
+      verifyEmailAction={verify} verifyTotpAction={verify} verifyRecoveryCodeAction={verify}
       startPasskeyAction={startPasskey} verifyPasskeyAction={async () => ({ status: "error" })}
     />);
   } finally {
@@ -40,6 +40,14 @@ test("PASSKEY + TOTP request offers both proofs without an email verification de
   assert.match(html, /Aplicativo autenticador/u);
   assert.match(html, /confirme primeiro o e-mail ou o autenticador/u, "legacy non-discoverable keys require the other verified factor first");
   assert.doesNotMatch(html, /E-mail cadastrado/u);
+});
+
+test("RECOVERY_CODE request renders its bounded proof form with request and CSRF binding", () => {
+  const html = render(["RECOVERY_CODE"], []);
+  assert.match(html, /Recovery code \/ C\u00f3digo de recupera\u00e7\u00e3o/u);
+  assert.match(html, /name="csrfToken" value="csrf-value"/u);
+  assert.match(html, /name="requestId" value="request-value"/u);
+  assert.match(html, /pattern="\[A-Fa-f0-9-\\s\]\{18,32\}"[^>]*name="code"/u);
 });
 
 test("PASSKEY + independent ADMIN review does not promise legacy-key fallback before the reviewer", () => {
