@@ -351,9 +351,9 @@ async function verifyMigrationTransformations() {
   })), [
     { id: "validation-recovery-email-admin", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: ["EMAIL"], recoveryAdminReview: true, expiresAt: "2030-01-02T03:04:05.000Z" },
     { id: "validation-recovery-email-only", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: ["EMAIL"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
-    { id: "validation-recovery-fallback", status: "APPROVED", purpose: "RECOVERY", recoveryProofs: ["EMAIL", "TOTP"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-fallback", status: "APPROVED", purpose: "RECOVERY", recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
     { id: "validation-recovery-no-proof", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: [], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
-    { id: "validation-recovery-normalized", status: "PENDING", purpose: "RECOVERY", recoveryProofs: ["EMAIL", "TOTP"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-normalized", status: "PENDING", purpose: "RECOVERY", recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
     { id: "validation-reviewed-recovery", status: "APPROVED", purpose: "INVITATION", recoveryProofs: [], recoveryAdminReview: true, expiresAt: "2030-01-02T03:04:05.000Z" },
   ], "Migration must expire only requests without an independent recovery proof while preserving purpose, status and expiry on eligible requests.");
   for (const request of recoveryRequests) {
@@ -634,7 +634,7 @@ function seedRecoveryProofPolicyFixtures() {
   return `
 BEGIN;
 UPDATE "AccountRecoveryRequest"
-SET "recoveryProofs" = ARRAY['EMAIL', 'TOTP']::TEXT[],
+SET "recoveryProofs" = ARRAY['RECOVERY_CODE']::TEXT[],
     "recoveryRole" = 'USER'::"UserRole",
     "recoveryAdminReview" = FALSE,
     "purpose" = 'RECOVERY'::"RecoveryRequestPurpose",

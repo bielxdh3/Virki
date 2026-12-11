@@ -4,9 +4,10 @@ import { createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { prisma, PrismaClient } from "@virki/database";
-import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
+import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation } from "./integration-fixtures";
 import { changeAdministrativePassword, startSecurityElevation, verifySecurityElevation } from "./administration";
-import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, getAccountRecoveryRequestId, hashRecoveryRequestKey, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
+import { confirmTotpEnrollment, consumeApprovedAccountRecovery, createTotpSecret, hashRecoveryRequestKey, startTotpEnrollment } from "./security";
+import { startMultiMethodRecovery, startRecoveryPasskeyAssertion, finishRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail } from "./recovery-methods";
 import { authenticateUser, hashSessionToken } from "./index";
 import { getOidcAuthenticationContext } from "../../../apps/issuer/src/authorization-policy";
 import {
@@ -42,6 +43,16 @@ function totpCodeForFixture(secret: string, now: Date) {
   const step = Math.floor(now.getTime() / 30_000);
   const digest = createHmac("sha1", Buffer.from(bytes)).update(Buffer.from(step.toString(16).padStart(16, "0"), "hex")).digest();
   return String((digest.readUInt32BE(digest[digest.length - 1]! & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+async function freshTotpCodeForFixture(userId: string, secret: string): Promise<string> {
+  const factor = await prisma.totpFactor.findUniqueOrThrow({ where: { userId }, select: { lastUsedStep: true } });
+  const step = Math.floor(Date.now() / 30_000);
+  if (factor.lastUsedStep !== null && step <= factor.lastUsedStep) {
+    const nextStepAt = (factor.lastUsedStep + 1) * 30_000 + 100;
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, nextStepAt - Date.now())));
+  }
+  return totpCodeForFixture(secret, new Date());
 }
 
 test("registration challenge cannot survive second-factor enrollment/confirmation", integrationOptions, async () => {
@@ -147,7 +158,8 @@ test("ADMIN hub registration requires a fresh independent elevation and rejects 
     if (previousGlobal === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = previousGlobal;
     if (previousAdmin === undefined) delete process.env.VIRKI_ADMIN_PASSKEYS_ENABLED; else process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = previousAdmin;
   });
-  const admin = await createTestUser({ label: "admin-passkey-hub", role: "ADMIN" });
+  const adminTotpSecret = createTotpSecret();
+  const admin = await createTestUser({ label: "admin-passkey-hub", role: "ADMIN", totpSecret: adminTotpSecret });
   const bare = await prisma.session.create({ data: { userId: admin.id, tokenHash: randomBytes(32).toString("hex"), expiresAt: new Date(Date.now() + 60_000) } });
   await assert.rejects(startPasskeyRegistration(admin.id, bare.id, admin.password, createPasskeyBrowserToken(), "hub.biel.dev.br", "", "ADMIN"),
     "normal password without independent admin elevation cannot enroll");
@@ -155,7 +167,7 @@ test("ADMIN hub registration requires a fresh independent elevation and rejects 
   const { sessionId, elevationId } = await seedAdminSessionWithElevation(admin.id, "ADMIN_CREDENTIAL_CHANGE");
   await prisma.securityElevation.update({ where: { id: elevationId }, data: { activatedAt: new Date() } });
   const firstToken = createPasskeyBrowserToken();
-  const first = await startPasskeyRegistration(admin.id, sessionId, admin.password, firstToken, "hub.biel.dev.br", "", "ADMIN");
+  const first = await startPasskeyRegistration(admin.id, sessionId, admin.password, firstToken, "hub.biel.dev.br", await freshTotpCodeForFixture(admin.id, adminTotpSecret), "ADMIN");
   assert.equal(first.authenticatorSelection?.residentKey, "required", "ADMIN recovery enrollment must produce discoverable credentials");
   const key = authenticator();
   await finishPasskeyRegistration(admin.id, sessionId, firstToken,
@@ -166,7 +178,7 @@ test("ADMIN hub registration requires a fresh independent elevation and rejects 
   assert.equal((await listUserPasskeys(admin.id)).length, 0, "hub credential never appears in USER RP inventory");
 
   const staleToken = createPasskeyBrowserToken();
-  const stale = await startPasskeyRegistration(admin.id, sessionId, admin.password, staleToken, "hub.biel.dev.br", "", "ADMIN");
+  const stale = await startPasskeyRegistration(admin.id, sessionId, admin.password, staleToken, "hub.biel.dev.br", await freshTotpCodeForFixture(admin.id, adminTotpSecret), "ADMIN");
   await prisma.securityElevation.update({ where: { id: elevationId }, data: { status: "REVOKED", revokedAt: new Date() } });
   await assert.rejects(finishPasskeyRegistration(admin.id, sessionId, staleToken,
     registerResponse(authenticator(), stale.challenge, 0x45, "hub.biel.dev.br", "https://hub.biel.dev.br"), "Stale elevation", "hub.biel.dev.br", "ADMIN"));
@@ -174,7 +186,7 @@ test("ADMIN hub registration requires a fresh independent elevation and rejects 
   const { sessionId: secondSession, elevationId: secondElevation } = await seedAdminSessionWithElevation(admin.id, "ADMIN_CREDENTIAL_CHANGE");
   await prisma.securityElevation.update({ where: { id: secondElevation }, data: { activatedAt: new Date() } });
   const roleToken = createPasskeyBrowserToken();
-  const started = await startPasskeyRegistration(admin.id, secondSession, admin.password, roleToken, "hub.biel.dev.br", "", "ADMIN");
+  const started = await startPasskeyRegistration(admin.id, secondSession, admin.password, roleToken, "hub.biel.dev.br", await freshTotpCodeForFixture(admin.id, adminTotpSecret), "ADMIN");
   await prisma.user.update({ where: { id: admin.id }, data: { role: "USER" } });
   await assert.rejects(finishPasskeyRegistration(admin.id, secondSession, roleToken,
     registerResponse(authenticator(), started.challenge, 0x45, "hub.biel.dev.br", "https://hub.biel.dev.br"), "Role changed", "hub.biel.dev.br", "ADMIN"));
@@ -191,7 +203,8 @@ test("ADMIN registration challenge is invalid after administrative credential ro
     if (previousAdmin === undefined) delete process.env.VIRKI_ADMIN_PASSKEYS_ENABLED; else process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = previousAdmin;
   });
 
-  const admin = await createTestUser({ label: "admin-passkey-credential-rotation", role: "ADMIN" });
+  const adminTotpSecret = createTotpSecret();
+  const admin = await createTestUser({ label: "admin-passkey-credential-rotation", role: "ADMIN", totpSecret: adminTotpSecret });
   const actor = { id: admin.id, role: "ADMIN" };
   const { sessionId, elevationId } = await seedAdminSessionWithElevation(admin.id, "ADMIN_CREDENTIAL_CHANGE");
   await prisma.securityElevation.update({ where: { id: elevationId }, data: { activatedAt: new Date() } });
@@ -203,7 +216,7 @@ test("ADMIN registration challenge is invalid after administrative credential ro
   });
 
   const staleToken = createPasskeyBrowserToken();
-  const stale = await startPasskeyRegistration(admin.id, sessionId, admin.password, staleToken, "hub.biel.dev.br", "", "ADMIN");
+  const stale = await startPasskeyRegistration(admin.id, sessionId, admin.password, staleToken, "hub.biel.dev.br", await freshTotpCodeForFixture(admin.id, adminTotpSecret), "ADMIN");
   const staleChallenge = await prisma.passkeyChallenge.findUniqueOrThrow({
     where: { challengeHash: hashPasskeyChallenge(stale.challenge) }
   });
@@ -254,7 +267,7 @@ test("ADMIN registration challenge is invalid after administrative credential ro
 
   // A wholly new V2 challenge with the same real V2 elevation must still work.
   const currentToken = createPasskeyBrowserToken();
-  const current = await startPasskeyRegistration(admin.id, sessionId, admin.password, currentToken, "hub.biel.dev.br", "", "ADMIN");
+  const current = await startPasskeyRegistration(admin.id, sessionId, admin.password, currentToken, "hub.biel.dev.br", await freshTotpCodeForFixture(admin.id, adminTotpSecret), "ADMIN");
   const currentKey = authenticator();
   await finishPasskeyRegistration(admin.id, sessionId, currentToken,
     registerResponse(currentKey, current.challenge, 0x45, "hub.biel.dev.br", "https://hub.biel.dev.br"),
@@ -488,11 +501,12 @@ test("passkey cryptography, account binding, replay, UV, RP, origin, revocation 
   await assert.rejects(finishPasskeyAuthentication(revokedToken, assertion(key, user.id, revokedChallenge.challenge, { counter: 4 })));
 });
 
-test("approved USER recovery rejects an old signed passkey both before and after opening a new login challenge", integrationOptions, async () => {
+test("approved USER recovery rejects an old signed passkey both before and after opening a new login challenge", integrationOptions, async (t) => {
+  const previousPasskeys = process.env.VIRKI_PASSKEYS_ENABLED;
+  process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  t.after(() => { if (previousPasskeys === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = previousPasskeys; });
   const user = await createTestUser({ label: "passkey-recovery-user" });
-  const admin = await createTestUser({ role: "ADMIN", label: "passkey-recovery-approver" });
   const now = new Date();
-  const { sessionId: adminSessionId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", now);
   const session = await prisma.session.create({ data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), expiresAt: new Date(now.getTime() + 3_600_000) } });
   const key = authenticator();
   const registrationToken = createPasskeyBrowserToken();
@@ -501,18 +515,15 @@ test("approved USER recovery rejects an old signed passkey both before and after
   const pendingToken = createPasskeyBrowserToken();
   const pendingAssertion = await startPasskeyAuthentication(pendingToken, "203.0.113.41");
 
-  await requestAccountRecovery(user.email, "pt-BR", now);
+  const selected = { proofs: ["EMAIL" as const, "PASSKEY" as const], adminReview: false };
+  const recovery = await startMultiMethodRecovery(user.email, "USER", selected, "pt-BR", now);
   const firstMail = (await queuedEmails(user.email)).filter((item) => item.kind === "ACCOUNT_RECOVERY").at(-1);
-  assert.ok(firstMail?.code);
-  const pendingKey = requestKeyFromActionUrl(firstMail.actionUrl);
-  const opened = await getAccountRecoveryRequestId(pendingKey, now);
-  assert.ok(opened);
-  await verifyAccountRecoveryEmail(opened.id, pendingKey, firstMail.code, now);
-  await approveAccountRecovery({ id: admin.id, role: "ADMIN" }, adminSessionId, opened.id, now);
-  const approvedMail = (await queuedEmails(user.email)).filter((item) => item.kind === "ACCOUNT_RECOVERY").at(-1);
-  const approvedKey = requestKeyFromActionUrl(approvedMail?.actionUrl);
+  assert.match(firstMail?.code ?? "", /^\d{6}$/u);
+  await verifyMultiMethodRecoveryEmail(recovery.requestId, recovery.requestKey, recovery.browserToken, firstMail!.code!, "USER", now);
+  const options = await startRecoveryPasskeyAssertion(recovery.requestId, recovery.requestKey, recovery.browserToken, "USER");
+  await finishRecoveryPasskeyAssertion(recovery.requestId, recovery.requestKey, recovery.browserToken, assertion(key, user.id, options.challenge), "USER");
   const recoveredPassword = "fresh-user-password-after-recovery-1";
-  await consumeApprovedAccountRecovery(opened.id, approvedKey, recoveredPassword, now);
+  await consumeApprovedAccountRecovery(recovery.requestId, recovery.requestKey, recoveredPassword, now, "USER", recovery.browserToken);
 
   await assert.rejects(finishPasskeyAuthentication(pendingToken, assertion(key, user.id, pendingAssertion.challenge)));
   const freshToken = createPasskeyBrowserToken();

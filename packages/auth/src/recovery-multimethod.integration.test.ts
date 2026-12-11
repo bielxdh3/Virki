@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { isoCBOR } from "@simplewebauthn/server/helpers";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { prisma } from "@virki/database";
-import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
+import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
 import {
   canRetainMultiMethodRecoveryBrowser,
   getMultiMethodRecoveryState,
@@ -16,7 +16,7 @@ import {
   verifyMultiMethodRecoveryTotp,
   verifyRecoveryNewMailbox
 } from "./recovery-methods";
-import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, createTotpSecret, getAccountRecoveryRequestId, hashEmailAddress, hashRecoveryRequestKey, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
+import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, createTotpSecret, generateNumericCode, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
 import { hashPassword, verifyPassword } from "./index";
 import { createPasskeyBrowserToken, finishPasskeyRegistration, startPasskeyRegistration } from "./passkeys";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
@@ -295,8 +295,11 @@ test("real PostgreSQL: signed PASSKEY + independent TOTP requires new mailbox an
   await verifyRecoveryNewMailbox(request.requestId, request.requestKey, request.browserToken, "USER", mailboxCode!);
   await assertSingleResetWinner(request, owner, "signed-passkey-totp");
   const stored = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { emailNormalized: true, secondFactorMethod: true } });
-  assert.equal(stored.emailNormalized, replacement);
+  assert.equal(stored.emailNormalized, owner.email, "verified replacement waits through the configured cancellation hold");
   assert.equal(stored.secondFactorMethod, "EMAIL");
+  const pendingEmailChange = await prisma.recoveryEmailChange.findFirst({ where: { userId: owner.id, cancelledAt: null, finalizedAt: null } });
+  assert.equal(pendingEmailChange?.newEmail, replacement);
+  assert.ok(pendingEmailChange?.holdUntil && pendingEmailChange.holdUntil > new Date());
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id } })).status, "REVOKED");
   assert.equal(await prisma.passkeyCredential.count({ where: { userId: owner.id, revokedAt: null } }), 0);
 });
@@ -463,27 +466,35 @@ test("real PostgreSQL: independent ADMIN review plus TOTP requires verified repl
   await requireStep("admin normal credential reset", () => consumeApprovedAccountRecovery(request.requestId, request.requestKey, "new-normal-admin-password-for-review", new Date(), "ADMIN", request.browserToken));
 
   const stored = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { email: true, emailNormalized: true, emailVerifiedAt: true, passwordHash: true, secondFactorMethod: true } });
-  assert.equal(stored.email, replacement);
-  assert.equal(stored.emailNormalized, replacement);
+  assert.equal(stored.email, owner.email);
+  assert.equal(stored.emailNormalized, owner.email);
   assert.ok(stored.emailVerifiedAt);
   assert.equal(await verifyPassword(stored.passwordHash ?? "", "new-normal-admin-password-for-review"), true);
   assert.equal(stored.secondFactorMethod, "EMAIL");
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id } })).status, "REVOKED");
   const administrative = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: owner.id }, select: { passwordHash: true } });
   assert.equal(await verifyPassword(administrative.passwordHash, separateAdminPassword), true);
-  assert.equal(await prisma.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }), 1);
+  const cancellationNotice = (await queuedEmails(owner.email)).filter(message => message.kind === "RECOVERY_EMAIL_CHANGE_CANCEL").at(-1);
+  assert.ok(cancellationNotice?.actionUrl, "the original mailbox receives a cancellation link during the configured hold");
+  const pendingEmailChange = await prisma.recoveryEmailChange.findFirst({ where: { userId: owner.id, cancelledAt: null, finalizedAt: null } });
+  assert.equal(pendingEmailChange?.newEmail, replacement);
+  assert.ok(pendingEmailChange?.holdUntil && pendingEmailChange.holdUntil > new Date());
 });
 
 test("real PostgreSQL: reviewer demotion invalidates prior approval before reset", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "multimethod-demoted-owner" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "multimethod-demoted-owner" });
   const reviewer = await createTestUser({ role: "ADMIN", label: "multimethod-demoted-reviewer" });
   const { sessionId } = await seedAdminSessionWithElevation(reviewer.id, "ACCOUNT_STATE_CHANGE");
-  const selected = { proofs: ["EMAIL" as const], adminReview: true };
+  const selected = { proofs: ["TOTP" as const], adminReview: true };
   const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", new Date(), isolatedSource());
-  const emailCode = (await queuedEmails(owner.email)).filter((message) => message.kind === "ACCOUNT_RECOVERY").at(-1)?.code;
-  assert.ok(emailCode);
-  await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, emailCode, "USER");
+  await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(secret), "USER");
   await approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, request.requestId);
+  const replacement = uniqueEmail("multimethod-demoted-replacement");
+  await startRecoveryNewMailbox(request.requestId, request.requestKey, request.browserToken, "USER", replacement);
+  const replacementCode = (await queuedEmails(replacement)).filter((message) => message.kind === "RECOVERY_EMAIL_REBIND").at(-1)?.code;
+  assert.match(replacementCode ?? "", /^\d{6}$/u);
+  await verifyRecoveryNewMailbox(request.requestId, request.requestKey, request.browserToken, "USER", replacementCode!);
   await prisma.user.update({ where: { id: reviewer.id }, data: { role: "USER" } });
   await assert.rejects(consumeApprovedAccountRecovery(request.requestId, request.requestKey, "demoted-admin-must-not-authorize", new Date(), "USER", request.browserToken));
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } })).status, "APPROVED");
@@ -533,7 +544,7 @@ test("real PostgreSQL: verified old EMAIL alone cannot starve concurrent PASSKEY
     "superseded old-mailbox recovery cannot resume with a stolen second factor");
 });
 
-test("real PostgreSQL: signed PASSKEY proof survives older legacy EMAIL verification and vetoes new legacy starts", integrationOptions, async (t) => {
+test("real PostgreSQL: signed PASSKEY proof survives legacy EMAIL verification attempts and empty-proof starts", integrationOptions, async (t) => {
   const previous = process.env.VIRKI_PASSKEYS_ENABLED;
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
   t.after(() => { if (previous === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = previous; });
@@ -543,13 +554,18 @@ test("real PostgreSQL: signed PASSKEY proof survives older legacy EMAIL verifica
   const enrollment = await startTotpEnrollment(owner.id, owner.email);
   const previousWindow = new Date(Date.now() - 30_000);
   await confirmTotpEnrollment(owner.id, totpAt(enrollment.secret, previousWindow), previousWindow);
-  await requestAccountRecovery(owner.email, "pt-BR");
-  const legacyMail = (await queuedEmails(owner.email)).filter(message => message.kind === "ACCOUNT_RECOVERY").at(-1);
-  const legacyKey = requestKeyFromActionUrl(legacyMail?.actionUrl);
-  const legacy = await getAccountRecoveryRequestId(legacyKey);
-  assert.ok(legacy);
-  assert.match(legacyMail?.code ?? "", /^\d{6}$/u);
-  await prisma.accountRecoveryRequest.update({ where: { id: legacy.id }, data: { createdAt: new Date(Date.now() - 61_000) } });
+  const legacyKey = randomBytes(24).toString("base64url");
+  const legacyCode = generateNumericCode();
+  const legacy = await prisma.accountRecoveryRequest.create({ data: {
+    userId: owner.id,
+    requestKeyHash: hashRecoveryRequestKey(legacyKey),
+    emailAddressHash: hashEmailAddress(owner.email),
+    emailChallengeHash: hashSecurityCode(legacyCode),
+    purpose: "RECOVERY",
+    status: "PENDING",
+    expiresAt: new Date(Date.now() + 30 * 60_000),
+    createdAt: new Date(Date.now() - 61_000)
+  }, select: { id: true } });
 
   const strong = await startMultiMethodRecovery(owner.email, "USER", { proofs: ["PASSKEY", "TOTP"], adminReview: false }, "pt-BR", new Date(), isolatedSource());
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: strong.requestId, userId: owner.id } }), 1);
@@ -557,7 +573,7 @@ test("real PostgreSQL: signed PASSKEY proof survives older legacy EMAIL verifica
   const strongRow = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: strong.requestId } });
   assert.equal(strongRow.status, "PENDING");
   assert.ok(strongRow.recoveryPasskeyVerifiedAt);
-  await assert.rejects(verifyAccountRecoveryEmail(legacy.id, legacyKey, legacyMail!.code!),
+  await assert.rejects(verifyAccountRecoveryEmail(legacy.id, legacyKey, legacyCode),
     "a legacy request started before the cryptographically verified passkey cannot invalidate it");
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } })).emailVerifiedAt, null);
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: strong.requestId } })).status, "PENDING");
@@ -573,7 +589,7 @@ test("real PostgreSQL: old EMAIL alone cannot block independent ADMIN-reviewed T
   const owner = await createTestUser({ role: "ADMIN", label: "mailbox-partial-admin", totpSecret });
   const reviewer = await createTestUser({ role: "ADMIN", label: "mailbox-partial-reviewer" });
   const { sessionId } = await seedAdminSessionWithElevation(reviewer.id, "ACCOUNT_STATE_CHANGE");
-  const attackerPolicy = { proofs: ["EMAIL" as const], adminReview: true };
+  const attackerPolicy = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
   const attacker = await startMultiMethodRecovery(owner.email, "ADMIN", attackerPolicy, "pt-BR", new Date(), isolatedSource());
   const attackerCode = (await queuedEmails(owner.email)).filter(message => message.kind === "ACCOUNT_RECOVERY").at(-1)?.code;
   assert.match(attackerCode ?? "", /^\d{6}$/u);

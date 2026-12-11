@@ -625,7 +625,7 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
       const session = challenge.requiresTotp
         ? null
         : await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt,
-          adminMfaEnrollmentRequired ? ["pwd", "otp", "admin-enrollment"] : ["pwd", "otp", "mfa"]);
+          adminMfaEnrollmentRequired ? ["pwd", "otp", "admin-enrollment"] : ["pwd", "otp", "mfa"], !adminMfaEnrollmentRequired);
       await writeAuditLogInTransaction(transaction, {
         eventType: "DEVICE_VERIFIED",
         result: "SUCCESS",

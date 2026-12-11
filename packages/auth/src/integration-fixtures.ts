@@ -5,7 +5,7 @@ import { prisma } from "@virki/database";
 import { decryptEmailPayload } from "./email";
 import { hashPassword } from "./index";
 import { hashRecoveryRequestKey } from "./selector-storage";
-import { encryptTotpSecret } from "./security";
+import { createTotpSecret, encryptTotpSecret } from "./security";
 import type { ElevationScope } from "./elevation-scopes";
 
 export const integrationEnabled = process.env.VIRKI_INTEGRATION_ENABLED === "true";
@@ -45,6 +45,17 @@ export async function createTestUser(input: {
 }
 
 export async function seedAdminSessionWithElevation(userId: string, scope: ElevationScope, now = new Date()): Promise<{ sessionId: string; elevationId: string }> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, secondFactorMethod: true, totpFactor: { select: { status: true, confirmedAt: true } } } });
+  if (!user || user.role !== "ADMIN") throw new Error("ADMIN fixture session requires an ADMIN account.");
+  if (user.totpFactor?.status !== "ACTIVE" || !user.totpFactor.confirmedAt) {
+    const secret = createTotpSecret();
+    await prisma.totpFactor.upsert({
+      where: { userId },
+      create: { userId, secretCiphertext: encryptTotpSecret(secret), keyVersion: 1, status: "ACTIVE", confirmedAt: now },
+      update: { secretCiphertext: encryptTotpSecret(secret), keyVersion: 1, status: "ACTIVE", confirmedAt: now, lastUsedStep: null }
+    });
+  }
+  if (user.secondFactorMethod !== "TOTP") await prisma.user.update({ where: { id: userId }, data: { secondFactorMethod: "TOTP" } });
   const credential = await prisma.administrativeCredential.upsert({
     where: { userId },
     create: { userId, passwordHash: await hashPassword(randomBytes(24).toString("base64url")), status: "ACTIVE" },
@@ -52,7 +63,7 @@ export async function seedAdminSessionWithElevation(userId: string, scope: Eleva
     select: { keyVersion: true }
   });
   const session = await prisma.session.create({
-    data: { userId, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) },
+    data: { userId, tokenHash: randomBytes(32).toString("base64url"), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) },
     select: { id: true }
   });
   const elevation = await prisma.securityElevation.create({

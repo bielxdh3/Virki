@@ -9,6 +9,7 @@ import { hashSessionToken, SESSION_COOKIE_NAME } from "./index";
 import { hashRecoveryRequestKey } from "./selector-storage";
 import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
+import { createTotpSecret } from "./security";
 import { createSessionCsrfTokenFor } from "../../../apps/hub/src/lib/session-csrf";
 
 Object.assign(globalThis, { AsyncLocalStorage, React });
@@ -37,10 +38,10 @@ test("ADMIN elevation revocation rolls back mutation and success audit when acto
   process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
   process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false"; // Disposable test, never production Access.
   try {
-    const admin = await createTestUser({ role: "ADMIN", label: "admin-elevation-revoke-expiry" });
+    const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-elevation-revoke-expiry" });
     const token = randomBytes(32).toString("base64url");
     const current = await prisma.session.create({
-      data: { userId: admin.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 60_000) }
+      data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
     const requestKey = randomBytes(24).toString("base64url");
     const elevation = await prisma.securityElevation.create({
@@ -128,10 +129,10 @@ test("ADMIN elevation revocation still commits exactly one success audit for a v
   process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
   process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false";
   try {
-    const admin = await createTestUser({ role: "ADMIN", label: "admin-elevation-revoke-valid" });
+    const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-elevation-revoke-valid" });
     const token = randomBytes(32).toString("base64url");
     const current = await prisma.session.create({
-      data: { userId: admin.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 60_000) }
+      data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
     const requestKey = randomBytes(24).toString("base64url");
     const elevation = await prisma.securityElevation.create({
