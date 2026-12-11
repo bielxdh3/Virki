@@ -8,6 +8,7 @@ import { hashAuditIdentifier } from "@virki/auth/audit";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, DEVICE_COOKIE_NAME } from "@virki/auth/security";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 // @ts-expect-error This reviewed JS guard has no separate type declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
@@ -839,7 +840,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     throw new Error("USER PASSKEY_ADMIN requires the explicit non-production Portal RP WebAuthn gate.");
   }
   const { database, fixture } = await requireFixture();
-  const reviewer = fixture.recoveryReviewer as Actor & { password?: string; administrativePassword?: string };
+  const reviewer = fixture.recoveryReviewer as Actor & { password?: string; administrativePassword?: string; totpSecret?: string };
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
     const context = await browser.newContext();
@@ -855,9 +856,10 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
   let cdp: Awaited<ReturnType<BrowserContext["newCDPSession"]>> | undefined;
   let authenticatorId: string | undefined;
 
-  // Both actors log in through their real password + email-MFA browser flow;
+  // Both actors log in through their real password + second-factor browser flow;
   // a database-created reviewer session would not prove independent login.
-  async function signInWithEmailMfa(page: Page, origin: string, path: string, email: string, password: string) {
+  async function signInWithMfa(page: Page, origin: string, path: string, email: string, password: string,
+    totp?: { userId: string; secret: string }) {
     const loginDocument = await page.goto(origin + path);
     expect(loginDocument?.status()).toBe(200);
     await expect(page).toHaveURL(origin + "/login?returnTo=" + encodeURIComponent(path));
@@ -880,7 +882,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     const location = new URL(post.headers()["location"] ?? "/", origin);
     expect(location.origin).toBe(origin);
     expect(location.pathname).toBe("/login/verify");
-    expect(location.searchParams.get("factor")).toBe("email");
+    expect(location.searchParams.get("factor")).toBe(totp ? "totp" : "email");
     expect(location.searchParams.get("ceremony")).toBeTruthy();
     const issued = (await post.headersArray()).some(header => header.name.toLowerCase() === "set-cookie" &&
       header.value.startsWith(DEVICE_COOKIE_NAME + "="));
@@ -893,12 +895,21 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     await expect(page).toHaveURL(location.href);
     await expect(page.getByLabel("Código", { exact: true })).toBeVisible();
     const ceremony = new URL(page.url()).searchParams.get("ceremony")!;
-    const emailProof = await database.emailOutboxMessage.findFirst({ where: {
-      recipientEmail: email, idempotencyKey: `security-ceremony:${ceremony}`,
-      kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
-    }, select: { payload: true } });
-    expect(emailProof, "real login must issue an email MFA challenge").not.toBeNull();
-    const code = decryptEmailPayload(emailProof!.payload).code;
+    let code: string;
+    if (totp) {
+      const factor = await database.totpFactor.findUniqueOrThrow({
+        where: { userId: totp.userId }, select: { status: true, lastUsedStep: true }
+      });
+      expect(factor.status).toBe("ACTIVE");
+      code = await freshTotpCode(totp.secret, factor.lastUsedStep);
+    } else {
+      const emailProof = await database.emailOutboxMessage.findFirst({ where: {
+        recipientEmail: email, idempotencyKey: `security-ceremony:${ceremony}`,
+        kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
+      }, select: { payload: true } });
+      expect(emailProof, "real login must issue an email MFA challenge").not.toBeNull();
+      code = decryptEmailPayload(emailProof!.payload).code!;
+    }
     expect(code).toMatch(/^\d{6}$/u);
     await page.getByLabel("Código", { exact: true }).fill(code!);
     await page.getByRole("button", { name: "Continuar", exact: true }).click();
@@ -909,6 +920,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
   try {
     expect(typeof reviewer.password).toBe("string");
     expect(typeof reviewer.administrativePassword).toBe("string");
+    expect(typeof reviewer.totpSecret).toBe("string");
     expect(await database.user.findUniqueOrThrow({ where: { id: reviewer.id }, select: {
       role: true, isActive: true, accountStatus: true
     } })).toMatchObject({ role: "ADMIN", isActive: true, accountStatus: "ACTIVE" });
@@ -997,7 +1009,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     expect(await reviewerContext.cookies(hubUrl), "reviewer must start in a genuinely new browser context").toEqual([]);
     const reviewerPage = await reviewerContext.newPage();
     await addCloudflareAccessHeader(reviewerPage, { hubOnlyBrowserRedirects: true });
-    await signInWithEmailMfa(reviewerPage, hubUrl, "/admin/security", reviewer.email, reviewer.password!);
+    await signInWithMfa(reviewerPage, hubUrl, "/admin/security", reviewer.email, reviewer.password!, {
+      userId: reviewer.id, secret: reviewer.totpSecret!
+    });
     await expect(reviewerPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
     await expect(reviewerPage.locator("article.list-row").filter({ hasText: ownerEmail }),
       "an unproven passkey must not enter the reviewer queue").toHaveCount(0);
@@ -1283,7 +1297,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
 
     const freshContext = await newContext();
     const freshPage = await freshContext.newPage();
-    await signInWithEmailMfa(freshPage, portalUrl, "/account/security", replacementEmail, newPassword);
+    await signInWithMfa(freshPage, portalUrl, "/account/security", replacementEmail, newPassword);
     await expect(freshPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
     const freshCookie = (await freshContext.cookies(portalUrl))
       .find((cookie) => cookie.name === sessionCookieName && Boolean(cookie.value));
