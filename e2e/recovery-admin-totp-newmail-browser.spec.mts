@@ -728,9 +728,15 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(loginCode).toMatch(/^\d{6}$/u);
     await freshPage.getByLabel("Código", { exact: true }).fill(loginCode!);
     if (accountRole === "ADMIN") {
-      recoveryPhase = "admin-initial-email-proof";
-      await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
-      await expect(freshPage).toHaveURL(`${hubUrl}/account/security?adminEnrollment=1`);
+      recoveryPhase = "admin-initial-email-proof-submit";
+      const adminEmailProofResponse = freshPage.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).origin === hubUrl &&
+        new URL(response.url()).pathname === "/api/login/verify", { timeout: 60_000 });
+      await freshPage.getByRole("button", { name: "Continuar", exact: true }).click({ timeout: 60_000 });
+      expect((await adminEmailProofResponse).status()).toBe(303);
+      recoveryPhase = "admin-initial-email-proof-redirect";
+      await freshPage.waitForURL((url) => url.origin === hubUrl && url.pathname === "/account/security" &&
+        url.searchParams.get("adminEnrollment") === "1", { timeout: 60_000 });
       const totpSection = freshPage.locator("section.surface").filter({
         has: freshPage.getByLabel("Senha atual", { exact: true })
       });
