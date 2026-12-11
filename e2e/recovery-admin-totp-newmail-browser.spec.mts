@@ -795,7 +795,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       });
       expect(activeFactor.status).toBe("ACTIVE");
       const freshTotp = await freshTotpCode(totpSecret!, activeFactor.lastUsedStep);
-      await freshPage.getByLabel("CÃ³digo", { exact: true }).fill(freshTotp);
+      await freshPage.getByLabel("Código", { exact: true }).fill(freshTotp);
       const freshDocument = freshPage.waitForResponse((response) =>
         response.request().method() === "GET" && response.request().resourceType() === "document" &&
         new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === protectedPath);
