@@ -46,7 +46,7 @@ const HUB_RP = "hub.biel.dev.br";
 const HUB_ORIGIN = `https://${HUB_RP}`;
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest();
 type Recovery = Awaited<ReturnType<typeof startMultiMethodRecovery>>;
-type Admin = { id: string; email: string; password: string; privilegedPassword: string };
+type Admin = { id: string; email: string; password: string; privilegedPassword: string; emailVerifiedAt: Date };
 type Factor = "EMAIL" | "PASSKEY" | "TOTP";
 
 async function requireGuardedPg18() {
@@ -107,7 +107,7 @@ async function eligibleAdmin(label: string, totpSecret?: string): Promise<Admin>
   assert.ok(before.emailVerifiedAt, "old ADMIN account starts with verified mailbox");
   assert.equal(await verifyPassword(before.passwordHash ?? "", privilegedPassword), false,
     "normal and privileged administrative credentials must be independent");
-  return { ...owner, privilegedPassword };
+  return { ...owner, privilegedPassword, emailVerifiedAt: before.emailVerifiedAt! };
 }
 
 function newSigner() {
@@ -232,14 +232,28 @@ async function oneResetWinner(recovery: Recovery, owner: Admin, label: string, f
   const account = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
   assert.equal(account.role, "ADMIN");
   assert.equal((await Promise.all(attempts.map(password => verifyPassword(account.passwordHash ?? "", password)))).filter(Boolean).length, 1);
-  assert.equal(account.emailNormalized, newEmail ?? owner.email);
-  assert.ok(account.emailVerifiedAt);
+  assert.equal(account.email, owner.email, "a verified replacement mailbox remains pending during the cancellation hold");
+  assert.equal(account.emailNormalized, owner.email);
+  assert.equal(account.emailVerifiedAt?.getTime(), owner.emailVerifiedAt.getTime(), "the current verified address remains authoritative during the hold");
   assert.equal(account.secondFactorMethod, "EMAIL", "normal-password recovery replaces compromised login MFA");
   const privileged = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: owner.id } });
   assert.equal(privileged.status, "ACTIVE");
   assert.equal(await verifyPassword(privileged.passwordHash, owner.privilegedPassword), true,
     "separate elevation password is retained unchanged");
   assert.equal(await prisma.passkeyCredential.count({ where: { userId: owner.id, revokedAt: null } }), 0);
+  if (newEmail) {
+    const pendingChange = await prisma.recoveryEmailChange.findFirstOrThrow({
+      where: { userId: owner.id, cancelledAt: null, finalizedAt: null }
+    });
+    assert.equal(pendingChange.newEmail, newEmail);
+    assert.equal(pendingChange.newEmailVerifiedAt instanceof Date, true, "the replacement mailbox was verified before the hold began");
+    assert.equal(pendingChange.holdUntil.getTime() - pendingChange.createdAt.getTime(),
+      account.recoveryEmailChangeDelayHours * 60 * 60 * 1000, "the configured hold controls the finalization delay");
+    assert.equal(await prisma.user.count({ where: { id: { not: owner.id }, OR: [{ email: newEmail }, { emailNormalized: newEmail }] } }), 0);
+    assert.equal(await prisma.emailOutboxMessage.count({ where: {
+      recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    } }), 1, "the original mailbox receives the cancellation link during the hold");
+  }
   if (factors.includes("TOTP")) assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id } })).status, "REVOKED");
   const activeSessions = await prisma.session.count({ where: { userId: owner.id, revokedAt: null, expiresAt: { gt: new Date() } } });
   assert.equal(activeSessions, 1, "only the recovered bootstrap session remains live");
@@ -343,6 +357,7 @@ test("PG18 ADMIN normal-password: Hub PASSKEY_TOTP requires independently verifi
   await requireGuardedPg18();
   enableAdminPasskeys(t);
   const owner = await eligibleAdmin("admin-pair-passkey-totp");
+  await prisma.user.update({ where: { id: owner.id }, data: { recoveryEmailChangeDelayHours: 48 } });
   const signer = await enrollHubSigner(owner);
   // Enroll TOTP after passkey: the fresh TOTP used for recovery cannot reuse
   // the step consumed during passkey enrollment.

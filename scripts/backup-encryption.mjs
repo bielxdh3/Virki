@@ -13,6 +13,7 @@ const TAG_BYTES = 16;
 const HEADER_BYTES = MAGIC.length + 1 + IV_BYTES;
 const KEY_BYTES = 32;
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
 
 function assertKey(key) {
   if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) throw new Error("Invalid backup encryption key.");
@@ -26,9 +27,10 @@ export async function readBackupKey(keyPath) {
   let handle;
   try {
     if (!path.isAbsolute(keyPath)) throw new Error();
-    const linkStat = await lstat(keyPath);
-    if (linkStat.isSymbolicLink()) throw new Error();
-    handle = await open(keyPath, fsConstants.O_RDONLY | NOFOLLOW);
+    // Validate the opened file descriptor itself; a separate lstat would leave
+    // a path-swap window before open. O_NONBLOCK prevents a raced FIFO from
+    // hanging the process while fstat rejects every non-regular file.
+    handle = await open(keyPath, fsConstants.O_RDONLY | NOFOLLOW | NONBLOCK);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size !== KEY_BYTES || (stat.mode & 0o7777) !== 0o600) throw new Error();
     if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error();
