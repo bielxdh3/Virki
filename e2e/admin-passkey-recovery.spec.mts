@@ -538,15 +538,25 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     })).status, "stale browser form must exist before winner consumption").toBe("APPROVED");
     const changedPassword = `new-normal-admin-${randomUUID()}-password`;
     await target.page.getByLabel("Nova senha", { exact: true }).fill(changedPassword);
-    // A successful Server Action alone is insufficient: require a *new*
-    // protected document GET, not a stale RSC update or a generic heading.
-    const bootstrapDocument = target.page.waitForResponse(response => new URL(response.url()).origin === hub &&
-      new URL(response.url()).pathname === "/admin/accounts" && response.request().method() === "GET" &&
-      response.request().resourceType() === "document");
+    // Recovery revokes ADMIN factors, so the bootstrap session must land on
+    // restricted MFA enrollment before the Hub control plane can be reached.
+    const enrollmentUrl = `${hub}/account/security?adminEnrollment=1`;
+    const bootstrapDocument = target.page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === hub && url.pathname === "/account/security" &&
+        url.searchParams.get("adminEnrollment") === "1" && response.request().method() === "GET" &&
+        response.request().resourceType() === "document";
+    });
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
-    await expect(target.page).toHaveURL(`${hub}/admin/accounts`);
-    expect((await bootstrapDocument).status(), "bootstrap must load the actual protected Hub document over HTTP 200").toBe(200);
-    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toBeVisible();
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
+    await expect(target.page.getByRole("status")).toContainText("O painel permanece bloqueado");
+    await expect(target.page.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const deniedAdminDocument = await target.page.goto(`${hub}/admin/accounts`);
+    expect(deniedAdminDocument?.status(), "direct control-plane access must return the restricted setup document").toBe(200);
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
     const consumed = await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId },
       select: { status: true, bootstrapSessionId: true } });
     expect(consumed.status).toBe("CONSUMED");
