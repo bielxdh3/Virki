@@ -644,7 +644,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(await database.session.count({ where: { userId: owner.id } }),
       "the replay must not mint another session, even if immediately revoked").toBe(sessionRowsBeforeReplay);
     expect(await database.emailOutboxMessage.count({
-      where: { recipientEmail: replacementEmail, kind: "PASSWORD_CHANGED" }
+      where: { recipientEmail: ownedEmail, kind: "PASSWORD_CHANGED" }
     })).toBe(1);
     expect(await database.emailOutboxMessage.count({
       where: { recipientEmail: ownedEmail, kind: "RECOVERY_EMAIL_CHANGE_CANCEL" }
