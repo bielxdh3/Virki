@@ -494,11 +494,24 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       new URL(response.url()).pathname === protectedPath);
     await recoveryPage.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
     const bootstrapDocument = await bootstrapDocumentPromise;
-    expect(bootstrapDocument.status(), `the recovered ${accountRole} must fetch a real protected document`).toBe(200);
-    await expect(recoveryPage).toHaveURL(accountRole === "ADMIN"
-      ? `${recoveryOrigin}${protectedPath}`
-      : `${recoveryOrigin}${protectedPath}?recovered=password`);
-    await expect(recoveryPage.getByRole("heading", { level: 1, name: protectedHeading, exact: true })).toBeVisible();
+    if (accountRole === "ADMIN") {
+      expect(bootstrapDocument.status(), "a recovered ADMIN without TOTP/passkey must be redirected away from the Hub").toBe(307);
+      let restrictedLocation: URL;
+      try {
+        restrictedLocation = new URL(bootstrapDocument.headers()["location"] ?? "", recoveryOrigin);
+      } catch {
+        throw new Error("recovered ADMIN redirect to restricted enrollment is invalid.");
+      }
+      expect(`${restrictedLocation.pathname}${restrictedLocation.search}`).toBe("/account/security?adminEnrollment=1");
+      await expect(recoveryPage).toHaveURL(`${hubUrl}/account/security?adminEnrollment=1`);
+      await expect(recoveryPage.getByRole("status")).toContainText("O painel permanece bloqueado");
+      await expect(recoveryPage.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
+      await expect(recoveryPage.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    } else {
+      expect(bootstrapDocument.status(), "the recovered USER must fetch a real protected account-security document").toBe(200);
+      await expect(recoveryPage).toHaveURL(`${recoveryOrigin}${protectedPath}?recovered=password`);
+      await expect(recoveryPage.getByRole("heading", { level: 1, name: protectedHeading, exact: true })).toBeVisible();
+    }
     recoveryPhase = "recovery-completed";
     const changedUser = await database.user.findUniqueOrThrow({
       where: { id: owner.id }, select: {
@@ -506,10 +519,43 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
         passwordHash: true, secondFactorMethod: true
       }
     });
-    expect(changedUser.email).toBe(replacementEmail);
-    expect(changedUser.emailNormalized).toBe(replacementEmail);
+    expect(changedUser.email).toBe(ownedEmail);
+    expect(changedUser.emailNormalized).toBe(ownedEmail);
     expect(changedUser.emailVerifiedAt).not.toBeNull();
     expect(changedUser.secondFactorMethod).toBe("EMAIL");
+    const pendingEmailChange = await database.recoveryEmailChange.findFirstOrThrow({
+      where: { userId: owner.id, cancelledAt: null, finalizedAt: null },
+      select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, createdAt: true, cancellationTokenHash: true }
+    });
+    expect(pendingEmailChange.newEmail).toBe(replacementEmail);
+    expect(pendingEmailChange.newEmailVerifiedAt).toBeInstanceOf(Date);
+    expect(pendingEmailChange.holdUntil.getTime()).toBeGreaterThan(Date.now());
+    expect(pendingEmailChange.cancellationTokenHash).toBeTruthy();
+    const delaySetting = await database.user.findUniqueOrThrow({
+      where: { id: owner.id }, select: { recoveryEmailChangeDelayHours: true }
+    });
+    expect(pendingEmailChange.holdUntil.getTime() - pendingEmailChange.createdAt.getTime())
+      .toBe(delaySetting.recoveryEmailChangeDelayHours * 60 * 60 * 1000);
+    const cancellationNotice = await database.emailOutboxMessage.findFirstOrThrow({
+      where: {
+        idempotencyKey: `recovery-email-change-cancel:${pendingEmailChange.id}`,
+        recipientEmail: ownedEmail,
+        kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+      },
+      select: { payload: true }
+    });
+    const cancellationAction = decryptEmailPayload(cancellationNotice.payload).actionUrl;
+    let cancellationUrl: URL;
+    try {
+      cancellationUrl = new URL(cancellationAction ?? "");
+    } catch {
+      throw new Error("the original mailbox cancellation action is invalid.");
+    }
+    expect(cancellationUrl.origin).toBe(portalUrl);
+    expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+    expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
+    await expect(recoveryPage.getByRole("button", { name: "Finalize email change / Concluir troca de e-mail", exact: true }))
+      .toHaveCount(0);
     expect(await verifyPassword(changedUser.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(changedUser.passwordHash ?? "", normalPassword)).toBe(false);
     expect(await database.administrativeCredential.findUnique({
@@ -588,7 +634,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const replayed = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
     expect(await verifyPassword(replayed.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(replayed.passwordHash ?? "", otherPassword)).toBe(false);
-    expect(replayed.email).toBe(replacementEmail);
+    expect(replayed.email).toBe(ownedEmail);
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId }, select: { status: true, bootstrapSessionId: true }
     }))).toEqual({ status: "CONSUMED", bootstrapSessionId: consumed.bootstrapSessionId });
@@ -601,11 +647,57 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       where: { recipientEmail: replacementEmail, kind: "PASSWORD_CHANGED" }
     })).toBe(1);
     expect(await database.emailOutboxMessage.count({
+      where: { recipientEmail: ownedEmail, kind: "RECOVERY_EMAIL_CHANGE_CANCEL" }
+    }), "the original inbox receives its cancellation link while the replacement email is held").toBe(1);
+    expect(await database.emailOutboxMessage.count({
       where: { recipientEmail: ownedEmail, kind: "RECOVERY_EMAIL_REBIND_NOTICE" }
-    }), "the unreachable old inbox only receives a nonsecret account-change notice").toBe(1);
+    }), "the final account-change notice is sent only after the hold completes").toBe(0);
 
-    // Bootstrap proves immediate protected access, but the owner must also
-    // authenticate from a NEW browser with the replacement mailbox and new
+    // The disposable fixture advances the hold clock after proving that the
+    // original mailbox received its cancellation link and cannot finalize
+    // early. Production email-change holds are covered by PostgreSQL tests.
+    recoveryPhase = "email-hold-finalization";
+    await database.recoveryEmailChange.update({
+      where: { id: pendingEmailChange.id }, data: { holdUntil: new Date(Date.now() - 60_000) }
+    });
+    await recoveryPage.reload();
+    const finalizeEmailChange = recoveryPage.getByRole("button", {
+      name: "Finalize email change / Concluir troca de e-mail", exact: true
+    });
+    await expect(finalizeEmailChange).toBeVisible();
+    const finalizePost = recoveryPage.waitForResponse((response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).origin === recoveryOrigin &&
+      new URL(response.url()).pathname === "/account/security" &&
+      Boolean(response.request().headers()["next-action"]));
+    await finalizeEmailChange.click();
+    const finalizedResponse = await finalizePost;
+    expect(finalizedResponse.status(), "the verified, expired recovery email hold must finalize through its real Server Action")
+      .toBeLessThan(400);
+    await expect(recoveryPage).toHaveURL(`${recoveryOrigin}/login?emailChange=complete`);
+    const finalizedEmailChange = await database.recoveryEmailChange.findUniqueOrThrow({
+      where: { id: pendingEmailChange.id },
+      select: { newEmail: true, newEmailVerifiedAt: true, holdUntil: true, finalizedAt: true, cancelledAt: true, cancellationTokenHash: true }
+    });
+    expect(finalizedEmailChange).toMatchObject({
+      newEmail: replacementEmail, newEmailVerifiedAt: pendingEmailChange.newEmailVerifiedAt,
+      cancelledAt: null, finalizedAt: expect.any(Date), cancellationTokenHash: null
+    });
+    const finalizedUser = await database.user.findUniqueOrThrow({
+      where: { id: owner.id }, select: { email: true, emailNormalized: true, emailVerifiedAt: true }
+    });
+    expect(finalizedUser).toEqual({
+      email: replacementEmail, emailNormalized: replacementEmail,
+      emailVerifiedAt: pendingEmailChange.newEmailVerifiedAt
+    });
+    expect(await database.session.count({
+      where: { userId: owner.id, revokedAt: null, expiresAt: { gt: new Date() } }
+    }), "finalizing the held email change must end the recovery bootstrap session").toBe(0);
+    expect(await database.emailOutboxMessage.count({
+      where: { recipientEmail: ownedEmail, kind: "RECOVERY_EMAIL_REBIND_NOTICE" }
+    }), "the original inbox receives a completion notice after finalization").toBe(1);
+
+    // Authenticate from a NEW browser with the replacement mailbox and new
     // normal password. ADMIN must re-enroll a privileged factor after recovery
     // revoked the prior factor, then prove it before reaching the Hub.
     const freshContext = await newContext();
