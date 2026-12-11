@@ -498,7 +498,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await expect(adminPage).toHaveURL(`${hubUrl}/admin/security`);
 
     const elevationSection = adminPage.locator("section.surface").filter({ has: adminPage.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-    const elevationForm = elevationSection.locator("form").first();
+    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     const elevationHeadings = await adminPage.locator("h1, h2").allTextContents();
     const scopeSelectCount = await adminPage.locator('select[name="scope"]').count();
     console.info(`E2E OIDC reviewer elevation page: path=${new URL(adminPage.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
@@ -507,7 +507,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.recoveryReviewer.password);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(fixture.recoveryReviewer.administrativePassword);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevationSection.locator("form").nth(1);
+    const verificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const requestKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
     const challengeMessage = await prisma.emailOutboxMessage.findFirst({

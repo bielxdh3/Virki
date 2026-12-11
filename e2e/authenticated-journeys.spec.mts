@@ -150,7 +150,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     const elevationSection = page.locator("section.surface").filter({
       has: page.getByRole("heading", { name: "Elevação temporária", exact: true })
     });
-    const elevationForm = elevationSection.locator("form").first();
+    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     await elevationForm.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(loginSecret);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(oldAdminSecret);
@@ -166,7 +166,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(loginSecret);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(newAdminSecret);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevationSection.locator("form").nth(1);
+    const verificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await readLatestAdminVerificationCode(prisma, email, elevationKey);
@@ -670,7 +670,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     administrativePassword = recoveredAdministrativePassword;
 
     const elevationSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-    const elevationForm = elevationSection.locator("form").first();
+    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     adminJourneyPhase = "security-elevation";
     const elevationHeadings = await page.locator("h1, h2").allTextContents();
     const scopeSelectCount = await page.locator('select[name="scope"]').count();
@@ -699,7 +699,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(administrativePassword);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const elevationVerificationForm = elevationSection.locator("form").nth(1);
+    const elevationVerificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(elevationVerificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationRequestKey = await elevationVerificationForm.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, elevationRequestKey);

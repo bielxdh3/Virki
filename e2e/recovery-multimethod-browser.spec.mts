@@ -1086,12 +1086,12 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     const elevation = reviewerPage.locator("section.surface").filter({
       has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
     });
-    const elevationForm = elevation.locator("form").first();
+    const elevationForm = elevation.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     await elevationForm.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password!);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(reviewer.administrativePassword!);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verify = elevation.locator("form").nth(1);
+    const verify = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationKey = await verify.locator('input[name="requestKey"]').inputValue();
     const elevationMessage = await database.emailOutboxMessage.findFirst({ where: {

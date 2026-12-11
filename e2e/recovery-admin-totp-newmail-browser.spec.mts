@@ -316,12 +316,12 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
     });
     recoveryPhase = "reviewer-elevation";
-    const form = elevation.locator("form").first();
+    const form = elevation.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     await form.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
     await form.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password);
     await form.getByLabel("Senha administrativa", { exact: true }).fill(reviewer.administrativePassword);
     await form.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevation.locator("form").nth(1);
+    const verificationForm = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await outboxCode(database, reviewer.email, "ADMIN_EMAIL_VERIFICATION", `admin-elevation:${elevationKey}`);
