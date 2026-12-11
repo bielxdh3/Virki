@@ -559,6 +559,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(deniedAdminDocument?.status(), "direct control-plane access must return the restricted setup document").toBe(200);
     await expect(target.page).toHaveURL(enrollmentUrl);
     await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const lockStateAfterRecovery = await target.page.evaluate(async () => navigator.locks.query());
+    expect(lockStateAfterRecovery.held?.some(lock => lock.name === "virki-recovery-start-v1")).toBe(false);
     const consumed = await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId },
       select: { status: true, bootstrapSessionId: true } });
     expect(consumed.status).toBe("CONSUMED");

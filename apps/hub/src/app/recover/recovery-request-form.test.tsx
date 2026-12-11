@@ -142,6 +142,8 @@ test("recovery completion waits for hydration and shares the cross-tab cookie mu
   const source = readFileSync(new URL("./recovery-completion-form.tsx", import.meta.url), "utf8");
   assert.match(source, /if \(!navigator\.locks\?\.request\)/u);
   assert.match(source, /navigator\.locks\.request\("virki-recovery-start-v1"/u);
+  assert.match(source, /let completed = false;[\s\S]*?await navigator\.locks\.request\("virki-recovery-start-v1"[\s\S]*?completed = true;[\s\S]*?\}\);\s*if \(completed\) \{\s*\/\/ Release the cross-tab cookie mutation lock before navigating\.[\s\S]*?window\.location\.replace/u,
+    "successful completion must release the cross-tab cookie mutation lock before navigating");
 });
 
 test("server-facing policies bind each selected method to exactly its required independent proofs", () => {
