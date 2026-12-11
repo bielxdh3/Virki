@@ -56,7 +56,7 @@ test("normal password recovery offers all supported independent factor pairs wit
 });
 
 test("ADMIN-assisted recovery requires an independent factor and never offers email-only approval", () => {
-  const html = renderForm(["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "RECOVERY_CODE");
+  const html = renderForm(["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "PASSKEY_ADMIN");
   for (const method of ["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"]) {
     assert.match(html, new RegExp(`value="${method}"`, "u"));
   }

@@ -470,10 +470,9 @@ test("administrator recovery queue excludes requests at or past expiry", () => {
   assert.equal(predicate.status, "PENDING");
   assert.deepEqual(predicate.expiresAt, { gt: now });
   assert.deepEqual(predicate.OR, [
-    { recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "EMAIL" }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
+    { purpose: "INVITATION", recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
   ]);
   assert.deepEqual(predicate.user, { role: { in: ["USER", "ADMIN"] }, isActive: true, accountStatus: "ACTIVE" });
   assert.deepEqual(getPendingAccountRecoveryQueueWhere(now, "admin-1").user, {
