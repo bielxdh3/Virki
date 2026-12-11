@@ -750,7 +750,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
         url.searchParams.get("adminEnrollment") === "1", { waitUntil: "commit", timeout: 60_000 });
       recoveryPhase = "admin-enrollment-page-committed";
       const totpSection = freshPage.locator("section.surface").filter({
-        has: freshPage.getByLabel("Senha atual", { exact: true })
+        has: freshPage.getByRole("heading", { level: 2, name: /autentica/iu })
       });
       await expect(totpSection).toBeVisible();
       await totpSection.getByLabel("Senha atual", { exact: true }).fill(newPassword);
