@@ -554,6 +554,7 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
     requestKeyHash: createHash("sha256").update(requestKey, "utf8").digest("hex"),
     userId,
     emailAddressHash: createHash("sha256").update(emailNormalized, "utf8").digest("hex"),
+    purpose: "INVITATION",
     status: "APPROVED",
     recoveryProofs: [],
     recoveryBrowserHash: null,
@@ -640,7 +641,14 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
   const originalAdminFindUnique = Object.getOwnPropertyDescriptor(adminCredentialDelegate, "findUnique");
   const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
   assert.ok(originalFindUnique && originalAdminFindUnique && originalTransaction);
-  Object.defineProperty(recoveryRequestDelegate, "findUnique", { ...originalFindUnique, value: async () => request });
+  let purposeWasSelected = false;
+  Object.defineProperty(recoveryRequestDelegate, "findUnique", {
+    ...originalFindUnique,
+    value: async (input: { select?: { purpose?: boolean } }) => {
+      purposeWasSelected = input.select?.purpose === true;
+      return request;
+    }
+  });
   // Normal ADMIN password recovery may not reuse the separately protected
   // administrative credential; this fixture models no active admin credential.
   Object.defineProperty(adminCredentialDelegate, "findUnique", { ...originalAdminFindUnique, value: async () => null });
@@ -656,6 +664,7 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
 
   await consumeApprovedAccountRecovery(requestId, requestKey, "new password for recovery", now, role);
 
+  assert.equal(purposeWasSelected, true, "invitation completion must select the persisted purpose it validates");
   assert.equal(requestStatus, "CONSUMED");
   assert.notEqual(passwordHash, "old-password-hash");
   assert.deepEqual(Object.keys(userUpdateData ?? {}).sort(), ["emailVerifiedAt", "passwordHash", "secondFactorMethod"]);

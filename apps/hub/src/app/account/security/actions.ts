@@ -16,7 +16,7 @@ import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../..
 import { getSurface, hasSameOrigin } from "../../../lib/surface";
 import { PASSWORD_INPUT_MAX_LENGTH, readActionFormString, readBoundedFormString } from "../../../lib/action-input-limits";
 import { completeRecoveryEmailRebind, finalizeRecoveryEmailChange, getRecoveryEmailChangeSettings, isRecoveryEmailRebindSession, setRecoveryEmailChangeDelay, startRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
-import { getAdminMfaState } from "../../../lib/admin-mfa-state";
+import { adminMfaReady, getAdminMfaState } from "../../../lib/admin-mfa-state";
 import { isAdminMfaBootstrapAllowed, isAdminMfaEnrollmentSession, isAdminMfaProofSatisfied } from "../../../lib/admin-policy";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
