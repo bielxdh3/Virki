@@ -10,7 +10,7 @@ import {
   startRecoveryNewMailbox, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail,
   verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox
 } from "./recovery-methods";
-import { confirmTotpEnrollment, consumeApprovedAccountRecovery, startTotpEnrollment } from "./security";
+import { consumeApprovedAccountRecovery, createTotpSecret } from "./security";
 import { hashPassword, verifyPassword } from "./index";
 import { createPasskeyBrowserToken, finishPasskeyRegistration, startPasskeyRegistration } from "./passkeys";
 
@@ -46,7 +46,7 @@ const HUB_RP = "hub.biel.dev.br";
 const HUB_ORIGIN = `https://${HUB_RP}`;
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest();
 type Recovery = Awaited<ReturnType<typeof startMultiMethodRecovery>>;
-type Admin = { id: string; email: string; password: string; privilegedPassword: string; emailVerifiedAt: Date };
+type Admin = { id: string; email: string; password: string; privilegedPassword: string; emailVerifiedAt: Date; totpSecret: string };
 type Factor = "EMAIL" | "PASSKEY" | "TOTP";
 
 async function requireGuardedPg18() {
@@ -95,7 +95,8 @@ function totpAt(secret: string, at = new Date()) {
 }
 
 async function eligibleAdmin(label: string, totpSecret?: string): Promise<Admin> {
-  const owner = await createTestUser({ role: "ADMIN", label, ...(totpSecret ? { totpSecret } : {}) });
+  const adminTotpSecret = totpSecret ?? createTotpSecret();
+  const owner = await createTestUser({ role: "ADMIN", label, totpSecret: adminTotpSecret });
   const privilegedPassword = randomBytes(32).toString("base64url");
   await prisma.administrativeCredential.create({
     data: { userId: owner.id, status: "ACTIVE", passwordHash: await hashPassword(privilegedPassword) }
@@ -107,7 +108,17 @@ async function eligibleAdmin(label: string, totpSecret?: string): Promise<Admin>
   assert.ok(before.emailVerifiedAt, "old ADMIN account starts with verified mailbox");
   assert.equal(await verifyPassword(before.passwordHash ?? "", privilegedPassword), false,
     "normal and privileged administrative credentials must be independent");
-  return { ...owner, privilegedPassword, emailVerifiedAt: before.emailVerifiedAt! };
+  return { ...owner, privilegedPassword, emailVerifiedAt: before.emailVerifiedAt!, totpSecret: adminTotpSecret };
+}
+
+async function freshTotpCodeForFixture(userId: string, secret: string): Promise<string> {
+  const factor = await prisma.totpFactor.findUniqueOrThrow({ where: { userId }, select: { lastUsedStep: true } });
+  const step = Math.floor(Date.now() / 30_000);
+  if (factor.lastUsedStep !== null && step <= factor.lastUsedStep) {
+    const nextStepAt = (factor.lastUsedStep + 1) * 30_000 + 100;
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, nextStepAt - Date.now())));
+  }
+  return totpAt(secret, new Date());
 }
 
 function newSigner() {
@@ -174,7 +185,8 @@ async function enrollHubSigner(owner: Admin): Promise<Signer> {
   await prisma.securityElevation.update({ where: { id: elevationId }, data: { activatedAt: new Date() } });
   const browserToken = createPasskeyBrowserToken();
   const signer = newSigner();
-  const options = await startPasskeyRegistration(owner.id, sessionId, owner.password, browserToken, HUB_RP, "", "ADMIN");
+  const options = await startPasskeyRegistration(owner.id, sessionId, owner.password, browserToken, HUB_RP,
+    await freshTotpCodeForFixture(owner.id, owner.totpSecret), "ADMIN");
   assert.equal(options.rp.id, HUB_RP);
   await finishPasskeyRegistration(owner.id, sessionId, browserToken,
     signedRegistration(signer, options.challenge), "Independent recovery factor", HUB_RP, "ADMIN");
@@ -277,9 +289,6 @@ async function assertRecoveryRemainsUnconsumed(recovery: Recovery, owner: Admin,
 test("PG18 ADMIN normal-password: independent TOTP_EMAIL, cross-role proof and concurrent one-winner", adminPairsOptions, async () => {
   await requireGuardedPg18();
   const owner = await eligibleAdmin("admin-pair-totp-email");
-  const enrolled = await startTotpEnrollment(owner.id, owner.email);
-  const older = new Date(Date.now() - 30_000);
-  await confirmTotpEnrollment(owner.id, totpAt(enrolled.secret, older), older);
   const policy = { proofs: ["TOTP" as const, "EMAIL" as const], adminReview: false };
   const recovery = await startMultiMethodRecovery(owner.email, "ADMIN", policy, "pt-BR", new Date(), sourceAddress());
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: recovery.requestId, userId: owner.id } }), 1);
@@ -287,8 +296,8 @@ test("PG18 ADMIN normal-password: independent TOTP_EMAIL, cross-role proof and c
   assert.equal((await getMultiMethodRecoveryState(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", policy)).status, "PENDING");
   await assert.rejects(consumeApprovedAccountRecovery(recovery.requestId, recovery.requestKey, "only-one-factor-password", new Date(), "ADMIN", recovery.browserToken));
   await assert.rejects(verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken,
-    totpAt(enrolled.secret), "USER"));
-  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(enrolled.secret), "ADMIN");
+    totpAt(owner.totpSecret), "USER"));
+  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(owner.totpSecret), "ADMIN");
   const approved = await getMultiMethodRecoveryState(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", policy);
   assert.equal(approved.status, "APPROVED");
   assert.equal(approved.newMailboxRequired, false);
@@ -343,14 +352,11 @@ test("PG18 ADMIN normal-password: revoking signed Hub passkey after both proofs 
 test("PG18 ADMIN normal-password: TOTP key rotation after approval invalidates stale verified step", adminPairsOptions, async () => {
   await requireGuardedPg18();
   const owner = await eligibleAdmin("admin-pair-stale-totp");
-  const enrollment = await startTotpEnrollment(owner.id, owner.email);
-  const previousStep = new Date(Date.now() - 30_000);
-  await confirmTotpEnrollment(owner.id, totpAt(enrollment.secret, previousStep), previousStep);
   const policy = { proofs: ["TOTP" as const, "EMAIL" as const], adminReview: false };
   const recovery = await startMultiMethodRecovery(owner.email, "ADMIN", policy, "pt-BR", new Date(), sourceAddress());
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: recovery.requestId, userId: owner.id } }), 1);
   await proveOriginalEmail(recovery, owner.email);
-  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(enrollment.secret), "ADMIN");
+  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(owner.totpSecret), "ADMIN");
   assert.equal((await getMultiMethodRecoveryState(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", policy)).status, "APPROVED");
   const originalHash = (await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).passwordHash!;
   await prisma.totpFactor.update({ where: { userId: owner.id }, data: { keyVersion: { increment: 1 } } });
@@ -365,18 +371,16 @@ test("PG18 ADMIN normal-password: Hub PASSKEY_TOTP requires independently verifi
   const owner = await eligibleAdmin("admin-pair-passkey-totp");
   await prisma.user.update({ where: { id: owner.id }, data: { recoveryEmailChangeDelayHours: 48 } });
   const signer = await enrollHubSigner(owner);
-  // Enroll TOTP after passkey: the fresh TOTP used for recovery cannot reuse
-  // the step consumed during passkey enrollment.
-  const enrolled = await startTotpEnrollment(owner.id, owner.email);
-  const older = new Date(Date.now() - 30_000);
-  await confirmTotpEnrollment(owner.id, totpAt(enrolled.secret, older), older);
+  // The fresh TOTP used for recovery cannot reuse the step consumed during
+  // passkey enrollment.
   const policy = { proofs: ["PASSKEY" as const, "TOTP" as const], adminReview: false };
   const recovery = await startMultiMethodRecovery(owner.email, "ADMIN", policy, "pt-BR", new Date(), sourceAddress(), undefined, HUB_RP);
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: recovery.requestId, userId: owner.id } }), 1);
   await proveHubPasskey(recovery, signer, owner.id);
   await assert.rejects(verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, createPasskeyBrowserToken(),
-    totpAt(enrolled.secret), "ADMIN"));
-  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken, totpAt(enrolled.secret), "ADMIN");
+    totpAt(owner.totpSecret), "ADMIN"));
+  await verifyMultiMethodRecoveryTotp(recovery.requestId, recovery.requestKey, recovery.browserToken,
+    await freshTotpCodeForFixture(owner.id, owner.totpSecret), "ADMIN");
   const approved = await getMultiMethodRecoveryState(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", policy);
   assert.equal(approved.status, "APPROVED");
   assert.equal(approved.newMailboxRequired, true);
