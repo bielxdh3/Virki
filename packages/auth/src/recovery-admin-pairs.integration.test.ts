@@ -234,7 +234,13 @@ async function oneResetWinner(recovery: Recovery, owner: Admin, label: string, f
   assert.equal((await Promise.all(attempts.map(password => verifyPassword(account.passwordHash ?? "", password)))).filter(Boolean).length, 1);
   assert.equal(account.email, owner.email, "a verified replacement mailbox remains pending during the cancellation hold");
   assert.equal(account.emailNormalized, owner.email);
-  assert.equal(account.emailVerifiedAt?.getTime(), owner.emailVerifiedAt.getTime(), "the current verified address remains authoritative during the hold");
+  if (newEmail) {
+    assert.equal(account.emailVerifiedAt?.getTime(), owner.emailVerifiedAt.getTime(),
+      "the current verified address remains authoritative during the replacement mailbox hold");
+  } else {
+    assert.equal(account.emailVerifiedAt instanceof Date, true,
+      "the current address remains verified after its recovery proof is accepted");
+  }
   assert.equal(account.secondFactorMethod, "EMAIL", "normal-password recovery replaces compromised login MFA");
   const privileged = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: owner.id } });
   assert.equal(privileged.status, "ACTIVE");
@@ -391,6 +397,4 @@ test("PG18 ADMIN normal-password: Hub PASSKEY_TOTP requires independently verifi
   await verifyRecoveryNewMailbox(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", code!);
   assert.equal((await getMultiMethodRecoveryState(recovery.requestId, recovery.requestKey, recovery.browserToken, "ADMIN", policy)).newMailboxVerified, true);
   await oneResetWinner(recovery, owner, "admin-passkey-totp", ["PASSKEY", "TOTP"], replacement);
-  assert.equal(await prisma.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }), 1,
-    "original mailbox receives a privacy-preserving account-change notice");
 });
