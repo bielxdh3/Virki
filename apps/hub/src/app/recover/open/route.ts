@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
+import { consumeRateLimitAttemptInTransaction } from "@virki/auth";
 import { getAccountRecoveryRequestId } from "@virki/auth/security";
+import { prisma } from "@virki/database";
 import { getSurface, getSurfaceBaseUrl } from "../../../lib/surface";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../lib/cloudflare-access";
+import { selectRecoveryOpenSourceRateLimit } from "../recovery-access";
 import { setRecoveryCandidateCookie } from "../recovery-cookie";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +15,11 @@ export async function GET(request: Request) {
   if (surface === "hub" && !isCloudflareAccessAllowed(await validateHubCloudflareAccess(request.headers, "account-recovery-link"))) return new NextResponse("Forbidden", { status: 403, headers: privateHeaders() });
   const baseUrl = getSurfaceBaseUrl(request.headers, request.url);
   if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: privateHeaders() });
+  if (surface === "portal" && !(await allowRecoveryOpenFromTrustedSource(request.headers))) {
+    const destination = new URL("/recover", baseUrl);
+    destination.searchParams.set("error", "1");
+    return NextResponse.redirect(destination, { status: 303, headers: privateHeaders() });
+  }
   const expectedRole = surface === "hub" ? "ADMIN" : "USER";
   const requestKey = new URL(request.url).searchParams.get("request") ?? "";
   const recovery = await getAccountRecoveryRequestId(requestKey, new Date(), expectedRole);
@@ -30,6 +38,18 @@ export async function GET(request: Request) {
   const confirmation = NextResponse.redirect(destination, { status: 303, headers: privateHeaders() });
   setRecoveryCandidateCookie(confirmation.cookies, requestKey, recovery.expiresAt);
   return confirmation;
+}
+
+async function allowRecoveryOpenFromTrustedSource(requestHeaders: Pick<Headers, "get">): Promise<boolean> {
+  const check = selectRecoveryOpenSourceRateLimit(requestHeaders);
+  if (!check) return process.env.NODE_ENV !== "production";
+  try {
+    return await prisma.$transaction(async (transaction) =>
+      (await consumeRateLimitAttemptInTransaction(transaction, check.identifier, new Date(), check.maxAttempts)).allowed
+    );
+  } catch {
+    return false;
+  }
 }
 
 function privateHeaders(): HeadersInit {

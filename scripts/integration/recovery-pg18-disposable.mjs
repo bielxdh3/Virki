@@ -12,6 +12,7 @@ import { assertPrivatePg18ReceiptFile, ensurePrivatePg18ReceiptDirectory,
 import { RECOVERY_PG18_IMAGE, RECOVERY_PG18_SUITES, privateRecoveryDockerAdmissionEnvironment,
   privateRecoveryTestEnvironment, requireExactRecoveryPg18Tap, requireRecoveryPg18ContainerImage,
   requireRecoveryPg18ImagePlatform,
+  summarizeRecoveryPg18Failure,
   verifiedRecoveryPg18LocalImage } from "./recovery-pg18-contract.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -225,7 +226,7 @@ function runSuite(suite) {
     const tested = spawnSync(process.execPath,
       [path.join(root, "scripts", "integration", "run.mjs"), suite.file],
       { cwd: root, env, encoding: "utf8", windowsHide: true, timeout: 300_000, maxBuffer: 4 * 1024 * 1024 });
-    if (tested.error || tested.status !== 0) throw new Error(`Private PG18 ${suite.kind} integration failed.`);
+    if (tested.error || tested.status !== 0) throw new Error(summarizeRecoveryPg18Failure(tested.stdout, suite));
     // Insist on exact named TAP results, not just a zero exit status.
     requireExactRecoveryPg18Tap(tested.stdout, suite);
   } catch (error) {

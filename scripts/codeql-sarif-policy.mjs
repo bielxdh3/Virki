@@ -63,6 +63,10 @@ const acceptedFindings = new Map([
   // ledger. Original vulnerable CID path-race remains UNACCEPTED.
   ["js/insufficient-password-hash|packages/auth/src/index.ts|eab442f12c97c7a3:1|35", 1],
   ["js/insufficient-password-hash|packages/auth/src/passkeys.ts|aa299375b7be0290:1|101", 1],
+  // CodeQL run 48679052250 traced a server-side CUID actor reference through
+  // requireAccountMutation; hashAuditIdentifier is audit pseudonymization, not password storage.
+  // The exact source flow and limitations are recorded in the dated review ledger.
+  ["js/insufficient-password-hash|packages/auth/src/audit.ts|accfcd59542c2fc5:1|35", 1],
   ["js/clear-text-logging|scripts/oidc-node-disposable-postgres.mjs|a3ae442c044fad66:1|14", 1],
   ["js/insecure-temporary-file|infra/offline/trusted-host-entry.mjs|b02a714376336c8a:1|26", 1],
   // Public exact-SHA hosted CodeQL 43136441828 attempt 2 (2026-11-12):

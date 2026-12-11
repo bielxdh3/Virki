@@ -460,6 +460,7 @@ async function removeFixtureRecords(prisma: PrismaClient, auditCleanupPrisma: Pr
 async function waitForOidcIssuer(child: ChildProcess, expectedSigningKeyId: string, expectedIssuer: string): Promise<void> {
   const readinessUrl = "http://127.0.0.1:3003/.well-known/openid-configuration";
   const jwksUrl = "http://127.0.0.1:3003/jwks";
+  const issuerReadinessHeaders = { "cf-connecting-ip": "127.0.0.1" };
   const deadline = Date.now() + 30_000;
   let startupError: Error | undefined;
   const recordStartupError = (error: Error) => { startupError = error; };
@@ -469,11 +470,11 @@ async function waitForOidcIssuer(child: ChildProcess, expectedSigningKeyId: stri
       if (startupError) throw new Error("E2E OIDC issuer could not start.");
       if (child.exitCode !== null || child.signalCode !== null) throw new Error("E2E OIDC issuer exited during startup.");
       try {
-        const response = await fetch(readinessUrl, { signal: AbortSignal.timeout(500) });
+        const response = await fetch(readinessUrl, { headers: issuerReadinessHeaders, signal: AbortSignal.timeout(500) });
         if (response.ok) {
           const metadata: unknown = await response.json();
           if (metadata && typeof metadata === "object" && "issuer" in metadata && metadata.issuer === expectedIssuer) {
-            const keysResponse = await fetch(jwksUrl, { signal: AbortSignal.timeout(500) });
+            const keysResponse = await fetch(jwksUrl, { headers: issuerReadinessHeaders, signal: AbortSignal.timeout(500) });
             const keySet: unknown = keysResponse.ok ? await keysResponse.json() : undefined;
             const hasRunKey = keySet && typeof keySet === "object" && "keys" in keySet && Array.isArray(keySet.keys) &&
               keySet.keys.some((key) => key && typeof key === "object" && "kid" in key && key.kid === expectedSigningKeyId);

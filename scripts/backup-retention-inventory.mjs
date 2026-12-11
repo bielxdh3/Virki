@@ -4,7 +4,8 @@ import { lstat, open, readdir, realpath, statfs } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const backupNamePattern = /^virki-\d{8}-\d{6}-[a-f0-9]{6}\.dump$/u;
+const backupNamePattern = /^virki-\d{8}-\d{6}-[a-f0-9]{6}\.dump(?:\.enc)?$/u;
+const verifiedBackupNamePattern = /^virki-\d{8}-\d{6}-[a-f0-9]{6}\.dump\.enc$/u;
 const markerName = ".virki-migration-verification";
 const minimumFreePercent = 15;
 
@@ -20,7 +21,7 @@ function parseMarker(contents) {
     entries.length !== 4 ||
     Object.keys(marker).length !== 4 ||
     !/^[0-9a-f]{40}$/u.test(marker.revision ?? "") ||
-    !backupNamePattern.test(marker.backup_name ?? "") ||
+    !verifiedBackupNamePattern.test(marker.backup_name ?? "") ||
     !/^[0-9a-f]{64}$/u.test(marker.backup_sha256 ?? "") ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(marker.verified_at ?? "") ||
     !Number.isFinite(Date.parse(marker.verified_at))

@@ -12,7 +12,7 @@ import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithE
 import { hashPassword, verifyPassword } from "./index";
 import {
   finishRecoveryPasskeyAssertion, normalizeRecoveryPolicy, startMultiMethodRecovery, startRecoveryNewMailbox,
-  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode, verifyMultiMethodRecoveryEmail,
+  startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode,
   verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox
 } from "./recovery-methods";
 import { approveAccountRecovery, consumeApprovedAccountRecovery, createTotpSecret, hashRecoveryCode } from "./security";
@@ -91,6 +91,26 @@ async function unchangedOwner(ownerId: string, originalEmail: string, originalHa
   assert.equal(current.emailNormalized, originalEmail);
   assert.equal(current.passwordHash, originalHash, "unconsumed recovery must not replace the password");
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } })).status, "APPROVED");
+}
+
+async function assertReplacementMailboxOnHold(owner: {
+  id: string; email: string; emailNormalized: string | null; emailVerifiedAt: Date | null;
+  recoveryEmailChangeDelayHours: number;
+}, replacementEmail: string) {
+  const current = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
+  assert.equal(current.email, owner.email, "the original address remains authoritative during the hold");
+  assert.equal(current.emailNormalized, owner.emailNormalized);
+  assert.equal(current.emailVerifiedAt?.getTime(), owner.emailVerifiedAt?.getTime(),
+    "verifying a replacement mailbox does not attest to or replace the original address");
+  const pendingChange = await prisma.recoveryEmailChange.findFirstOrThrow({
+    where: { userId: owner.id, cancelledAt: null, finalizedAt: null }
+  });
+  assert.equal(pendingChange.newEmail, replacementEmail);
+  assert.equal(pendingChange.holdUntil.getTime() - pendingChange.createdAt.getTime(),
+    owner.recoveryEmailChangeDelayHours * 60 * 60 * 1000, "the configured delay controls finalization");
+  assert.equal(await prisma.emailOutboxMessage.count({ where: {
+    recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+  } }), 1, "the original address receives the cancellation link during the hold");
 }
 
 test("PG18 EMAIL_ADMIN: email-only assisted recovery is rejected by the fixed policy", () => {
@@ -201,15 +221,11 @@ test("PG18 TOTP_ADMIN: USER reset succeeds only after independent review and new
     newPassword, new Date(), "USER", request.browserToken);
   assert.ok(bootstrap);
   const final = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
-  assert.equal(final.email, newEmail);
-  assert.equal(final.emailNormalized, newEmail);
+  await assertReplacementMailboxOnHold(initial, newEmail);
   assert.ok(final.emailVerifiedAt);
   assert.equal(await verifyPassword(final.passwordHash ?? "", newPassword), true);
   assert.equal(final.secondFactorMethod, "EMAIL");
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id } })).status, "REVOKED");
-  assert.equal(await prisma.emailOutboxMessage.count({ where: {
-    recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE"
-  } }), 1);
 });
 
 function makeHubAuthenticator() {
@@ -304,8 +320,7 @@ test("PG18 PASSKEY_ADMIN: signed hub RP assertion, no self-review, independent e
     new Date(), "ADMIN", request.browserToken);
   assert.ok(bootstrap, "an independent other ADMIN can authorize signed hub recovery");
   const final = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
-  assert.equal(final.email, mailbox);
-  assert.equal(final.emailNormalized, mailbox);
+  await assertReplacementMailboxOnHold(initial, mailbox);
   assert.ok(final.emailVerifiedAt);
   assert.equal(await verifyPassword(final.passwordHash ?? "", resetCandidate), true);
   assert.equal((await prisma.passkeyCredential.findUniqueOrThrow({ where: { id: registered.id } })).revokedAt !== null, true);
@@ -313,6 +328,4 @@ test("PG18 PASSKEY_ADMIN: signed hub RP assertion, no self-review, independent e
   const privileged = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: owner.id } });
   assert.equal(await verifyPassword(privileged.passwordHash, distinctAdminPassword), true,
     "normal password recovery must not reset the separate privileged credential");
-  assert.equal(await prisma.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }), 1,
-    "old mailbox must receive one nonsecret takeover notice");
 });

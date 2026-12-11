@@ -1,6 +1,8 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createDisposableDockerSession } from "./lib/disposable-docker-session.mjs";
 import { isCanonicalNativeAdminRedirect } from "./lib/native-hub-login-redirect.mjs";
 import { classifyIssue119Response, extractIssue119PublicStylesheetPaths,
@@ -8,15 +10,32 @@ import { classifyIssue119Response, extractIssue119PublicStylesheetPaths,
 
 const image = process.env.VIRKI_RUNTIME_IMAGE?.trim();
 if (!image) throw new Error("Runtime smoke requires VIRKI_RUNTIME_IMAGE.");
+const revision = process.env.VIRKI_BUILD_REVISION?.trim();
+const migratorImage = process.env.VIRKI_MIGRATOR_IMAGE?.trim();
+if (!/^[a-f0-9]{40}$/u.test(revision ?? "") || migratorImage !== `virki-migrator-ci:${revision}`) {
+  throw new Error("Runtime smoke requires the exact-revision migrator image.");
+}
 
 const suffix = randomUUID();
 const network = `virki-runtime-${suffix}`;
 const ownerLabel = `org.virki.validation=${suffix}`;
+const databaseName = "virki_validation";
+const bootstrapPassword = randomBytes(32).toString("hex");
+const runtimePassword = randomBytes(32).toString("hex");
+const migratorPassword = randomBytes(32).toString("hex");
+const auditMaintenancePassword = randomBytes(32).toString("hex");
+const runtimeDatabaseUrl = `postgresql://virki_runtime:${runtimePassword}@database:5432/${databaseName}`;
+const migrationDatabaseUrl = `postgresql://virki_migrator:${migratorPassword}@database:5432/${databaseName}?schema=public`;
+const roleSetupPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "infra",
+  "postgres-init", "10-virki-database-roles.sh");
+const postgresImage = "postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24";
 const containers = {
   publicSite: `virki-runtime-public-${suffix}`,
   hub: `virki-runtime-hub-${suffix}`,
   hubNative: `virki-runtime-hub-native-${suffix}`,
   issuer: `virki-runtime-issuer-${suffix}`,
+  database: `virki-runtime-db-${suffix}`,
+  migrator: `virki-runtime-migrator-${suffix}`,
 };
 const publicHost = "portal.biel.dev.br";
 const hubHost = "hub.biel.dev.br";
@@ -36,6 +55,31 @@ let smokeFailure;
 
 try {
   session.mutate("create-network", ["network", "create", "--label", ownerLabel, network]);
+  session.mutate("create-runtime-database", [
+    "run", "--detach", "--name", containers.database, "--network", network,
+    "--network-alias", "database", "--label", ownerLabel,
+    "--env", "POSTGRES_USER", "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_DB",
+    "--env", "VIRKI_RUNTIME_DB_PASSWORD", "--env", "VIRKI_MIGRATOR_DB_PASSWORD",
+    "--env", "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+    "--volume", `${roleSetupPath}:/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro`,
+    postgresImage,
+  ], {
+    env: {
+      ...process.env,
+      POSTGRES_USER: "virki_bootstrap",
+      POSTGRES_PASSWORD: bootstrapPassword,
+      POSTGRES_DB: databaseName,
+      VIRKI_RUNTIME_DB_PASSWORD: runtimePassword,
+      VIRKI_MIGRATOR_DB_PASSWORD: migratorPassword,
+      VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: auditMaintenancePassword,
+    },
+  });
+  await waitForDatabase();
+  session.mutate("run-runtime-migrations", [
+    "run", ...runtimeSafetyArgs, "--rm", "--name", containers.migrator,
+    "--network", network, "--label", ownerLabel, "--env", "MIGRATION_DATABASE_URL",
+    migratorImage, "npm", "run", "prisma:migrate:deploy",
+  ], { env: { ...process.env, MIGRATION_DATABASE_URL: migrationDatabaseUrl } });
 
   session.mutate("create-public", [
     "run", ...runtimeSafetyArgs, "--tmpfs", "/app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", containers.publicSite, "--network", network, "--label", ownerLabel,
@@ -53,7 +97,8 @@ try {
     "--env", `VIRKI_OIDC_COOKIE_KEY=${cookieKey}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${adapterKey}`,
     "--env", `VIRKI_TOTP_ENCRYPTION_KEY=${randomBytes(32).toString("hex")}`,
-    "--env", "DATABASE_URL=postgresql://virki_app:local-validation-only@database:5432/virki",
+    "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
+    "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     image, "npm", "run", "start", "--workspace", "@virki/issuer",
   ]);
 
@@ -65,7 +110,7 @@ try {
     "--env", `VIRKI_HUB_HOSTNAME=${hubHost}`,
     "--env", `VIRKI_PORTAL_HOSTNAME=${publicHost}`,
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
-    "--env", "DATABASE_URL=postgresql://virki_app:local-validation-only@database:5432/virki",
+    "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
     "--env", `VIRKI_AUDIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
     "--env", `VIRKI_CSRF_SIGNING_KEY=${randomBytes(32).toString("hex")}`,
@@ -94,7 +139,7 @@ try {
     "--env", `VIRKI_HUB_HOSTNAME=${hubHost}`,
     "--env", `VIRKI_PORTAL_HOSTNAME=${publicHost}`,
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
-    "--env", "DATABASE_URL=postgresql://virki_app:local-validation-only@database:5432/virki",
+    "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
     "--env", `VIRKI_AUDIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
     "--env", `VIRKI_CSRF_SIGNING_KEY=${randomBytes(32).toString("hex")}`,
@@ -167,10 +212,8 @@ try {
       !nativeLogin.body.includes(csrfField)) {
     throw new Error("Native OCI login must render the real password form and its CSRF field.");
   }
-  // The OCI fixture intentionally has no PostgreSQL: bare /recover queries
-  // the live ADMIN count to determine supported recovery methods. Exercise the
-  // same route's legacy-link entry (no cookie or DB read) here; bare /recover
-  // is separately verified against the real database-backed HTTPS staging.
+  // Exercise the legacy-link entry without depending on seeded ADMIN records;
+  // bare /recover is separately verified against the database-backed HTTPS staging.
   const nativeRecovery = await assertStatus(`http://127.0.0.1:${nativeHubPort}/recover?request=oci-smoke`, 200, { host: hubHost });
   assertSecurityHeaders(nativeRecovery.headers, "strict-origin");
   if (!nativeRecovery.body.includes("Recuperar acesso administrativo") ||
@@ -190,7 +233,9 @@ try {
   if (!nativeLogin.headers["x-virki-request-id"] || !nativeRecovery.headers["x-virki-request-id"]) {
     throw new Error("The native OCI Hub must serve login and recovery and redirect anonymous ADMIN to its own canonical login.");
   }
-  const response = await waitForResponse(`http://127.0.0.1:${hubPort}/.well-known/openid-configuration`, { host: publicHost });
+  const response = await waitForResponse(`http://127.0.0.1:${hubPort}/.well-known/openid-configuration`, {
+    host: publicHost, "cf-connecting-ip": "127.0.0.1"
+  });
   assertSecurityHeaders(response.headers);
   const discovery = JSON.parse(response.body);
   if (
@@ -213,7 +258,8 @@ if (cleanupFailure) throw cleanupFailure;
 if (smokeFailure) throw smokeFailure;
 
 console.log(JSON.stringify({ status: "passed", runtimeImage: image, http: true,
-  securityHeaders: true, public200And404Csp: true, oidcDiscovery: true, unauthorizedAccessRejected: true,
+  migratorImage, migrationsApplied: true, securityHeaders: true, public200And404Csp: true,
+  oidcDiscovery: true, oidcRateLimiterDatabase: true, unauthorizedAccessRejected: true,
   nativeHubImageEntrypoints: true, nativeHubExternalAccessNotRequired: true,
   disposableResourcesRemoved: true, disposableRunId: suffix }));
 
@@ -305,4 +351,15 @@ function readLoopbackPort(container, target) {
   const match = result.stdout.match(/^127\.0\.0\.1:(\d+)$/mu);
   if (!match) throw new Error("Runtime smoke detected a non-loopback published port.");
   return match[1];
+}
+
+async function waitForDatabase() {
+  const args = ["exec", containers.database, "pg_isready", "-h", "127.0.0.1",
+    "-U", "virki_bootstrap", "-d", databaseName];
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const result = session.invoke(args, { timeout: 10_000 });
+    if (!result.error && result.status === 0) return;
+    await delay(1_000);
+  }
+  throw new Error("Runtime smoke disposable PostgreSQL database did not become ready.");
 }

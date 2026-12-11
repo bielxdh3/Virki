@@ -15,7 +15,8 @@ function render(requiredProofs: RecoveryProof[], verifiedProofs: RecoveryProof[]
       csrf="csrf-value" csrfFieldName="csrfToken" requestId="request-value"
       requiredProofs={requiredProofs} verifiedProofs={verifiedProofs}
       needsAdminReview={needsAdminReview} adminReviewed={adminReviewed}
-      verifyEmailAction={verify} verifyTotpAction={verify} verifyRecoveryCodeAction={verify}
+      verifyEmailAction={verify} verifyTotpAction={verify}
+      verifyRecoveryCodeAction={verify}
       startPasskeyAction={startPasskey} verifyPasskeyAction={async () => ({ status: "error" })}
     />);
   } finally {
@@ -48,6 +49,7 @@ test("RECOVERY_CODE request renders its bounded proof form with request and CSRF
   assert.match(html, /name="csrfToken" value="csrf-value"/u);
   assert.match(html, /name="requestId" value="request-value"/u);
   assert.match(html, /pattern="\[A-Fa-f0-9-\\s\]\{18,32\}"[^>]*name="code"/u);
+  assert.match(html, /maxLength="32"/u);
 });
 
 test("PASSKEY + independent ADMIN review does not promise legacy-key fallback before the reviewer", () => {
