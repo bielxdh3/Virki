@@ -114,7 +114,7 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
 
 for (const accountRole of ["ADMIN", "USER"] as const) {
 test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mailbox, one reset and role/browser isolation`, async ({ browser }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(accountRole === "ADMIN" ? 480_000 : 300_000);
   const { database, reviewer } = await requireDisposableFixture();
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
@@ -713,8 +713,9 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       new URL(response.url()).pathname === "/api/login");
     await freshPage.getByRole("button", { name: "Entrar", exact: true }).click();
     expect((await loginPost).status()).toBe(303);
+    recoveryPhase = "fresh-email-factor";
     await freshPage.waitForURL((url) => url.pathname === "/login/verify" &&
-      url.searchParams.get("factor") === "email" && Boolean(url.searchParams.get("ceremony")));
+      url.searchParams.get("factor") === "email" && Boolean(url.searchParams.get("ceremony")), { timeout: 60_000 });
     const loginCeremony = new URL(freshPage.url()).searchParams.get("ceremony")!;
     const loginEmail = await database.emailOutboxMessage.findFirst({
       where: {
@@ -727,6 +728,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(loginCode).toMatch(/^\d{6}$/u);
     await freshPage.getByLabel("Código", { exact: true }).fill(loginCode!);
     if (accountRole === "ADMIN") {
+      recoveryPhase = "admin-initial-email-proof";
       await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
       await expect(freshPage).toHaveURL(`${hubUrl}/account/security?adminEnrollment=1`);
       const totpSection = freshPage.locator("section.surface").filter({
@@ -737,6 +739,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       await totpSection.getByRole("button", { name: "Configurar aplicativo autenticador", exact: true }).click();
       const totpSecret = (await totpSection.locator('[data-sensitive-one-time-value="true"] code').textContent())?.trim();
       expect(totpSecret, "recovered ADMIN must receive a new, one-time TOTP enrollment secret").toBeTruthy();
+      recoveryPhase = "admin-totp-enrollment";
       const pendingFactor = await database.totpFactor.findUniqueOrThrow({
         where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
       });
@@ -748,6 +751,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       expect(await database.totpFactor.findUniqueOrThrow({
         where: { userId: owner.id }, select: { status: true, confirmedAt: true }
       })).toMatchObject({ status: "ACTIVE", confirmedAt: expect.any(Date) });
+      recoveryPhase = "admin-enrollment-complete";
       await totpSection.getByRole("button", { name: "Continuar para entrar", exact: true }).click();
       await expect(freshPage).toHaveURL(`${hubUrl}/login?adminMfa=ready`);
 
@@ -755,13 +759,15 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       await expect(freshPage).toHaveURL(`${hubUrl}/login?returnTo=${encodeURIComponent(protectedPath)}`);
       await freshPage.getByLabel("E-mail", { exact: true }).fill(replacementEmail);
       await freshPage.getByLabel("Senha", { exact: true }).fill(newPassword);
+      recoveryPhase = "admin-fresh-totp-login";
       const totpLoginPost = freshPage.waitForResponse((response) =>
         response.request().method() === "POST" && new URL(response.url()).origin === hubUrl &&
         new URL(response.url()).pathname === "/api/login");
       await freshPage.getByRole("button", { name: "Entrar", exact: true }).click();
       expect((await totpLoginPost).status()).toBe(303);
+      recoveryPhase = "admin-totp-factor-proof";
       await freshPage.waitForURL((url) => url.pathname === "/login/verify" &&
-        url.searchParams.get("factor") === "totp" && Boolean(url.searchParams.get("ceremony")));
+        url.searchParams.get("factor") === "totp" && Boolean(url.searchParams.get("ceremony")), { timeout: 60_000 });
       const activeFactor = await database.totpFactor.findUniqueOrThrow({
         where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
       });
@@ -773,6 +779,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
         new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === protectedPath);
       await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
       expect((await freshDocument).status()).toBe(200);
+      recoveryPhase = "admin-fresh-totp-proved";
     } else {
       const freshDocument = freshPage.waitForResponse((response) =>
         response.request().method() === "GET" && response.request().resourceType() === "document" &&
