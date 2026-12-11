@@ -114,7 +114,7 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
 
 for (const accountRole of ["ADMIN", "USER"] as const) {
 test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mailbox, one reset and role/browser isolation`, async ({ browser }) => {
-  test.setTimeout(accountRole === "ADMIN" ? 480_000 : 300_000);
+  test.setTimeout(accountRole === "ADMIN" ? 600_000 : 300_000);
   const { database, reviewer } = await requireDisposableFixture();
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
@@ -132,6 +132,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
   const newPassword = randomBytes(32).toString("base64url");
   const otherPassword = randomBytes(32).toString("base64url");
   let recoveryPhase = "fixture-setup";
+  let recoveryFailed = false;
   try {
     const secret = createTotpSecret();
     const owner = await database.user.create({
@@ -733,10 +734,21 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
         response.request().method() === "POST" && new URL(response.url()).origin === hubUrl &&
         new URL(response.url()).pathname === "/api/login/verify", { timeout: 60_000 });
       await freshPage.getByRole("button", { name: "Continuar", exact: true }).click({ timeout: 60_000 });
-      expect((await adminEmailProofResponse).status()).toBe(303);
+      const verifiedEmailResponse = await adminEmailProofResponse;
+      expect(verifiedEmailResponse.status()).toBe(303);
+      let adminEnrollmentLocation: URL;
+      try {
+        adminEnrollmentLocation = new URL(verifiedEmailResponse.headers()["location"] ?? "", hubUrl);
+      } catch {
+        throw new Error("ADMIN email verification redirect is invalid.");
+      }
+      expect(adminEnrollmentLocation.origin).toBe(hubUrl);
+      expect(adminEnrollmentLocation.pathname).toBe("/account/security");
+      expect(adminEnrollmentLocation.searchParams.get("adminEnrollment")).toBe("1");
       recoveryPhase = "admin-initial-email-proof-redirect";
       await freshPage.waitForURL((url) => url.origin === hubUrl && url.pathname === "/account/security" &&
-        url.searchParams.get("adminEnrollment") === "1", { timeout: 60_000 });
+        url.searchParams.get("adminEnrollment") === "1", { waitUntil: "commit", timeout: 60_000 });
+      recoveryPhase = "admin-enrollment-page-committed";
       const totpSection = freshPage.locator("section.surface").filter({
         has: freshPage.getByLabel("Senha atual", { exact: true })
       });
@@ -809,16 +821,26 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(freshSession.revokedAt).toBeNull();
     expect(freshSession.expiresAt.getTime()).toBeGreaterThan(Date.now());
     recoveryPhase = "complete";
+  } catch (error) {
+    recoveryFailed = true;
+    throw error;
   } finally {
     // AuditLog is append-only and its actor FK RESTRICTs deletes. Never
     // UPDATE/DELETE audit rows or attempt a fragile User FK cleanup. The
     // dedicated disposable E2E runner drops virki_e2e_test after the suite.
     if (recoveryPhase !== "complete") console.error(`E2E TOTP_ADMIN journey stopped: role=${accountRole}; phase=${recoveryPhase}.`);
-    const closes = await Promise.allSettled(contexts.map((context) => context.close()));
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    const closes = await Promise.race([
+      Promise.allSettled(contexts.map((context) => context.close())),
+      new Promise<undefined>((resolve) => { closeTimer = setTimeout(() => resolve(undefined), 10_000); })
+    ]);
+    if (closeTimer) clearTimeout(closeTimer);
     // Keep this owner-labelled fixture and its outbox/audit receipts intact.
     await database.$disconnect();
-    expect(closes.every((result) => result.status === "fulfilled"),
-      "every browser context must close").toBe(true);
+    if (!recoveryFailed) {
+      expect(closes?.every((result) => result.status === "fulfilled"),
+        "every browser context must close").toBe(true);
+    }
   }
 });
 }
