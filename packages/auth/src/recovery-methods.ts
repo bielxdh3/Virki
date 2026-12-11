@@ -267,11 +267,16 @@ async function createMultiMethodRecovery(
     // proof: it cannot veto a new PASSKEY/TOTP or ADMIN-reviewed recovery.
     const latest = await tx.accountRecoveryRequest.findFirst({ where: { userId: account.id }, select: { createdAt: true }, orderBy: { createdAt: "desc" } });
     if (latest && latest.createdAt.getTime() + 60_000 > lockedAt.getTime()) return null;
-    // Preserve every completed approval, including owner invitations and
-    // independently reviewed EMAIL recoveries. For unfinished strong proofs,
-    // check that the original factor still exists and matches its binding.
+    // Preserve invitations and completed proof-bearing recoveries. Retired
+    // empty-proof email links are neither authorization nor a veto against a
+    // new independent owner proof. For unfinished strong proofs, check that
+    // the original factor still exists and matches its binding.
     const approved = await tx.accountRecoveryRequest.findFirst({ where: {
-      userId: account.id, status: "APPROVED", expiresAt: { gt: lockedAt }
+      userId: account.id, status: "APPROVED", expiresAt: { gt: lockedAt },
+      OR: [
+        { purpose: "INVITATION" },
+        { purpose: "RECOVERY", recoveryProofs: { isEmpty: false } }
+      ]
     }, select: { id: true } });
     if (approved || await hasLivePendingRecoveryProof(
       tx, account.id, expectedRole, hashEmailAddress(currentOwner.emailNormalized ?? currentOwner.email),

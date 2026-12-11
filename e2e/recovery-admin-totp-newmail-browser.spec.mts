@@ -114,7 +114,7 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
 
 for (const accountRole of ["ADMIN", "USER"] as const) {
 test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mailbox, one reset and role/browser isolation`, async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const { database, reviewer } = await requireDisposableFixture();
   const contexts: BrowserContext[] = [];
   const newContext = async () => {

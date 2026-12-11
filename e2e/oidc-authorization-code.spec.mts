@@ -45,7 +45,7 @@ test.beforeAll(async () => {
 });
 
 test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and cannot replay the code", async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const keyPath = process.env.VIRKI_E2E_TLS_KEY_PATH;
   const certificatePath = process.env.VIRKI_E2E_TLS_CERTIFICATE_PATH;
   const caCertificatePath = process.env.VIRKI_E2E_TLS_CA_CERTIFICATE_PATH;

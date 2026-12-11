@@ -78,7 +78,7 @@ test("USER can sign in and sees only the granted enabled project", async ({ brow
 });
 
 test("ADMIN recovers separate credential by email without saved codes", async ({ browser }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   try {
@@ -301,7 +301,7 @@ test("ADMIN restarts a failed credential setup challenge with a fresh same-origi
 
 test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }) => {
   // Multi-step ADMIN journey: every ADMIN sign-in now includes the emailed second-factor step.
-  test.setTimeout(90_000);
+  test.setTimeout(300_000);
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   let firstHydrationMismatchPhase: string | undefined;

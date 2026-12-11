@@ -130,14 +130,6 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
             csrf={expectedRole === "ADMIN" ? csrf.adminRequest : csrf.request} csrfFieldName={CSRF_FORM_FIELD_NAME}
             availableMethods={availableMethods} hasOtherActiveAdmin={hasOtherActiveAdmin}
             hasExistingBrowserRecovery={Boolean(requestKey || browserToken)} />
-          {expectedRole === "ADMIN" ? <details>
-            <summary>Recuperação administrativa anterior, por e-mail e aprovação</summary>
-            <form className="form-stack" action={requestAdministrativeRecoveryAction}>
-              <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf.adminRequest} />
-              <label>E-mail<input type="email" name="email" autoComplete="email" maxLength={320} required /></label>
-              <button className="button-primary" type="submit">Enviar instruções</button>
-            </form>
-          </details> : null}
           {params?.sent ? <p role="status">Se a conta puder ser recuperada, você receberá instruções no e-mail cadastrado.</p> : null}
         </> : null}
 
