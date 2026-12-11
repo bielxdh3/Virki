@@ -4,7 +4,7 @@ import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret, hashEmailAddress, hashRecoveryRequestKey, requestAccountRecovery } from "@virki/auth/security";
+import { consumeApprovedAccountRecovery, createTotpSecret, encryptTotpSecret, getAccountRecoveryRequestId, getAccountRecoveryState, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, requestAccountRecovery } from "@virki/auth/security";
 // @ts-expect-error The disposable-database guard is a JavaScript safety helper without a declaration file.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
 // @ts-expect-error The LOW-05 diagnostics helper is a JavaScript test-only redaction boundary.
@@ -15,17 +15,13 @@ const hubMode = process.env.VIRKI_E2E_HUB_MODE === "production" ? "production" :
 const sessionCookieName = getSessionCookieName({ NODE_ENV: process.env.VIRKI_E2E_HUB_MODE === "production" ? "production" : "development" });
 const e2eDatabaseUrl = process.env.VIRKI_E2E_DATABASE_URL?.trim();
 
-async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string, expectedRequestId: string, purpose: "INVITATION" | "RECOVERY"): Promise<void> {
-  // A legacy GET is discovery only. Neither opening an invitation nor opening
-  // a legacy recovery URL may replace an authorizing browser bearer until the
-  // visitor explicitly adopts the candidate through the CSRF-bound action.
+async function explicitlyAdoptLegacyRecoveryLink(page: Page, requestKey: string, expectedRequestId: string): Promise<void> {
+  // Opening an invitation is discovery only; the visitor explicitly adopts
+  // the candidate through the CSRF-bound action.
   await expect(page).toHaveURL(`${portalUrl}/recover?requestId=${expectedRequestId}&switch=1`);
-  const invitation = purpose === "INVITATION";
-  const switchButton = page.getByRole("button", { name: invitation ? "Continuar ativação" : "Continuar com este link", exact: true });
-  await expect(page.getByRole("heading", { level: 1, name: invitation ? "Ativar sua conta" : "Recuperar conta", exact: true })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText(invitation
-    ? "Confirme a abertura deste convite para ativar sua conta."
-    : "Nenhuma recuperação foi substituída ao visualizar o link.");
+  const switchButton = page.getByRole("button", { name: "Continuar ativação", exact: true });
+  await expect(page.getByRole("heading", { level: 1, name: "Ativar sua conta", exact: true })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("Confirme a abertura deste convite para ativar sua conta.");
   const primaryName = hubMode === "production" ? "__Host-virki_recovery" : "virki_recovery_v2";
   const candidateName = hubMode === "production" ? "__Host-virki_recovery_candidate" : "virki_recovery_candidate";
   const before = await page.context().cookies(portalUrl);
@@ -310,7 +306,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
     spoofedUrl.searchParams.set("purpose", "RECOVERY");
     const page = await context.newPage();
     await page.goto(spoofedUrl.toString());
-    await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id, "INVITATION");
+    await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id);
     await expect(page.getByRole("heading", { level: 1, name: "Ativar sua conta", exact: true })).toBeVisible();
     await expect(page.getByText("Bem-vindo ao Virki! Defina uma senha para ativar sua conta. O convite é válido por 72 horas e pode ser usado uma vez.", { exact: true })).toBeVisible();
     const passwordInput = page.getByLabel("Criar senha", { exact: true });
@@ -338,7 +334,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
   }
 });
 
-test("approved USER recovery keeps recovery copy and rejects a short password on the server", async ({ browser }) => {
+test("USER email-only recovery is retired and an old email-only link cannot reset a password", async ({ browser }) => {
   test.setTimeout(45_000);
   if (!e2eDatabaseUrl) throw new Error("Recovery/invitation E2E database is unavailable.");
   assertDisposableCoreTestDatabase(e2eDatabaseUrl, process.env);
@@ -356,43 +352,38 @@ test("approved USER recovery keeps recovery copy and rejects a short password on
       role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date()
     }, select: { id: true, passwordHash: true } });
     await requestAccountRecovery(email, "pt-BR");
-    const message = await database.emailOutboxMessage.findFirst({ where: { recipientEmail: email, kind: "ACCOUNT_RECOVERY" }, orderBy: { createdAt: "desc" }, select: { payload: true } });
-    if (!message) throw new Error("USER recovery E2E email is unavailable.");
-    const actionUrl = decryptEmailPayload(message.payload).actionUrl;
-    if (!actionUrl || new URL(actionUrl).origin !== portalUrl) throw new Error("USER recovery E2E link is invalid.");
-    const requestKey = new URL(actionUrl).searchParams.get("request");
-    if (!requestKey) throw new Error("USER recovery E2E key is unavailable.");
-    const recovery = await database.accountRecoveryRequest.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { id: true } });
-    if (!recovery) throw new Error("USER recovery E2E record is unavailable.");
+    expect(await database.accountRecoveryRequest.count({ where: { userId: user.id } })).toBe(0);
+    expect(await database.emailOutboxMessage.count({ where: { recipientEmail: email, kind: "ACCOUNT_RECOVERY" } })).toBe(0);
+
+    const requestKey = randomBytes(24).toString("base64url");
     const approvedAt = new Date();
-    await database.accountRecoveryRequest.update({ where: { id: recovery.id }, data: {
-      status: "APPROVED", emailVerifiedAt: approvedAt, reviewedByUserId: fixture.admin.id, approvedAt
-    } });
+    const legacy = await database.accountRecoveryRequest.create({ data: {
+      userId: user.id,
+      requestKeyHash: hashRecoveryRequestKey(requestKey),
+      emailAddressHash: hashEmailAddress(email),
+      emailChallengeHash: hashSecurityCode("123456"),
+      status: "APPROVED",
+      purpose: "RECOVERY",
+      emailVerifiedAt: approvedAt,
+      reviewedByUserId: fixture.admin.id,
+      approvedAt,
+      expiresAt: new Date(Date.now() + 25 * 60_000)
+    }, select: { id: true } });
+    expect(await getAccountRecoveryRequestId(requestKey, new Date(), "USER")).toBeNull();
+    expect(await getAccountRecoveryState(legacy.id, requestKey, new Date(), "USER")).toBeNull();
+    await expect(consumeApprovedAccountRecovery(legacy.id, requestKey, "Legacy-email-only-must-not-reset-123", new Date(), "USER"))
+      .rejects.toThrow();
 
     const page = await context.newPage();
-    await page.goto(actionUrl);
-    await explicitlyAdoptLegacyRecoveryLink(page, requestKey, recovery.id, "RECOVERY");
-    await expect(page.getByRole("heading", { level: 1, name: "Recuperar conta", exact: true })).toBeVisible();
-    await expect(page.getByRole("status")).toContainText("Defina uma nova senha para concluir o acesso à sua conta.");
-    const passwordInput = page.getByLabel("Nova senha", { exact: true });
-    await expect(passwordInput).toHaveAttribute("minlength", "12");
-    await expect(passwordInput).toHaveAttribute("pattern", "[^\\u0000-\\u001f\\u007f-\\u009f]{12,256}");
-    await passwordInput.evaluate((input) => { (input as HTMLInputElement).form!.noValidate = true; });
-    await passwordInput.fill("short");
-    await page.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
-    await expect(page).toHaveURL(`${portalUrl}/recover?requestId=${recovery.id}`);
-    await expect(page.locator('p.form-error[role="alert"]')).toContainText("pelo menos 12 caracteres");
-    expect(await database.user.findUnique({ where: { id: user.id }, select: { passwordHash: true } })).toEqual({ passwordHash: user.passwordHash });
-
-    const newPassword = `Recovered-${randomBytes(24).toString("base64url")}`;
-    await page.getByLabel("Nova senha", { exact: true }).fill(newPassword);
-    await page.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
-    await expect(page).toHaveURL(`${portalUrl}/login?recovered=1`);
-    const recovered = await database.user.findUnique({ where: { id: user.id }, select: { passwordHash: true } });
-    expect(recovered?.passwordHash).not.toBeNull();
-    expect(await verifyPassword(recovered!.passwordHash!, newPassword)).toBe(true);
-    expect(await verifyPassword(recovered!.passwordHash!, originalPassword)).toBe(false);
-    expect(await database.accountRecoveryRequest.findUnique({ where: { id: recovery.id }, select: { status: true, purpose: true, emailVerifiedAt: true } })).toMatchObject({ status: "CONSUMED", purpose: "RECOVERY", emailVerifiedAt: approvedAt });
+    await page.goto(`${portalUrl}/recover/open?request=${encodeURIComponent(requestKey)}`);
+    await expect(page).toHaveURL(`${portalUrl}/recover?error=1`);
+    await page.goto(`${portalUrl}/recover?requestId=${legacy.id}`);
+    await expect(page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
+    await expect(page.locator("p.form-error[role=alert]")).toContainText("não é mais válido");
+    expect(await database.user.findUnique({ where: { id: user.id }, select: { passwordHash: true } }))
+      .toEqual({ passwordHash: user.passwordHash });
+    expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } })).status)
+      .toBe("APPROVED");
   } finally {
     await context.close();
     await database.$disconnect();

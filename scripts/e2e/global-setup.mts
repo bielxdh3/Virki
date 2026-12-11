@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { hashPassword } from "@virki/auth";
 import { encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
-import { hashDeviceToken } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, hashDeviceToken } from "@virki/auth/security";
 import { Prisma, PrismaClient } from "@virki/database";
 
 // @ts-expect-error This existing JavaScript safety helper has no declaration file.
@@ -26,6 +26,7 @@ type AccountFixture = {
   email: string;
   password: string;
   deviceToken: string;
+  totpSecret?: string;
   administrativePassword?: string;
 };
 
@@ -102,17 +103,19 @@ export default async function globalSetup(): Promise<(() => Promise<void>) | voi
     password: randomBytes(32).toString("base64url"),
     deviceToken: randomBytes(32).toString("base64url")
   };
-  const admin: Omit<AccountFixture, "id"> = {
+  const admin: Omit<AccountFixture, "id"> & { totpSecret: string } = {
     email: adminEmail,
     password: randomBytes(32).toString("base64url"),
-    deviceToken: randomBytes(32).toString("base64url")
+    deviceToken: randomBytes(32).toString("base64url"),
+    totpSecret: createTotpSecret()
   };
   const reviewerAdministrativePassword = randomBytes(32).toString("base64url");
-  const recoveryReviewer: Omit<AccountFixture, "id"> = {
+  const recoveryReviewer: Omit<AccountFixture, "id"> & { totpSecret: string } = {
     email: `${runId}.recovery-reviewer@e2e.invalid`,
     password: randomBytes(32).toString("base64url"),
     deviceToken: randomBytes(32).toString("base64url"),
-    administrativePassword: reviewerAdministrativePassword
+    administrativePassword: reviewerAdministrativePassword,
+    totpSecret: createTotpSecret()
   };
 
   let temporaryDirectory: string | undefined;
@@ -195,7 +198,12 @@ export default async function globalSetup(): Promise<(() => Promise<void>) | voi
           role: "ADMIN",
           isActive: true,
           accountStatus: "ACTIVE",
-          emailVerifiedAt: now
+          emailVerifiedAt: now,
+          secondFactorMethod: "TOTP",
+          totpFactor: { create: {
+            secretCiphertext: encryptTotpSecret(admin.totpSecret), keyVersion: 1,
+            confirmedAt: now, status: "ACTIVE"
+          } }
         },
         select: { id: true }
       });
@@ -208,7 +216,12 @@ export default async function globalSetup(): Promise<(() => Promise<void>) | voi
           role: "ADMIN",
           isActive: true,
           accountStatus: "ACTIVE",
-          emailVerifiedAt: now
+          emailVerifiedAt: now,
+          secondFactorMethod: "TOTP",
+          totpFactor: { create: {
+            secretCiphertext: encryptTotpSecret(recoveryReviewer.totpSecret), keyVersion: 1,
+            confirmedAt: now, status: "ACTIVE"
+          } }
         },
         select: { id: true }
       });

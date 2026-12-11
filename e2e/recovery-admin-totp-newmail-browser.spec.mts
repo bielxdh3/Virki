@@ -8,6 +8,7 @@ import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error This JavaScript safety helper has no declaration file.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -28,6 +29,7 @@ type Reviewer = {
   email: string;
   password: string;
   deviceToken: string;
+  totpSecret: string;
   administrativePassword: string;
 };
 
@@ -46,7 +48,7 @@ async function requireDisposableFixture(): Promise<{ database: PrismaClient; rev
   }
   const reviewer: unknown = fixture.recoveryReviewer;
   if (!reviewer || typeof reviewer !== "object" ||
-      !["id", "email", "password", "deviceToken", "administrativePassword"].every(
+      !["id", "email", "password", "deviceToken", "totpSecret", "administrativePassword"].every(
         (key) => typeof (reviewer as Record<string, unknown>)[key] === "string" &&
           (reviewer as Record<string, string>)[key].length > 0)) {
     throw new Error("Recovery reviewer fixture is incomplete.");
@@ -99,20 +101,12 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
   await page.getByLabel("Senha", { exact: true }).fill(reviewer.password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
   await page.waitForURL((url) => url.pathname === "/login/verify" &&
-    Boolean(url.searchParams.get("ceremony")) && url.searchParams.get("factor") === "email");
-  const ceremony = new URL(page.url()).searchParams.get("ceremony");
-  expect(ceremony).toBeTruthy();
-  const code = await database.emailOutboxMessage.findFirst({
-    where: {
-      idempotencyKey: `security-ceremony:${ceremony}`,
-      recipientEmail: reviewer.email,
-      kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
-    },
-    select: { payload: true }
+    Boolean(url.searchParams.get("ceremony")) && url.searchParams.get("factor") === "totp");
+  const storedFactor = await database.totpFactor.findUniqueOrThrow({
+    where: { userId: reviewer.id }, select: { status: true, lastUsedStep: true }
   });
-  if (!code) throw new Error("Expected the reviewer's actual second-factor login email.");
-  const confirmation = decryptEmailPayload(code.payload).code;
-  expect(confirmation).toMatch(/^\d{6}$/u);
+  expect(storedFactor.status).toBe("ACTIVE");
+  const confirmation = await freshTotpCode(reviewer.totpSecret, storedFactor.lastUsedStep);
   await page.getByLabel("Código", { exact: true }).fill(confirmation!);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
@@ -120,7 +114,7 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
 
 for (const accountRole of ["ADMIN", "USER"] as const) {
 test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mailbox, one reset and role/browser isolation`, async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const { database, reviewer } = await requireDisposableFixture();
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
@@ -603,8 +597,8 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
 
     // Bootstrap proves immediate protected access, but the owner must also
     // authenticate from a NEW browser with the replacement mailbox and new
-    // normal password. This exercises real login + emailed MFA, not a DB hash
-    // comparison or a session that survived the recovery ceremony.
+    // normal password. ADMIN must re-enroll a privileged factor after recovery
+    // revoked the prior factor, then prove it before reaching the Hub.
     const freshContext = await newContext();
     const freshPage = await freshContext.newPage();
     if (accountRole === "ADMIN") await addCloudflareAccessHeader(freshPage);
@@ -630,11 +624,60 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const loginCode = decryptEmailPayload(loginEmail!.payload).code;
     expect(loginCode).toMatch(/^\d{6}$/u);
     await freshPage.getByLabel("Código", { exact: true }).fill(loginCode!);
-    const freshDocument = freshPage.waitForResponse((response) =>
-      response.request().method() === "GET" && response.request().resourceType() === "document" &&
-      new URL(response.url()).origin === recoveryOrigin && new URL(response.url()).pathname === protectedPath);
-    await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
-    expect((await freshDocument).status()).toBe(200);
+    if (accountRole === "ADMIN") {
+      await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
+      await expect(freshPage).toHaveURL(`${hubUrl}/account/security?adminEnrollment=1`);
+      const totpSection = freshPage.locator("section.surface").filter({
+        has: freshPage.getByLabel("Senha atual", { exact: true })
+      });
+      await expect(totpSection).toBeVisible();
+      await totpSection.getByLabel("Senha atual", { exact: true }).fill(newPassword);
+      await totpSection.getByRole("button", { name: "Configurar aplicativo autenticador", exact: true }).click();
+      const totpSecret = (await totpSection.locator('[data-sensitive-one-time-value="true"] code').textContent())?.trim();
+      expect(totpSecret, "recovered ADMIN must receive a new, one-time TOTP enrollment secret").toBeTruthy();
+      const pendingFactor = await database.totpFactor.findUniqueOrThrow({
+        where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+      });
+      expect(pendingFactor.status).toBe("PENDING");
+      const setupCode = await freshTotpCode(totpSecret!, pendingFactor.lastUsedStep);
+      await totpSection.getByLabel("Código atual do aplicativo", { exact: true }).fill(setupCode);
+      await totpSection.getByRole("button", { name: "Ativar TOTP", exact: true }).click();
+      await expect(totpSection.getByRole("button", { name: "Continuar para entrar", exact: true })).toBeVisible();
+      expect(await database.totpFactor.findUniqueOrThrow({
+        where: { userId: owner.id }, select: { status: true, confirmedAt: true }
+      })).toMatchObject({ status: "ACTIVE", confirmedAt: expect.any(Date) });
+      await totpSection.getByRole("button", { name: "Continuar para entrar", exact: true }).click();
+      await expect(freshPage).toHaveURL(`${hubUrl}/login?adminMfa=ready`);
+
+      expect((await freshPage.goto(`${hubUrl}${protectedPath}`))?.status()).toBe(200);
+      await expect(freshPage).toHaveURL(`${hubUrl}/login?returnTo=${encodeURIComponent(protectedPath)}`);
+      await freshPage.getByLabel("E-mail", { exact: true }).fill(replacementEmail);
+      await freshPage.getByLabel("Senha", { exact: true }).fill(newPassword);
+      const totpLoginPost = freshPage.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).origin === hubUrl &&
+        new URL(response.url()).pathname === "/api/login");
+      await freshPage.getByRole("button", { name: "Entrar", exact: true }).click();
+      expect((await totpLoginPost).status()).toBe(303);
+      await freshPage.waitForURL((url) => url.pathname === "/login/verify" &&
+        url.searchParams.get("factor") === "totp" && Boolean(url.searchParams.get("ceremony")));
+      const activeFactor = await database.totpFactor.findUniqueOrThrow({
+        where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+      });
+      expect(activeFactor.status).toBe("ACTIVE");
+      const freshTotp = await freshTotpCode(totpSecret!, activeFactor.lastUsedStep);
+      await freshPage.getByLabel("CÃ³digo", { exact: true }).fill(freshTotp);
+      const freshDocument = freshPage.waitForResponse((response) =>
+        response.request().method() === "GET" && response.request().resourceType() === "document" &&
+        new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === protectedPath);
+      await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
+      expect((await freshDocument).status()).toBe(200);
+    } else {
+      const freshDocument = freshPage.waitForResponse((response) =>
+        response.request().method() === "GET" && response.request().resourceType() === "document" &&
+        new URL(response.url()).origin === recoveryOrigin && new URL(response.url()).pathname === protectedPath);
+      await freshPage.getByRole("button", { name: "Continuar", exact: true }).click();
+      expect((await freshDocument).status()).toBe(200);
+    }
     await expect(freshPage).toHaveURL(`${recoveryOrigin}${protectedPath}`);
     await expect(freshPage.getByRole("heading", { level: 1, name: protectedHeading, exact: true })).toBeVisible();
     const freshCookie = (await freshContext.cookies(recoveryOrigin))

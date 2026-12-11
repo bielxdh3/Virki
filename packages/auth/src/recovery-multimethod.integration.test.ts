@@ -609,3 +609,41 @@ test("real PostgreSQL: old EMAIL alone cannot block independent ADMIN-reviewed T
   await assert.rejects(approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, attacker.requestId),
     "an expired email partial cannot be approved by any reviewer after the owner's strong recovery wins");
 });
+
+for (const role of ["USER", "ADMIN"] as const) {
+  test(`real PostgreSQL ${role}: retired approved email-only recovery cannot block or authorize a new independent proof`, integrationOptions, async () => {
+    const totpSecret = createTotpSecret();
+    const owner = await createTestUser({ role, label: `retired-approved-email-${role.toLowerCase()}`, totpSecret });
+    const reviewer = await createTestUser({ role: "ADMIN", label: `retired-approved-email-reviewer-${role.toLowerCase()}` });
+    const createdAt = new Date(Date.now() - 61_000);
+    const legacyKey = randomBytes(24).toString("base64url");
+    const legacy = await prisma.accountRecoveryRequest.create({ data: {
+      userId: owner.id,
+      requestKeyHash: hashRecoveryRequestKey(legacyKey),
+      emailAddressHash: hashEmailAddress(owner.email),
+      emailChallengeHash: hashSecurityCode("123456"),
+      status: "APPROVED",
+      purpose: "RECOVERY",
+      emailVerifiedAt: createdAt,
+      reviewedByUserId: reviewer.id,
+      approvedAt: createdAt,
+      createdAt,
+      expiresAt: new Date(Date.now() + 25 * 60_000)
+    }, select: { id: true } });
+
+    const modern = await startMultiMethodRecovery(owner.email, role, { proofs: ["TOTP"], adminReview: true }, "pt-BR", new Date(), isolatedSource());
+    const row = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: modern.requestId } });
+    assert.equal(row.userId, owner.id);
+    assert.equal(row.purpose, "RECOVERY");
+    assert.equal(row.recoveryRole, role);
+    assert.deepEqual(row.recoveryProofs, ["TOTP"]);
+    assert.equal(row.recoveryAdminReview, true);
+    assert.equal(row.status, "PENDING");
+    assert.ok(row.recoveryBrowserHash);
+    assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } })).status, "APPROVED");
+    await assert.rejects(
+      consumeApprovedAccountRecovery(legacy.id, legacyKey, "Legacy-email-only-must-not-reset-123", new Date(), role),
+      "an approved email-only recovery must not authorize password reset"
+    );
+  });
+}

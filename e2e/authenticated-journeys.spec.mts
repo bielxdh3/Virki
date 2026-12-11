@@ -5,9 +5,11 @@ import { expect, test, type BrowserContext } from "@playwright/test";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { decryptEmailPayload } from "@virki/auth/email";
+import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { verifySecurityCode } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error This JavaScript safety helper has no declaration file.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -28,14 +30,16 @@ type AccountFixture = {
   email: string;
   password: string;
   deviceToken: string;
+  totpSecret?: string;
 };
 
-type RecoveryReviewerFixture = AccountFixture & { administrativePassword: string };
+type PrivilegedAccountFixture = AccountFixture & { totpSecret: string };
+type RecoveryReviewerFixture = PrivilegedAccountFixture & { administrativePassword: string };
 
 type AuthFixture = {
   user: AccountFixture;
   recoveryTargetUser: AccountFixture;
-  admin: AccountFixture;
+  admin: PrivilegedAccountFixture;
   recoveryReviewer: RecoveryReviewerFixture;
   projectName: string;
   projectLaunchUrl: string;
@@ -74,7 +78,7 @@ test("USER can sign in and sees only the granted enabled project", async ({ brow
 });
 
 test("ADMIN recovers separate credential by email without saved codes", async ({ browser }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   try {
@@ -82,9 +86,15 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     const oldAdminSecret = randomBytes(24).toString("base64url");
     const newAdminSecret = randomBytes(24).toString("base64url");
     const email = `admin-recovery-${randomBytes(12).toString("hex")}@integration.invalid`;
+    const totpSecret = createTotpSecret();
     const user = await prisma.user.create({ data: {
       email, emailNormalized: email, displayName: "Email recovery E2E", role: "ADMIN",
       emailVerifiedAt: new Date(), passwordHash: await hashPassword(loginSecret),
+      secondFactorMethod: "TOTP",
+      totpFactor: { create: {
+        secretCiphertext: encryptTotpSecret(totpSecret), keyVersion: 1,
+        confirmedAt: new Date(), status: "ACTIVE"
+      } },
       administrativeCredential: { create: { passwordHash: await hashPassword(oldAdminSecret), status: "ACTIVE" } }
     } });
     const token = randomBytes(32).toString("base64url");
@@ -291,7 +301,7 @@ test("ADMIN restarts a failed credential setup challenge with a fresh same-origi
 
 test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }) => {
   // Multi-step ADMIN journey: every ADMIN sign-in now includes the emailed second-factor step.
-  test.setTimeout(90_000);
+  test.setTimeout(300_000);
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   let firstHydrationMismatchPhase: string | undefined;
@@ -1114,14 +1124,15 @@ async function signIn(page: import("@playwright/test").Page, account: AccountFix
     }
     // ADMIN logins always complete an emailed code, even from a remembered browser; USER remembered grants skip this step.
     if (redirect.pathname === "/login/verify") {
-      await completeLoginEmailVerification(page, account, redirect, loginResponse.status(), verificationResponseTrace);
+      await completeLoginVerification(page, account, redirect, loginResponse.status(), verificationResponseTrace);
     }
   }
 }
 
-async function completeLoginEmailVerification(page: import("@playwright/test").Page, account: AccountFixture, verifyUrl: URL, responseStatus: number, responseTrace: string[]): Promise<void> {
+async function completeLoginVerification(page: import("@playwright/test").Page, account: AccountFixture, verifyUrl: URL, responseStatus: number, responseTrace: string[]): Promise<void> {
   const ceremonyId = verifyUrl.searchParams.get("ceremony") ?? "";
-  if (!ceremonyId || verifyUrl.searchParams.get("factor") !== "email") {
+  const factor = verifyUrl.searchParams.get("factor");
+  if (!ceremonyId || (factor !== "email" && factor !== "totp")) {
     throw new Error("E2E login requested an unsupported second factor.");
   }
   try {
@@ -1135,7 +1146,15 @@ async function completeLoginEmailVerification(page: import("@playwright/test").P
   const prisma = createE2ePrismaClient();
   let code: string;
   try {
-    code = await readLatestLoginVerificationCode(prisma, account.email, ceremonyId);
+    if (factor === "totp") {
+      if (!account.totpSecret) throw new Error("ADMIN fixture is missing its active TOTP secret.");
+      const storedFactor = await prisma.totpFactor.findUniqueOrThrow({
+        where: { userId: account.id }, select: { lastUsedStep: true }
+      });
+      code = await freshTotpCode(account.totpSecret, storedFactor.lastUsedStep);
+    } else {
+      code = await readLatestLoginVerificationCode(prisma, account.email, ceremonyId);
+    }
   } finally {
     await prisma.$disconnect();
   }
@@ -1304,7 +1323,9 @@ function isAuthFixture(value: unknown): value is AuthFixture {
     return typeof record.id === "string" && typeof record.email === "string" && typeof record.password === "string" && typeof record.deviceToken === "string";
   };
   const recoveryReviewer = candidate.recoveryReviewer as Record<string, unknown> | undefined;
-  return isAccount(candidate.user) && isAccount(candidate.recoveryTargetUser) && isAccount(candidate.admin) && isAccount(recoveryReviewer) && typeof recoveryReviewer?.administrativePassword === "string" && typeof candidate.projectConnectionId === "string" && typeof candidate.projectName === "string" &&
+  return isAccount(candidate.user) && isAccount(candidate.recoveryTargetUser) && isAccount(candidate.admin) &&
+    typeof (candidate.admin as Record<string, unknown>).totpSecret === "string" && isAccount(recoveryReviewer) &&
+    typeof recoveryReviewer?.totpSecret === "string" && typeof recoveryReviewer?.administrativePassword === "string" && typeof candidate.projectConnectionId === "string" && typeof candidate.projectName === "string" &&
     typeof candidate.projectLaunchUrl === "string" && new URL(candidate.projectLaunchUrl).hostname.endsWith(".invalid") &&
     typeof candidate.ungrantedProjectName === "string" && typeof candidate.disabledProjectName === "string";
 }
