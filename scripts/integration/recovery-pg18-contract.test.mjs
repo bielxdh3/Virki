@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { RECOVERY_PG18_IMAGE, RECOVERY_PG18_IMAGE_DIGEST, RECOVERY_PG18_SUITES,
   privateRecoveryDockerAdmissionEnvironment, privateRecoveryTestEnvironment,
   requireExactRecoveryPg18Tap, requireRecoveryPg18ContainerImage, requireRecoveryPg18ImagePlatform,
+  summarizeRecoveryPg18Failure,
   verifiedRecoveryPg18LocalImage } from "./recovery-pg18-contract.mjs";
 import { PG18_WINDOWS_POWERSHELL, pg18WindowsAclProbeScript } from "./local-pg18-receipt.mjs";
 
@@ -212,6 +213,23 @@ test("all ten specific PG18 tests have a distinct physical TAP contract", () => 
   }
 });
 
+test("PG18 recovery failure summary names the failing test without exposing assertion values", () => {
+  const suite = RECOVERY_PG18_SUITES[0];
+  const output = [
+    `not ok 5 - ${suite.names[4]}`,
+    "  ---",
+    "  error: 'sensitive assertion payload: disposable-canary'",
+    "  stack: |-",
+    `    AssertionError [ERR_ASSERTION]: failed\n        at oneResetWinner (file:///runner/${suite.file}:246:9)`,
+    "  ..."
+  ].join("\n");
+  const summary = summarizeRecoveryPg18Failure(output, suite);
+  assert.equal(summary, `Private PG18 admin-pairs integration failed: ${suite.names[4]} at recovery-admin-pairs.integration.test.ts:246.`);
+  assert.doesNotMatch(summary, /sensitive assertion payload|disposable-canary|file:\/\/runner/u);
+  assert.equal(summarizeRecoveryPg18Failure("process failed without TAP", suite),
+    "Private PG18 admin-pairs did not produce a passing TAP contract.");
+});
+
 test("required PG18 CI job does not substitute for or modify the existing PG17 gates", () => {
   const yaml = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8").replace(/\r\n/gu, "\n");
   assert.match(yaml, /^ {2}recovery-pg18:\n {4}name: Mandatory independent ADMIN recovery PG18 proofs\n {4}runs-on: ubuntu-latest/mu);
@@ -314,7 +332,9 @@ function mockRun(scenario) {
       if (["skip", "second-skip"].includes(variant)) lines = lines.map(x => x === "# skipped 0" ? "# skipped 1" : x);
       if (variant === "zero-tests") lines = ["TAP version 13", "1..0", "# tests 0", "# pass 0", "# fail 0", "# cancelled 0", "# skipped 0", "# todo 0"];
       if (variant === "missing-summary") lines = lines.filter(x => !x.startsWith("# pass"));
-      if (variant === "test-fail") return { status: 1, stdout: lines.join("\\n"), stderr: "" };
+      if (variant === "test-fail") return { status: 1, stdout: ["TAP version 13",
+        "not ok 5 - " + suite.names[4], "  ---", "  error: 'sensitive assertion payload: disposable-canary'",
+        "  stack: |-", "    at oneResetWinner (file:///runner/" + suite.file + ":246:9)", "  ..."].join("\\n"), stderr: "" };
       return { status: 0, stdout: lines.join("\\n") + "\\n", stderr: "" };
     }
   `);
@@ -525,6 +545,10 @@ test("mocked runner rejects every missing/false-green summary and safely cleans 
       scenario === "second-skip" ? 2 : ["pull-error", "bad-image-digest", "bad-image-id", "bad-platform"].includes(scenario) ? 0 : 1, scenario);
     assert.equal(calls.filter(x => x.action === "rm").length,
       scenario === "second-skip" ? 2 : ["pull-error", "bad-image-digest", "bad-image-id", "bad-platform"].includes(scenario) ? 0 : 1, scenario);
+    if (scenario === "test-fail") {
+      assert.match(child.stderr, /PG18 admin-pairs integration failed: PG18 ADMIN normal-password: Hub PASSKEY_TOTP requires independently verified new mailbox before reset at recovery-admin-pairs\.integration\.test\.ts:246/u);
+      assert.doesNotMatch(child.stderr, /sensitive assertion payload|disposable-canary|file:\/\/runner/u);
+    }
   }
 });
 
