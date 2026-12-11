@@ -672,6 +672,10 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
     const elevationForm = elevationSection.locator("form").first();
     adminJourneyPhase = "security-elevation";
+    const elevationHeadings = await page.locator("h1, h2").allTextContents();
+    const scopeSelectCount = await page.locator('select[name="scope"]').count();
+    console.info(`E2E ADMIN elevation page: path=${new URL(page.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
+    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible({ timeout: 15_000 });
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
     const pendingBeforeObsolete = await prisma.securityElevation.count({
       where: { userId: fixture.admin.id, scope: "PROJECT_CONNECTION_MANAGE", status: "PENDING" }
