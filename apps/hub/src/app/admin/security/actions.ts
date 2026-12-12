@@ -21,7 +21,7 @@ import {
   type ElevationScope
 } from "@virki/auth/administration";
 import { hashAuditIdentifier, hashAuditSessionReference, writeAuditLogInTransaction } from "@virki/auth";
-import { hashRecoveryRequestKey } from "@virki/auth/security";
+import { hashRecoveryRequestKey } from "@virki/auth/selector-storage";
 import { prisma } from "@virki/database";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";

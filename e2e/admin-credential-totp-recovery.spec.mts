@@ -153,7 +153,7 @@ test("ADMIN separate credential: normal password + active TOTP rotates codes, de
     const page = await context.newPage();
     await addCloudflareAccessHeader(page);
     const initialPage = await page.goto(`${hubUrl}/admin/security`);
-    expect(initialPage?.status()).toBe(200);
+    expect(initialPage?.status(), "ADMIN security route must not bundle the Node-only email transport into the browser response").toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", {
       name: "Recuperar credencial por aplicativo autenticador (TOTP)", exact: true
