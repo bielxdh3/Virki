@@ -37,6 +37,11 @@ test("persisted request selectors are digested and outbox copies are namespaced 
   assert.doesNotMatch(migration, /UPDATE "Session"|DROP TABLE "Session"/u);
 });
 
+test("pairwise migration leaves the recovery hold index rename to its own migration", () => {
+  // Databases on the stacked base already applied the later rename, so this earlier-dated migration must not touch it.
+  assert.doesNotMatch(migration, /RecoveryEmailChange_userId_holdUntil/u);
+});
+
 test("current schema contains no plaintext device or elevation selector columns", () => {
   assert.match(schema, /ceremonyIdHash\s+String\s+@unique/u);
   assert.match(schema, /ceremonyIdCiphertext\s+String/u);

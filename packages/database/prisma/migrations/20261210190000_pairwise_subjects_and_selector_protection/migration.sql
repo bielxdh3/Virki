@@ -14,9 +14,6 @@ CREATE UNIQUE INDEX "OidcPairwiseSubject_userId_connectionId_key" ON "OidcPairwi
 CREATE UNIQUE INDEX "OidcPairwiseSubject_connectionId_subjectHash_key" ON "OidcPairwiseSubject"("connectionId", "subjectHash");
 CREATE INDEX "OidcPairwiseSubject_userId_idx" ON "OidcPairwiseSubject"("userId");
 
-ALTER INDEX "RecoveryEmailChange_userId_holdUntil_cancelledAt_finalizedAt_id"
-  RENAME TO "RecoveryEmailChange_userId_holdUntil_cancelledAt_finalizedA_idx";
-
 ALTER TABLE "OidcPairwiseSubject"
   ADD CONSTRAINT "OidcPairwiseSubject_userId_fkey"
   FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE,
