@@ -10,13 +10,9 @@ import { getSurface, safeReturnTo, requestHost } from "../../../lib/surface";
 import { listUserPasskeys, passkeysEnabledForRequest } from "@virki/auth/passkeys";
 import { PasskeyManager } from "./passkey-manager";
 import { ProtectedPageLifecycle } from "../../protected-page-lifecycle";
+import { AccountSecurityErrorMessage } from "./account-security-error-message";
 
 export const dynamic = "force-dynamic";
-
-export function AccountSecurityErrorMessage({ error }: { error?: string }) {
-  if (error !== "email-change") return null;
-  return <p className="form-error" role="alert">Não foi possível concluir a troca de e-mail. Confira o estado da solicitação e tente novamente.</p>;
-}
 
 export default async function AccountSecurityPage({ searchParams }: { searchParams: Promise<{ status?: string; error?: string; recovered?: string; returnTo?: string }> }) {
   const [data, params, requestHeaders] = await Promise.all([getAccountSecurityData(), searchParams, headers()]);
