@@ -14,7 +14,7 @@ const ENV_NAMES = {
   "create-public": new Set(["NODE_ENV", "VIRKI_PORTAL_URL"]),
   "create-issuer": new Set(["NODE_ENV", "OIDC_ISSUER_PORT", "VIRKI_OIDC_ISSUER",
     "VIRKI_OIDC_SIGNING_JWKS", "VIRKI_OIDC_COOKIE_KEY", "VIRKI_OIDC_ADAPTER_KEY",
-    "VIRKI_TOTP_ENCRYPTION_KEY", "DATABASE_URL"]),
+    "VIRKI_TOTP_ENCRYPTION_KEY", "VIRKI_RATE_LIMIT_HASH_SECRET", "DATABASE_URL"]),
   "create-hub": new Set(["NODE_ENV", "VIRKI_HUB_URL", "VIRKI_PORTAL_URL", "VIRKI_HUB_HOSTNAME",
     "VIRKI_PORTAL_HOSTNAME", "VIRKI_OIDC_PROXY_URL", "DATABASE_URL", "VIRKI_RATE_LIMIT_HASH_SECRET",
     "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY", "VIRKI_TOTP_ENCRYPTION_KEY",
@@ -24,6 +24,10 @@ const ENV_NAMES = {
     "VIRKI_PORTAL_HOSTNAME", "VIRKI_OIDC_PROXY_URL", "DATABASE_URL", "VIRKI_RATE_LIMIT_HASH_SECRET",
     "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY", "VIRKI_TOTP_ENCRYPTION_KEY",
     "VIRKI_EMAIL_OUTBOX_KEY", "VIRKI_OIDC_ADAPTER_KEY", "VIRKI_HUB_PERIMETER_MODE"]),
+  "create-runtime-database": new Set(["POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
+    "VIRKI_RUNTIME_DB_PASSWORD", "VIRKI_MIGRATOR_DB_PASSWORD",
+    "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"]),
+  "run-runtime-migrations": new Set(["MIGRATION_DATABASE_URL"]),
   "create-database": new Set(["POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB",
     "VIRKI_RUNTIME_DB_PASSWORD", "VIRKI_MIGRATOR_DB_PASSWORD",
     "VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"]),
@@ -40,7 +44,6 @@ const FIXED_ENV = new Map([
   ["VIRKI_OIDC_PROXY_URL", "http://oidc-issuer:3003"],
   ["OIDC_ISSUER_PORT", "3003"],
   ["VIRKI_OIDC_ISSUER", "https://portal.biel.dev.br"],
-  ["DATABASE_URL", "postgresql://virki_app:local-validation-only@database:5432/virki"],
   // The value is pinned per-stage instead of being shared with all profiles.
   ["CLOUDFLARE_ACCESS_JWT_REQUIRED", "true"],
   ["CLOUDFLARE_ACCESS_AUDIENCE", "runtime-smoke-audience"],
@@ -55,12 +58,16 @@ function validEnvArgument(value, stage) {
   const name = split < 0 ? value : value.slice(0, split);
   const body = split < 0 ? null : value.slice(split + 1);
   if (!ENV_NAMES[stage]?.has(name)) return false;
-  if (stage === "create-database" || stage === "run-deploy" || stage === "run-status") {
+  if (["create-database", "create-runtime-database", "run-deploy", "run-status",
+    "run-runtime-migrations"].includes(stage)) {
     return body === null;
   }
   if (body === null) return false;
   if (name === "VIRKI_HUB_PERIMETER_MODE") {
     return body === (stage === "create-native-hub" ? "native" : "access");
+  }
+  if (name === "DATABASE_URL") {
+    return /^postgresql:\/\/virki_runtime:[a-f0-9]{64}@database:5432\/virki_validation$/u.test(body);
   }
   if (FIXED_ENV.has(name)) return body === FIXED_ENV.get(name);
   if (HEX_SECRETS.has(name)) return /^[a-f0-9]{64}$/u.test(body);
@@ -132,9 +139,11 @@ export function requireOwnedDisposableDockerMutation({ kind, owner, containers, 
 
   const profiles = kind === "runtime" ? {
     "create-public": { name: containers[0], image: "production", network, command: ["npm", "run", "start", "--workspace", "@virki/public-site"], publish: "127.0.0.1::3000", detach: true },
-    "create-issuer": { name: containers.length === 4 ? containers[3] : containers[2], image: "production", network, command: ["npm", "run", "start", "--workspace", "@virki/issuer"], alias: "oidc-issuer", detach: true },
+    "create-issuer": { name: [4, 6].includes(containers.length) ? containers[3] : containers[2], image: "production", network, command: ["npm", "run", "start", "--workspace", "@virki/issuer"], alias: "oidc-issuer", detach: true },
     "create-hub": { name: containers[1], image: "production", network, command: [], publish: "127.0.0.1::3001", detach: true },
-    "create-native-hub": { name: containers.length === 4 ? containers[2] : undefined, image: "production", network, command: [], publish: "127.0.0.1::3001", detach: true },
+    "create-native-hub": { name: [4, 6].includes(containers.length) ? containers[2] : undefined, image: "production", network, command: [], publish: "127.0.0.1::3001", detach: true },
+    "create-runtime-database": { name: containers.length === 6 ? containers[4] : undefined, image: "postgres", network, alias: "database", detach: true, volume: true },
+    "run-runtime-migrations": { name: containers.length === 6 ? containers[5] : undefined, image: "migrator", network, command: ["npm", "run", "prisma:migrate:deploy"], temporary: true },
     "run-assertion": { name: containers[0], image: "production", network: "none", assertion: true, temporary: true },
   } : {
     "create-database": { name: containers[0], image: "postgres", network, alias: /^database-[a-f0-9-]{36}$/u, detach: true, volume: true },

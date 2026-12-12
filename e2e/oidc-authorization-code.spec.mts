@@ -10,6 +10,7 @@ import { hashOidcIdentifier } from "@virki/auth/oidc-secrets";
 import { PrismaClient } from "@virki/database";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error This existing JavaScript safety helper has no declaration file.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -27,7 +28,7 @@ type OidcFixture = {
   user: { id: string; email: string; password: string; deviceToken: string };
   recoveryTargetUser: { id: string; email: string; password: string; deviceToken: string };
   accountSwitchUser: { id: string; email: string; password: string; deviceToken: string };
-  recoveryReviewer: { id: string; email: string; password: string; deviceToken: string; administrativePassword: string };
+  recoveryReviewer: { id: string; email: string; password: string; deviceToken: string; administrativePassword: string; totpSecret: string };
   projectConnectionId: string;
   oidc: { clientId: string; clientSecret: string };
 };
@@ -44,7 +45,7 @@ test.beforeAll(async () => {
 });
 
 test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and cannot replay the code", async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const keyPath = process.env.VIRKI_E2E_TLS_KEY_PATH;
   const certificatePath = process.env.VIRKI_E2E_TLS_CERTIFICATE_PATH;
   const caCertificatePath = process.env.VIRKI_E2E_TLS_CA_CERTIFICATE_PATH;
@@ -485,27 +486,28 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await adminPage.getByLabel("E-mail", { exact: true }).fill(fixture.recoveryReviewer.email);
     await adminPage.getByLabel("Senha", { exact: true }).fill(fixture.recoveryReviewer.password);
     await adminPage.getByRole("button", { name: "Entrar", exact: true }).click();
-    await expect(adminPage).toHaveURL(/\/login\/verify\?ceremony=/u);
-    const adminLoginCeremony = new URL(adminPage.url()).searchParams.get("ceremony");
-    if (!adminLoginCeremony) throw new Error("E2E reviewer MFA ceremony is missing.");
-    const adminLoginMessage = await prisma.emailOutboxMessage.findFirst({
-      where: { idempotencyKey: `security-ceremony:${adminLoginCeremony}`, recipientEmail: fixture.recoveryReviewer.email, kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] } },
-      select: { payload: true }
+    await expect(adminPage).toHaveURL((url) => url.pathname === "/login/verify" &&
+      url.searchParams.get("factor") === "totp" && Boolean(url.searchParams.get("ceremony")));
+    const adminFactor = await prisma.totpFactor.findUniqueOrThrow({
+      where: { userId: fixture.recoveryReviewer.id }, select: { status: true, lastUsedStep: true }
     });
-    if (!adminLoginMessage) throw new Error("E2E reviewer MFA message is missing.");
-    const adminLoginCode = decryptEmailPayload(adminLoginMessage.payload).code;
-    if (!/^\d{6}$/u.test(adminLoginCode ?? "")) throw new Error("E2E reviewer MFA message is invalid.");
+    if (adminFactor.status !== "ACTIVE") throw new Error("E2E reviewer TOTP factor is inactive.");
+    const adminLoginCode = await freshTotpCode(fixture.recoveryReviewer.totpSecret, adminFactor.lastUsedStep);
     await adminPage.getByLabel("Código", { exact: true }).fill(adminLoginCode!);
     await adminPage.getByRole("button", { name: "Continuar", exact: true }).click();
     await expect(adminPage).toHaveURL(`${hubUrl}/admin/security`);
 
     const elevationSection = adminPage.locator("section.surface").filter({ has: adminPage.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-    const elevationForm = elevationSection.locator("form").first();
+    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
+    const elevationHeadings = await adminPage.locator("h1, h2").allTextContents();
+    const scopeSelectCount = await adminPage.locator('select[name="scope"]').count();
+    console.info(`E2E OIDC reviewer elevation page: path=${new URL(adminPage.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
+    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible({ timeout: 15_000 });
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_ACCESS_CHANGE");
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.recoveryReviewer.password);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(fixture.recoveryReviewer.administrativePassword);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevationSection.locator("form").nth(1);
+    const verificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const requestKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
     const challengeMessage = await prisma.emailOutboxMessage.findFirst({
@@ -1058,7 +1060,7 @@ function isOidcFixture(value: unknown): value is OidcFixture {
     typeof value.recoveryTargetUser.password === "string" && typeof value.recoveryTargetUser.deviceToken === "string" &&
     typeof value.accountSwitchUser.id === "string" && typeof value.accountSwitchUser.email === "string" &&
     typeof value.accountSwitchUser.password === "string" && typeof value.accountSwitchUser.deviceToken === "string" &&
-    typeof value.recoveryReviewer.id === "string" && typeof value.recoveryReviewer.email === "string" && typeof value.recoveryReviewer.password === "string" && typeof value.recoveryReviewer.deviceToken === "string" && typeof value.recoveryReviewer.administrativePassword === "string" &&
+    typeof value.recoveryReviewer.id === "string" && typeof value.recoveryReviewer.email === "string" && typeof value.recoveryReviewer.password === "string" && typeof value.recoveryReviewer.deviceToken === "string" && typeof value.recoveryReviewer.administrativePassword === "string" && typeof value.recoveryReviewer.totpSecret === "string" &&
     typeof value.projectConnectionId === "string" && typeof value.oidc.clientId === "string" &&
     typeof value.oidc.clientSecret === "string";
 }

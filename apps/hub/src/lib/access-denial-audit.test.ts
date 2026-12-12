@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createBoundedAccessDenialAuditWriter } from "./access-denial-audit";
-import type { AuditLogInput } from "@virki/auth/audit";
+import { getBestEffortAuditAccounting, type AuditLogInput } from "@virki/auth/audit";
 
 const denial: AuditLogInput = {
   eventType: "ACCESS_JWT_MISSING", result: "DENIED", reason: "cloudflare",
@@ -62,4 +62,16 @@ test("unexpected audit writer failures are caught without preventing denial", as
   }, { warn: (message) => { warnings.push(message); } });
   await record(denial);
   assert.deepEqual(warnings, ["Hub Access denial audit persistence failed."]);
+});
+
+test("capacity drops increment only the fixed aggregate counter", async () => {
+  const before = getBestEffortAuditAccounting();
+  const completion = deferred();
+  const record = createBoundedAccessDenialAuditWriter(async () => completion.promise, {
+    waitMs: 1, maxPending: 1, warn: () => {}
+  });
+  await Promise.all([record(denial), record(denial), record(denial)]);
+  assert.equal(getBestEffortAuditAccounting().drops, before.drops + 2);
+  completion.resolve();
+  await delay(0);
 });

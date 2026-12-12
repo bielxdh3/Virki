@@ -3,7 +3,7 @@
 import type { startAuthentication as startAuthenticationType } from "@simplewebauthn/browser";
 import { useActionState, useEffect, useState } from "react";
 
-export type RecoveryProof = "EMAIL" | "TOTP" | "PASSKEY";
+export type RecoveryProof = "EMAIL" | "TOTP" | "PASSKEY" | "RECOVERY_CODE";
 export type RecoveryProofActionState = { status: "idle" | "error" | "verified" };
 export type RecoveryPasskeyStartState =
   | { status: "ready"; options: Parameters<typeof startAuthenticationType>[0]["optionsJSON"] }
@@ -12,7 +12,7 @@ export type RecoveryPasskeyStartState =
 const initialState: RecoveryProofActionState = { status: "idle" };
 
 export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredProofs, verifiedProofs, needsAdminReview, adminReviewed,
-  verifyEmailAction, verifyTotpAction, startPasskeyAction, verifyPasskeyAction }: {
+  verifyEmailAction, verifyTotpAction, verifyRecoveryCodeAction, startPasskeyAction, verifyPasskeyAction }: {
   csrf: string;
   csrfFieldName: string;
   requestId: string;
@@ -22,6 +22,7 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
   adminReviewed: boolean;
   verifyEmailAction: (_state: RecoveryProofActionState, formData: FormData) => Promise<RecoveryProofActionState>;
   verifyTotpAction: (_state: RecoveryProofActionState, formData: FormData) => Promise<RecoveryProofActionState>;
+  verifyRecoveryCodeAction: (_state: RecoveryProofActionState, formData: FormData) => Promise<RecoveryProofActionState>;
   startPasskeyAction: (formData: FormData) => Promise<RecoveryPasskeyStartState>;
   verifyPasskeyAction: (formData: FormData) => Promise<RecoveryProofActionState>;
 }) {
@@ -38,6 +39,10 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
       description="Informe o código atual do aplicativo autenticador."
       action={verifyTotpAction} csrf={csrf} csrfFieldName={csrfFieldName} requestId={requestId}
     /> : null}
+    {requiredProofs.includes("RECOVERY_CODE") ? <RecoveryLongCodeProof
+      verified={verifiedProofs.includes("RECOVERY_CODE")} csrf={csrf} csrfFieldName={csrfFieldName} requestId={requestId}
+      action={verifyRecoveryCodeAction}
+    /> : null}
     {requiredProofs.includes("PASSKEY") ? <RecoveryPasskeyProof
       verified={verifiedProofs.includes("PASSKEY")} csrf={csrf} csrfFieldName={csrfFieldName} requestId={requestId}
       supportsLegacyKey={requiredProofs.includes("EMAIL") || requiredProofs.includes("TOTP")}
@@ -50,6 +55,28 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
     </p> : null}
     {allVerified && (!needsAdminReview || adminReviewed) ? <p role="status">Fatores confirmados. Continue com a etapa de definição da nova senha.</p> : null}
   </section>;
+}
+
+function RecoveryLongCodeProof({ verified, csrf, csrfFieldName, requestId, action }: {
+  verified: boolean;
+  csrf: string;
+  csrfFieldName: string;
+  requestId: string;
+  action: (_state: RecoveryProofActionState, formData: FormData) => Promise<RecoveryProofActionState>;
+}) {
+  const [state, submit, pending] = useActionState(action, initialState);
+  useEffect(() => { if (state.status === "verified") window.location.reload(); }, [state.status]);
+  return <div className="form-stack" aria-label="Recovery code / CÃ³digo de recuperaÃ§Ã£o">
+    <h2>Recovery code / CÃ³digo de recuperaÃ§Ã£o</h2>
+    {verified ? <p role="status">Confirmed / Confirmado.</p> : <form className="form-stack" action={submit}>
+      <input type="hidden" name={csrfFieldName} value={csrf} />
+      <input type="hidden" name="requestId" value={requestId} />
+      <p className="muted">Enter one unused code saved when you enrolled TOTP. / Informe um cÃ³digo nÃ£o utilizado salvo ao ativar o autenticador.</p>
+      {state.status === "error" ? <p className="form-error" role="alert">The recovery code could not be verified. / NÃ£o foi possÃ­vel validar o cÃ³digo.</p> : null}
+      <label>Recovery code / CÃ³digo de recuperaÃ§Ã£o<input type="text" name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern="[A-Fa-f0-9-\s]{18,32}" minLength={18} maxLength={32} required disabled={pending} /></label>
+      <button className="button-primary" disabled={pending} type="submit">{pending ? "Verifying / Validando" : "Confirm / Confirmar"}</button>
+    </form>}
+  </div>;
 }
 
 function RecoveryCodeProof({ title, description, verified, action, csrf, csrfFieldName, requestId }: {

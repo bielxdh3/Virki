@@ -9,6 +9,7 @@ import { hashSessionToken, SESSION_COOKIE_NAME } from "./index";
 import { integrationOptions, createTestUser } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
 import { createSessionCsrfTokenFor } from "../../../apps/hub/src/lib/session-csrf";
+import { createTotpSecret } from "./security";
 
 Object.assign(globalThis, { AsyncLocalStorage, React });
 after(() => prisma.$disconnect());
@@ -36,17 +37,17 @@ test("ADMIN bulk revoke denies an actor who expires during target-row UPDATE loc
   process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
   process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false"; // disposable local test only
   try {
-    const admin = await createTestUser({ role: "ADMIN", label: "admin-stale-revoke" });
-    const otherAdmin = await createTestUser({ role: "ADMIN", label: "admin-stale-foreign" });
+    const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-stale-revoke" });
+    const otherAdmin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-stale-foreign" });
     const token = randomBytes(32).toString("base64url");
     const current = await prisma.session.create({
-      data: { userId: admin.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 60_000) }
+      data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
     const victim = await prisma.session.create({
       data: { userId: admin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), expiresAt: new Date(Date.now() + 60_000) }
     });
     const foreign = await prisma.session.create({
-      data: { userId: otherAdmin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), expiresAt: new Date(Date.now() + 60_000) }
+      data: { userId: otherAdmin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));
@@ -121,9 +122,9 @@ test("ADMIN bulk revoke rejects a session revoked by another transaction before 
   process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
   process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false";
   try {
-    const admin = await createTestUser({ role: "ADMIN", label: "admin-revoke-race" });
+    const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-revoke-race" });
     const token = randomBytes(32).toString("base64url");
-    const current = await prisma.session.create({ data: { userId: admin.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 60_000) } });
+    const current = await prisma.session.create({ data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) } });
     const other = await prisma.session.create({ data: { userId: admin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), expiresAt: new Date(Date.now() + 60_000) } });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));

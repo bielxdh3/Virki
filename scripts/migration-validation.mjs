@@ -15,6 +15,7 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const migrationsRoot = path.join(repositoryRoot, "packages", "database", "prisma", "migrations");
 const baselineName = "0_init";
 const transitionName = "20260922090000_total_identity_security_rebaseline";
+const recoveryProofMigrationName = "20261210170000_recovery_proof_and_email_hold";
 const databaseName = "virki_migration_validation";
 const databaseUser = "virki_validation";
 const databasePassword = randomBytes(32).toString("hex");
@@ -36,6 +37,7 @@ try {
   const legacyDirectories = transitionPlan ? migrationDirectories.filter((name) => name !== transitionName) : [];
   if (transitionPlan) assert.equal(legacyDirectories.length, 14, "Expected the production's fourteen applied migrations before transition.");
   const additiveDirectories = baselinePlan ? migrationDirectories.filter((name) => name !== baselineName) : [];
+  if (baselinePlan) assert.ok(additiveDirectories.includes(recoveryProofMigrationName), "Expected the recovery-proof and email-hold migration in the additive plan.");
 
   temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "virki-migration-validation-"));
   const dockerConfigDirectory = path.join(temporaryDirectory, "docker-config");
@@ -74,7 +76,15 @@ try {
       assert.equal(await client.deviceChallenge.count(), 3, "Expected every challenge fixture to exist before the additive migration.");
       assert.equal(await client.accountRecoveryRequest.count(), 3, "Expected every recovery request fixture to exist before the additive migration.");
 
-      for (const migration of additiveDirectories) {
+      const earlierAdditiveDirectories = additiveDirectories.filter((name) => name < recoveryProofMigrationName);
+      const recoveryAndLaterDirectories = additiveDirectories.filter((name) => name >= recoveryProofMigrationName);
+      for (const migration of earlierAdditiveDirectories) {
+        await cp(path.join(migrationsRoot, migration), path.join(temporaryMigrationsDirectory, migration), { recursive: true });
+      }
+      await deployMigrations(schemaPath, databaseUrl);
+      runSql(seedRecoveryProofPolicyFixtures());
+      assert.equal(await client.accountRecoveryRequest.count(), 6, "Expected legacy and focused recovery policy fixtures before the proof migration.");
+      for (const migration of recoveryAndLaterDirectories) {
         await cp(path.join(migrationsRoot, migration), path.join(temporaryMigrationsDirectory, migration), { recursive: true });
       }
       await deployMigrations(schemaPath, databaseUrl);
@@ -203,6 +213,10 @@ async function verifyMigrationTransformations() {
   const requestKeys = {
     "validation-recovery-normalized": "recovery-key-normalized-fixture",
     "validation-recovery-fallback": "recovery-key-fallback-fixture",
+    "validation-recovery-email-only": "email-only-recovery-key-fixture",
+    "validation-recovery-email-admin": "email-admin-recovery-key-fixture",
+    "validation-recovery-no-proof": "no-proof-recovery-key-fixture",
+    "validation-reviewed-recovery": "reviewed-recovery-key-fixture",
   };
   const recoveryRequests = await client.accountRecoveryRequest.findMany({
     where: { id: { in: Object.keys(requestKeys) } },
@@ -213,14 +227,24 @@ async function verifyMigrationTransformations() {
       emailAddressHash: true,
       userId: true,
       status: true,
+      purpose: true,
+      recoveryProofs: true,
+      recoveryAdminReview: true,
+      expiresAt: true,
       user: { select: { email: true, emailNormalized: true } },
     },
   });
-  assert.equal(await client.accountRecoveryRequest.count(), 3, "Migration must preserve all account recovery request rows.");
-  assert.deepEqual(recoveryRequests.map(({ id, userId, status }) => ({ id, userId, status })), [
-    { id: "validation-recovery-fallback", userId: "validation-recovery-fallback-user", status: "APPROVED" },
-    { id: "validation-recovery-normalized", userId: "validation-recovery-normalized-user", status: "PENDING" },
-  ], "Migration must preserve recovery request identity and status.");
+  assert.equal(await client.accountRecoveryRequest.count(), 6, "Migration must preserve every account recovery request row.");
+  assert.deepEqual(recoveryRequests.map(({ id, status, purpose, recoveryProofs, recoveryAdminReview, expiresAt }) => ({
+    id, status, purpose, recoveryProofs, recoveryAdminReview, expiresAt: expiresAt.toISOString()
+  })), [
+    { id: "validation-recovery-email-admin", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: ["EMAIL"], recoveryAdminReview: true, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-email-only", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: ["EMAIL"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-fallback", status: "APPROVED", purpose: "RECOVERY", recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-no-proof", status: "EXPIRED", purpose: "RECOVERY", recoveryProofs: [], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-recovery-normalized", status: "PENDING", purpose: "RECOVERY", recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false, expiresAt: "2030-01-02T03:04:05.000Z" },
+    { id: "validation-reviewed-recovery", status: "APPROVED", purpose: "INVITATION", recoveryProofs: [], recoveryAdminReview: true, expiresAt: "2030-01-02T03:04:05.000Z" },
+  ], "Migration must expire only requests without an independent recovery proof while preserving purpose, status and expiry on eligible requests.");
   for (const request of recoveryRequests) {
     assert.equal(request.requestKeyHash, sha256(requestKeys[request.id]), "Migration must hash each recovery request key without changing its row identity.");
     const email = request.user.emailNormalized ?? request.user.email;
@@ -463,6 +487,36 @@ INSERT INTO "AccountRecoveryRequest" ("id", "requestKey", "userId", "emailChalle
   ('validation-recovery-fallback', 'recovery-key-fallback-fixture', 'validation-recovery-fallback-user', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
   ('validation-reviewed-recovery', 'reviewed-recovery-key-fixture', 'validation-email-null', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 UPDATE "AccountRecoveryRequest" SET "reviewedByUserId" = 'validation-recovery-normalized-user' WHERE "id" = 'validation-reviewed-recovery';
+COMMIT;
+`;
+}
+
+function seedRecoveryProofPolicyFixtures() {
+  const expiresAt = "TIMESTAMP '2030-01-02 03:04:05'";
+  return `
+BEGIN;
+UPDATE "AccountRecoveryRequest"
+SET "recoveryProofs" = ARRAY['RECOVERY_CODE']::TEXT[],
+    "recoveryRole" = 'USER'::"UserRole",
+    "recoveryAdminReview" = FALSE,
+    "purpose" = 'RECOVERY'::"RecoveryRequestPurpose",
+    "expiresAt" = ${expiresAt}
+WHERE "id" IN ('validation-recovery-normalized', 'validation-recovery-fallback');
+UPDATE "AccountRecoveryRequest"
+SET "recoveryProofs" = ARRAY[]::TEXT[],
+    "recoveryRole" = NULL,
+    "recoveryAdminReview" = TRUE,
+    "purpose" = 'INVITATION'::"RecoveryRequestPurpose",
+    "expiresAt" = ${expiresAt}
+WHERE "id" = 'validation-reviewed-recovery';
+INSERT INTO "AccountRecoveryRequest" (
+  "id", "requestKeyHash", "emailAddressHash", "userId", "emailChallengeHash",
+  "recoveryProofs", "recoveryRole", "recoveryAdminReview", "recoveryBrowserHash",
+  "status", "purpose", "expiresAt", "createdAt", "updatedAt"
+) VALUES
+  ('validation-recovery-email-admin', '${sha256("email-admin-recovery-key-fixture")}', '${sha256("primary@validation.invalid")}', 'validation-recovery-normalized-user', 'fixture-email-challenge-hash', ARRAY['EMAIL']::TEXT[], 'USER'::"UserRole", TRUE, '${sha256("email-admin-browser-fixture")}', 'PENDING'::"RecoveryRequestStatus", 'RECOVERY'::"RecoveryRequestPurpose", ${expiresAt}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-recovery-email-only', '${sha256("email-only-recovery-key-fixture")}', '${sha256("primary@validation.invalid")}', 'validation-recovery-normalized-user', 'fixture-email-challenge-hash', ARRAY['EMAIL']::TEXT[], 'USER'::"UserRole", FALSE, '${sha256("email-only-browser-fixture")}', 'APPROVED'::"RecoveryRequestStatus", 'RECOVERY'::"RecoveryRequestPurpose", ${expiresAt}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-recovery-no-proof', '${sha256("no-proof-recovery-key-fixture")}', '${sha256("primary@validation.invalid")}', 'validation-recovery-normalized-user', 'fixture-email-challenge-hash', ARRAY[]::TEXT[], 'USER'::"UserRole", FALSE, '${sha256("no-proof-browser-fixture")}', 'APPROVED'::"RecoveryRequestStatus", 'RECOVERY'::"RecoveryRequestPurpose", ${expiresAt}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 COMMIT;
 `;
 }

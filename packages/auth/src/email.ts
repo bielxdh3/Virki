@@ -17,7 +17,8 @@ export type EmailMessageKind =
   | "ACCOUNT_INVITATION"
   | "ACCOUNT_ACTIVATED"
   | "RECOVERY_EMAIL_REBIND"
-  | "RECOVERY_EMAIL_REBIND_NOTICE";
+  | "RECOVERY_EMAIL_REBIND_NOTICE"
+  | "RECOVERY_EMAIL_CHANGE_CANCEL";
 const EMAIL_OUTBOX_PAYLOAD_VERSION = 1;
 const EMAIL_OUTBOX_KEY_BYTES = 32;
 const MAX_EMAIL_ATTEMPTS = 5;
@@ -330,20 +331,26 @@ export function renderEmailMessage(
     ACCOUNT_ACTIVATED: { "pt-BR": "Conta ativada", en: "Account activated" },
     RECOVERY_EMAIL_REBIND: { "pt-BR": "Confirme seu novo e-mail", en: "Verify your new email" },
     RECOVERY_EMAIL_REBIND_NOTICE: { "pt-BR": "E-mail da conta alterado", en: "Account email changed" },
+    RECOVERY_EMAIL_CHANGE_CANCEL: { "pt-BR": "Confirme a troca de e-mail da conta", en: "Review an account email change" },
   };
   const greeting = payload.displayName ? `${payload.displayName},` : "Virki,";
   const action = payload.actionUrl ? `\n${payload.actionUrl}` : "";
   const code = payload.code ? `\nCódigo: ${payload.code}` : "";
 
   const accountActivated = kind === "ACCOUNT_ACTIVATED";
+  const emailChangeCancellation = kind === "RECOVERY_EMAIL_CHANGE_CANCEL";
   const subject = subjectByKind[kind][locale];
 
   return {
     to: payload.recipientEmail ?? "",
     subject,
-    text: `${greeting}\n${accountActivated
-      ? locale === "pt-BR" ? "Sua conta no Virki foi ativada." : "Your Virki account is active."
-      : subject}${code}${action}`
+    text: `${greeting}\n${emailChangeCancellation
+      ? locale === "pt-BR"
+        ? "Uma troca de e-mail foi solicitada depois da recuperação da conta. Se não foi você, cancele por este link de uso único antes do prazo de espera."
+        : "An email change was requested after account recovery. If this was not you, cancel it with this one-use link before the waiting period ends."
+      : accountActivated
+        ? locale === "pt-BR" ? "Sua conta no Virki foi ativada." : "Your Virki account is active."
+        : subject}${code}${action}`
   };
 }
 

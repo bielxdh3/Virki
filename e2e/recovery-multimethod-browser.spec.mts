@@ -8,6 +8,7 @@ import { hashAuditIdentifier } from "@virki/auth/audit";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, DEVICE_COOKIE_NAME } from "@virki/auth/security";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 // @ts-expect-error This reviewed JS guard has no separate type declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
@@ -59,6 +60,35 @@ async function requireFixture(): Promise<{ fixture: Fixture; database: PrismaCli
         typeof (actor as Actor).email !== "string") throw new Error("Invalid E2E account fixture.");
   }
   return { fixture: value as Fixture, database: new PrismaClient({ datasources: { db: { url: e2eDatabaseUrl } } }) };
+}
+
+async function expectPendingRecoveryEmailChange(database: PrismaClient, userId: string,
+  oldEmail: string, replacementEmail: string) {
+  const pending = await database.recoveryEmailChange.findFirstOrThrow({
+    where: { userId, cancelledAt: null, finalizedAt: null },
+    select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, createdAt: true, cancellationTokenHash: true }
+  });
+  expect(pending.newEmail).toBe(replacementEmail);
+  expect(pending.newEmailVerifiedAt).toBeInstanceOf(Date);
+  expect(pending.holdUntil.getTime()).toBeGreaterThan(Date.now());
+  expect(pending.cancellationTokenHash).toBeTruthy();
+  const delaySetting = await database.user.findUniqueOrThrow({
+    where: { id: userId }, select: { recoveryEmailChangeDelayHours: true }
+  });
+  expect(pending.holdUntil.getTime() - pending.createdAt.getTime())
+    .toBe(delaySetting.recoveryEmailChangeDelayHours * 60 * 60 * 1000);
+  const cancellationNotice = await database.emailOutboxMessage.findFirstOrThrow({
+    where: {
+      idempotencyKey: `recovery-email-change-cancel:${pending.id}`,
+      recipientEmail: oldEmail,
+      kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    }, select: { payload: true }
+  });
+  const cancellationUrl = new URL(decryptEmailPayload(cancellationNotice.payload).actionUrl ?? "");
+  expect(cancellationUrl.origin).toBe(portalUrl);
+  expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+  expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
+  return pending;
 }
 
 async function openRecovery(browser: Browser, surface: "portal" | "hub") {
@@ -722,7 +752,10 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
           await expect(completionPage).toHaveURL(portalUrl + "/account/security?recovered=password", { timeout: 25_000 });
           const recovered = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
           expect(await verifyPassword(recovered.passwordHash ?? "", winningPassword)).toBe(true);
-          expect(recovered.emailNormalized).toBe(replacementEmail ?? ownerEmail);
+          expect(recovered.emailNormalized).toBe(ownerEmail);
+          if (replacementEmail) {
+            await expectPendingRecoveryEmailChange(database, owner.id, ownerEmail, replacementEmail);
+          }
           winnerPasswordHash = recovered.passwordHash;
           consumed = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
           expect(consumed.status).toBe("CONSUMED");
@@ -791,7 +824,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
         expect(await verifyPassword(unchanged.passwordHash ?? "", winningPassword)).toBe(true);
         expect(await verifyPassword(unchanged.passwordHash ?? "", rejectedPassword)).toBe(false);
         expect(unchanged.passwordHash, "replayed completion must not even rehash the winning password").toBe(winnerPasswordHash);
-        expect(unchanged.emailNormalized).toBe(replacementEmail ?? ownerEmail);
+        expect(unchanged.emailNormalized).toBe(ownerEmail);
         const replayedRequest = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
         expect(replayedRequest.status).toBe("CONSUMED");
         expect(replayedRequest.bootstrapSessionId).toBe(consumed.bootstrapSessionId);
@@ -831,7 +864,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
   });
 }
 
-test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, replacement inbox and fresh normal login", async ({ browser }) => {
+test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pending email hold and fresh normal login", async ({ browser }) => {
   test.skip(!mandatoryPasskeyRecovery && !physicalPasskeyEnabled,
     "Physical USER PASSKEY_ADMIN recovery requires VIRKI_E2E_PASSKEYS=true.");
   test.setTimeout(180_000);
@@ -839,7 +872,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     throw new Error("USER PASSKEY_ADMIN requires the explicit non-production Portal RP WebAuthn gate.");
   }
   const { database, fixture } = await requireFixture();
-  const reviewer = fixture.recoveryReviewer as Actor & { password?: string; administrativePassword?: string };
+  const reviewer = fixture.recoveryReviewer as Actor & { password?: string; administrativePassword?: string; totpSecret?: string };
   const contexts: BrowserContext[] = [];
   const newContext = async () => {
     const context = await browser.newContext();
@@ -855,9 +888,10 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
   let cdp: Awaited<ReturnType<BrowserContext["newCDPSession"]>> | undefined;
   let authenticatorId: string | undefined;
 
-  // Both actors log in through their real password + email-MFA browser flow;
+  // Both actors log in through their real password + second-factor browser flow;
   // a database-created reviewer session would not prove independent login.
-  async function signInWithEmailMfa(page: Page, origin: string, path: string, email: string, password: string) {
+  async function signInWithMfa(page: Page, origin: string, path: string, email: string, password: string,
+    totp?: { userId: string; secret: string }) {
     const loginDocument = await page.goto(origin + path);
     expect(loginDocument?.status()).toBe(200);
     await expect(page).toHaveURL(origin + "/login?returnTo=" + encodeURIComponent(path));
@@ -880,7 +914,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     const location = new URL(post.headers()["location"] ?? "/", origin);
     expect(location.origin).toBe(origin);
     expect(location.pathname).toBe("/login/verify");
-    expect(location.searchParams.get("factor")).toBe("email");
+    expect(location.searchParams.get("factor")).toBe(totp ? "totp" : "email");
     expect(location.searchParams.get("ceremony")).toBeTruthy();
     const issued = (await post.headersArray()).some(header => header.name.toLowerCase() === "set-cookie" &&
       header.value.startsWith(DEVICE_COOKIE_NAME + "="));
@@ -893,12 +927,21 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     await expect(page).toHaveURL(location.href);
     await expect(page.getByLabel("Código", { exact: true })).toBeVisible();
     const ceremony = new URL(page.url()).searchParams.get("ceremony")!;
-    const emailProof = await database.emailOutboxMessage.findFirst({ where: {
-      recipientEmail: email, idempotencyKey: `security-ceremony:${ceremony}`,
-      kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
-    }, select: { payload: true } });
-    expect(emailProof, "real login must issue an email MFA challenge").not.toBeNull();
-    const code = decryptEmailPayload(emailProof!.payload).code;
+    let code: string;
+    if (totp) {
+      const factor = await database.totpFactor.findUniqueOrThrow({
+        where: { userId: totp.userId }, select: { status: true, lastUsedStep: true }
+      });
+      expect(factor.status).toBe("ACTIVE");
+      code = await freshTotpCode(totp.secret, factor.lastUsedStep);
+    } else {
+      const emailProof = await database.emailOutboxMessage.findFirst({ where: {
+        recipientEmail: email, idempotencyKey: `security-ceremony:${ceremony}`,
+        kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
+      }, select: { payload: true } });
+      expect(emailProof, "real login must issue an email MFA challenge").not.toBeNull();
+      code = decryptEmailPayload(emailProof!.payload).code!;
+    }
     expect(code).toMatch(/^\d{6}$/u);
     await page.getByLabel("Código", { exact: true }).fill(code!);
     await page.getByRole("button", { name: "Continuar", exact: true }).click();
@@ -909,6 +952,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
   try {
     expect(typeof reviewer.password).toBe("string");
     expect(typeof reviewer.administrativePassword).toBe("string");
+    expect(typeof reviewer.totpSecret).toBe("string");
     expect(await database.user.findUniqueOrThrow({ where: { id: reviewer.id }, select: {
       role: true, isActive: true, accountStatus: true
     } })).toMatchObject({ role: "ADMIN", isActive: true, accountStatus: "ACTIVE" });
@@ -997,7 +1041,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     expect(await reviewerContext.cookies(hubUrl), "reviewer must start in a genuinely new browser context").toEqual([]);
     const reviewerPage = await reviewerContext.newPage();
     await addCloudflareAccessHeader(reviewerPage, { hubOnlyBrowserRedirects: true });
-    await signInWithEmailMfa(reviewerPage, hubUrl, "/admin/security", reviewer.email, reviewer.password!);
+    await signInWithMfa(reviewerPage, hubUrl, "/admin/security", reviewer.email, reviewer.password!, {
+      userId: reviewer.id, secret: reviewer.totpSecret!
+    });
     await expect(reviewerPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
     await expect(reviewerPage.locator("article.list-row").filter({ hasText: ownerEmail }),
       "an unproven passkey must not enter the reviewer queue").toHaveCount(0);
@@ -1072,12 +1118,12 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     const elevation = reviewerPage.locator("section.surface").filter({
       has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
     });
-    const elevationForm = elevation.locator("form").first();
+    const elevationForm = elevation.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
     await elevationForm.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
     await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password!);
     await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(reviewer.administrativePassword!);
     await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verify = elevation.locator("form").nth(1);
+    const verify = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationKey = await verify.locator('input[name="requestKey"]').inputValue();
     const elevationMessage = await database.emailOutboxMessage.findFirst({ where: {
@@ -1228,10 +1274,11 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     await recoveryPage.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
     await expect(recoveryPage).toHaveURL(`${portalUrl}/account/security?recovered=password`, { timeout: 25_000 });
     changed = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
-    expect(changed.email).toBe(replacementEmail);
-    expect(changed.emailNormalized).toBe(replacementEmail);
+    expect(changed.email).toBe(ownerEmail);
+    expect(changed.emailNormalized).toBe(ownerEmail);
     expect(await verifyPassword(changed.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(changed.passwordHash ?? "", oldPassword)).toBe(false);
+    await expectPendingRecoveryEmailChange(database, owner.id, ownerEmail, replacementEmail);
     expect(changed.secondFactorMethod).toBe("EMAIL");
     expect((await database.passkeyCredential.findUniqueOrThrow({ where: { id: credential.id } })).revokedAt).not.toBeNull();
     consumed = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
@@ -1283,7 +1330,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
 
     const freshContext = await newContext();
     const freshPage = await freshContext.newPage();
-    await signInWithEmailMfa(freshPage, portalUrl, "/account/security", replacementEmail, newPassword);
+    await signInWithMfa(freshPage, portalUrl, "/account/security", ownerEmail, newPassword);
     await expect(freshPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
     const freshCookie = (await freshContext.cookies(portalUrl))
       .find((cookie) => cookie.name === sessionCookieName && Boolean(cookie.value));
@@ -1557,7 +1604,7 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
         await real.context.addCookies([{
           name: names[2], url: portalUrl,
           value: damage === "malformed" ? "bad-intent"
-            : damage === "wrong-method" ? `${originalId}.EMAIL_ADMIN`
+            : damage === "wrong-method" ? `${originalId}.TOTP_ADMIN`
               : `${randomBytes(32).toString("base64url")}.TOTP_EMAIL`,
           httpOnly: true, secure: productionMode, sameSite: "Lax"
         }]);
@@ -1752,9 +1799,9 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
   }
 });
 
-test("USER legacy GET delayed across modern TOTP proof must never replace the browser-bound pair", async ({ browser }) => {
+test("USER invitation GET delayed across modern TOTP proof must never replace the browser-bound pair", async ({ browser }) => {
   test.setTimeout(120_000);
-  const { database } = await requireFixture();
+  const { fixture, database } = await requireFixture();
   const modernEmail = `${randomUUID()}.legacy-race-modern@e2e.invalid`;
   const legacyEmail = `${randomUUID()}.legacy-race-old@e2e.invalid`;
   const contexts: BrowserContext[] = [];
@@ -1774,17 +1821,19 @@ test("USER legacy GET delayed across modern TOTP proof must never replace the br
       }, select: { id: true } }),
       database.user.create({ data: {
         email: legacyEmail, emailNormalized: legacyEmail, displayName: "Late legacy GET old test",
-        passwordHash: await hashPassword(randomBytes(24).toString("base64url")),
-        role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date()
+        passwordHash: null,
+        role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null
       }, select: { id: true } })
     ]);
     modernUserId = modern.id;
     legacyUserId = legacyUser.id;
     const legacyKey = randomBytes(24).toString("base64url");
+    const approvedAt = new Date();
     const legacy = await database.accountRecoveryRequest.create({ data: {
       userId: legacyUser.id, requestKeyHash: hashRecoveryRequestKey(legacyKey),
       emailAddressHash: hashEmailAddress(legacyEmail), emailChallengeHash: hashSecurityCode("123456"),
-      purpose: "RECOVERY", expiresAt: new Date(Date.now() + 30 * 60_000)
+      purpose: "INVITATION", status: "APPROVED", approvedAt, reviewedByUserId: fixture.recoveryReviewer.id,
+      expiresAt: new Date(Date.now() + 30 * 60_000)
     }, select: { id: true } });
 
     const oldTab = await openRecovery(browser, "portal");
@@ -1824,7 +1873,7 @@ test("USER legacy GET delayed across modern TOTP proof must never replace the br
       const after = await oldTab.context.cookies(portalUrl);
       for (const cookie of before) {
         expect(after.find(c => c.name === cookie.name)?.value === cookie.value,
-          "late legacy GET response must not overwrite the proven modern bearer pair").toBe(true);
+          "late invitation GET response must not overwrite the proven modern bearer pair").toBe(true);
         expect(after.find(c => c.name === cookie.name)?.expires).toBe(cookie.expires);
       }
     } finally { releaseLegacy(); }
@@ -1844,9 +1893,9 @@ test("USER legacy GET delayed across modern TOTP proof must never replace the br
   }
 });
 
-test("USER modern proven recovery survives legacy link GET and POST until explicit switch", async ({ browser }) => {
+test("USER modern proven recovery survives invitation link GET and POST until explicit switch", async ({ browser }) => {
   test.setTimeout(120_000);
-  const { database } = await requireFixture();
+  const { fixture, database } = await requireFixture();
   const contexts: BrowserContext[] = [];
   const modernEmail = `${randomUUID()}.modern-open@e2e.invalid`;
   const legacyEmail = `${randomUUID()}.legacy-open@e2e.invalid`;
@@ -1865,17 +1914,19 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
       }, select: { id: true } }),
       database.user.create({ data: {
         email: legacyEmail, emailNormalized: legacyEmail, displayName: "Owned legacy link fixture",
-        passwordHash: await hashPassword(randomBytes(24).toString("base64url")),
-        role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date()
+        passwordHash: null,
+        role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null
       }, select: { id: true } })
     ]);
     modernUserId = modernUser.id;
     legacyUserId = legacyUser.id;
     const legacyKey = randomBytes(24).toString("base64url");
+    const approvedAt = new Date();
     const legacy = await database.accountRecoveryRequest.create({ data: {
       userId: legacyUserId, requestKeyHash: hashRecoveryRequestKey(legacyKey),
       emailAddressHash: hashEmailAddress(legacyEmail),
-      emailChallengeHash: hashSecurityCode("123456"), purpose: "RECOVERY",
+      emailChallengeHash: hashSecurityCode("123456"), purpose: "INVITATION", status: "APPROVED",
+      approvedAt, reviewedByUserId: fixture.recoveryReviewer.id,
       expiresAt: new Date(Date.now() + 30 * 60_000)
     }, select: { id: true } });
     const real = await openRecovery(browser, "portal");
@@ -1905,7 +1956,7 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
     const getResponse = await real.page.goto(`${portalUrl}/recover/open?request=${encodeURIComponent(legacyKey)}`);
     expect(getResponse?.status()).toBe(200);
     await expect(real.page).toHaveURL(new RegExp(`/recover\\?requestId=${legacy.id}&switch=1$`));
-    await expect(real.page.getByRole("button", { name: "Continuar com este link" })).toBeVisible();
+    await expect(real.page.getByRole("button", { name: "Continuar ativação" })).toBeVisible();
     await checkOriginal();
     await real.page.goto(`${portalUrl}/recover?request=${encodeURIComponent(legacyKey)}`);
     await real.page.getByRole("button", { name: "Continuar recuperação" }).click();
@@ -1941,9 +1992,9 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
     contexts.push(fresh.context);
     await fresh.page.goto(`${portalUrl}/recover/open?request=${encodeURIComponent(legacyKey)}`);
     await expect(fresh.page).toHaveURL(`${portalUrl}/recover?requestId=${legacy.id}&switch=1`);
-    await expect(fresh.page.getByRole("button", { name: "Continuar com este link" })).toBeVisible();
+    await expect(fresh.page.getByRole("button", { name: "Continuar ativação" })).toBeVisible();
     expect((await fresh.context.cookies(portalUrl)).find(cookie => cookie.name === names[0])?.value ?? "").toBe("");
-    await fresh.page.getByRole("button", { name: "Continuar com este link" }).click();
+    await fresh.page.getByRole("button", { name: "Continuar ativação" }).click();
     await expect.poll(async () => (await fresh.context.cookies(portalUrl)).find(cookie => cookie.name === names[0])?.value)
       .toBe(legacyKey);
     const adopted = await fresh.context.cookies(portalUrl);
@@ -1963,10 +2014,10 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
     await expect(real.page.getByText("Confirmações concluídas.", { exact: false })).toBeVisible();
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: modernId } })).status).toBe("APPROVED");
     await real.page.goto(`${portalUrl}/recover?requestId=${legacy.id}&switch=1`);
-    await expect(real.page.getByRole("button", { name: "Continuar com este link" })).toBeVisible();
+    await expect(real.page.getByRole("button", { name: "Continuar ativação" })).toBeVisible();
     const explicitPost = real.page.waitForResponse(response => response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/recover" && Boolean(response.request().headers()["next-action"]));
-    await real.page.getByRole("button", { name: "Continuar com este link" }).click();
+    await real.page.getByRole("button", { name: "Continuar ativação" }).click();
     const explicitResponse = await explicitPost;
     expect(explicitResponse.status()).toBeGreaterThanOrEqual(200);
     expect(explicitResponse.status()).toBeLessThan(400);
@@ -1983,9 +2034,9 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
     }, { timeout: 15_000 }).toEqual({ pathname: "/recover", legacyId: true, hasError: false });
     // A Next RSC refresh may preserve the harmless switch=1 query while
     // unmounting the client form; the durable oracle is the new cookie and
-    // the genuinely usable legacy proof screen.
-    await expect(real.page.getByLabel("Código de verificação", { exact: true })).toBeVisible({ timeout: 15_000 });
-    await expect(real.page.getByRole("button", { name: "Continuar com este link" })).toHaveCount(0);
+    // the genuinely usable invitation activation screen.
+    await expect(real.page.getByLabel("Criar senha", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(real.page.getByRole("button", { name: "Continuar ativação" })).toHaveCount(0);
     const switched = await real.context.cookies(portalUrl);
     expect(switched.find(cookie => cookie.name === names[0])?.value).toBe(legacyKey);
     expect(switched.find(cookie => cookie.name === names[1])?.value ?? "").toBe("");
@@ -2009,11 +2060,11 @@ test("USER modern proven recovery survives legacy link GET and POST until explic
   }
 });
 
-for (const role of ["USER", "ADMIN"] as const) {
-  test(`${role} two-tab delayed modern start cannot overwrite explicitly adopted legacy recovery`, async ({ browser }) => {
+for (const role of ["USER"] as const) {
+  test(`${role} two-tab delayed modern start cannot overwrite an explicitly adopted invitation`, async ({ browser }) => {
     test.setTimeout(150_000);
     const { fixture, database } = await requireFixture();
-    const base = role === "USER" ? portalUrl : hubUrl;
+    const base = portalUrl;
     const modernEmail = `${randomUUID()}.lock-modern@e2e.invalid`;
     const legacyEmail = `${randomUUID()}.lock-legacy@e2e.invalid`;
     const legacyKey = randomBytes(24).toString("base64url");
@@ -2036,17 +2087,18 @@ for (const role of ["USER", "ADMIN"] as const) {
         }, select: { id: true } }),
         database.user.create({ data: {
           email: legacyEmail, emailNormalized: legacyEmail, displayName: "Concurrent approved legacy fixture",
-          passwordHash: await hashPassword(randomBytes(24).toString("base64url")), role,
-          isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date()
+          passwordHash: null, role: "USER",
+          isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null
         }, select: { id: true } })
       ]);
       modernUserId = modern.id;
       legacyUserId = legacyUser.id;
+      const approvedAt = new Date();
       const legacy = await database.accountRecoveryRequest.create({ data: {
-        userId: legacyUserId, purpose: "RECOVERY", status: "APPROVED",
+        userId: legacyUserId, purpose: "INVITATION", status: "APPROVED",
         requestKeyHash: hashRecoveryRequestKey(legacyKey), emailAddressHash: hashEmailAddress(legacyEmail),
-        emailChallengeHash: hashSecurityCode("123456"), emailVerifiedAt: new Date(),
-        approvedAt: new Date(), reviewedByUserId: fixture.recoveryReviewer.id,
+        emailChallengeHash: hashSecurityCode("123456"),
+        approvedAt, reviewedByUserId: fixture.recoveryReviewer.id,
         expiresAt: new Date(Date.now() + 25 * 60_000)
       }, select: { id: true, expiresAt: true, emailVerifiedAt: true, approvedAt: true } });
 
@@ -2056,13 +2108,11 @@ for (const role of ["USER", "ADMIN"] as const) {
       // could bypass while testing the Hub.
       context = await browser.newContext();
       const startTab = await context.newPage();
-      if (role === "ADMIN") await addCloudflareAccessHeader(startTab, { hubOnlyBrowserRedirects: true });
       await startTab.goto(`${base}/recover`);
       const switchTab = await context.newPage();
-      if (role === "ADMIN") await addCloudflareAccessHeader(switchTab, { hubOnlyBrowserRedirects: true });
       await switchTab.goto(`${base}/recover/open?request=${encodeURIComponent(legacyKey)}`);
       await expect(switchTab).toHaveURL(`${base}/recover?requestId=${legacy.id}&switch=1`);
-      await expect(switchTab.getByRole("button", { name: "Continuar com este link" })).toBeVisible();
+      await expect(switchTab.getByRole("button", { name: "Continuar ativação" })).toBeVisible();
       const before = await context.cookies(base);
       const candidate = before.find(cookie => cookie.name === candidateName);
       expect(candidate?.value).toBe(legacyKey);
@@ -2093,11 +2143,6 @@ for (const role of ["USER", "ADMIN"] as const) {
           const host = upstreamUrl.host;
           upstreamUrl.hostname = "127.0.0.1";
           if (!request.postData) throw new Error("Chromium did not supply the multipart Server Action body at the request boundary");
-          const originalAccess = Object.entries(request.headers)
-            .find(([name]) => name.toLowerCase() === "cf-access-jwt-assertion")?.[1];
-          if (role === "ADMIN" && (!originalAccess || originalAccess.split(".").length !== 3)) {
-            throw new Error("The original Chromium ADMIN Server Action did not carry its signed Access assertion");
-          }
           const response = await isolatedTransport!.post(upstreamUrl.href, {
             data: Buffer.from(request.postData, "utf8"),
             headers: { ...request.headers, host },
@@ -2180,7 +2225,7 @@ for (const role of ["USER", "ADMIN"] as const) {
           Boolean(request.headers()["next-action"])) prematureSwitchPosts += 1;
       };
       switchTab.on("request", observeSwitchPost);
-      await switchTab.getByRole("button", { name: "Continuar com este link" }).click({ noWaitAfter: true });
+      await switchTab.getByRole("button", { name: "Continuar ativação" }).click({ noWaitAfter: true });
       let switchWasQueued = false;
       try {
         await expect.poll(() => switchTab.evaluate(async () =>
@@ -2204,10 +2249,10 @@ for (const role of ["USER", "ADMIN"] as const) {
         adopted?.value && adopted.value === upstreamModernKey ? "late-modern-overwrite" :
         adopted?.value ? "unexpected-key" : "missing";
       expect(lastCookieKind,
-        "the last Set-Cookie must be the explicitly adopted legacy key even after the modern response arrives")
+        "the last Set-Cookie must be the explicitly adopted invitation key even after the modern response arrives")
         .toBe("legacy");
       expect({ primary: dispatchHadModernCookie, browser: dispatchHadModernBrowser, intent: dispatchHadModernIntent },
-        "the modern bearer pair and intent must reach Chromium before the queued legacy switch POST")
+        "the modern bearer pair and intent must reach Chromium before the queued invitation switch POST")
         .toEqual({ primary: true, browser: true, intent: true });
       await expect.poll(async () => {
         const current = await context!.cookies(base);
@@ -2220,7 +2265,7 @@ for (const role of ["USER", "ADMIN"] as const) {
       // Explicit adoption restores the original approved DB expiry, never
       // extends it and never truncates it to the candidate's preview TTL.
       expect(Math.abs((adopted?.expires ?? 0) - legacy.expiresAt.getTime() / 1000),
-        "adopted legacy bearer must retain the approved request's original expiry").toBeLessThan(2);
+        "adopted invitation bearer must retain the original expiry").toBeLessThan(2);
       expect(adopted!.expires).toBeGreaterThan(candidate!.expires);
       expect(finalCookies.find(cookie => cookie.name === candidateName)?.value ?? "").toBe("");
       const preserved = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } });
@@ -2229,8 +2274,8 @@ for (const role of ["USER", "ADMIN"] as const) {
       expect(preserved.approvedAt?.getTime()).toBe(legacy.approvedAt?.getTime());
       expect(preserved.expiresAt.getTime()).toBe(legacy.expiresAt.getTime());
       expect(await database.accountRecoveryRequest.count({ where: { userId: modernUserId } })).toBe(1);
-      await expect(switchTab.getByLabel("Nova senha", { exact: true }),
-        "the adopted APPROVED legacy key must still show the authentic password-reset step").toBeVisible();
+      await expect(switchTab.getByLabel("Criar senha", { exact: true }),
+        "the adopted approved invitation must show its account-setup step").toBeVisible();
     } finally {
       releaseStart();
       if (context) await context.close();
@@ -2430,9 +2475,10 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     contexts.push(portal.context);
     await expect(portal.page.getByRole("heading", { level: 1, name: "Recuperar conta" })).toBeVisible();
     await expect(portal.page.getByRole("heading", { name: "Recuperar acesso administrativo" })).toHaveCount(0);
-    for (const method of ["TOTP_EMAIL", "EMAIL_ADMIN", "TOTP_ADMIN"] as const) {
+    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
       await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
     }
+    await expect(portal.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
     for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
       await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
         process.env.VIRKI_E2E_PASSKEYS === "true" ? 1 : 0);
@@ -2441,9 +2487,10 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     const hub = await openRecovery(browser, "hub");
     contexts.push(hub.context);
     await expect(hub.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-    for (const method of ["TOTP_EMAIL", "EMAIL_ADMIN", "TOTP_ADMIN"] as const) {
+    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
       await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
     }
+    await expect(hub.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
     for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
       await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
         process.env.VIRKI_E2E_ADMIN_PASSKEYS === "true" ? 1 : 0);
@@ -2570,14 +2617,13 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
 });
 
 for (const role of ["USER", "ADMIN"] as const) {
-  test(`${role} approved legacy key-only remains usable after unconsented modern POST`, async ({ browser }) => {
+  test(`${role} retired email-only key cannot authorize reset or survive an unconsented restart`, async ({ browser }) => {
     test.setTimeout(120_000);
     const { fixture, database } = await requireFixture();
     const email = `legacy-keyonly-${role.toLowerCase()}-${randomUUID()}@e2e.invalid`;
     const origin = role === "ADMIN" ? hubUrl : portalUrl;
     const key = randomBytes(24).toString("base64url");
     const cookieName = productionMode ? "__Host-virki_recovery" : "virki_recovery_v2";
-    const newPassword = `recovered-legacy-${randomUUID()}-secure-password`;
     let userId: string | undefined;
     let context: BrowserContext | undefined;
     try {
@@ -2586,36 +2632,36 @@ for (const role of ["USER", "ADMIN"] as const) {
         role, passwordHash: await hashPassword(randomBytes(32).toString("base64url")),
         isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date(),
         secondFactorMethod: "EMAIL"
-      }, select: { id: true } });
+      }, select: { id: true, passwordHash: true } });
       userId = owner.id;
+      const approvedAt = new Date();
       const approved = await database.accountRecoveryRequest.create({ data: {
         userId, status: "APPROVED", purpose: "RECOVERY",
         requestKeyHash: hashRecoveryRequestKey(key), emailAddressHash: hashEmailAddress(email),
         emailChallengeHash: hashSecurityCode("123456"), emailVerifiedAt: new Date(),
-        approvedAt: new Date(), reviewedByUserId: fixture.recoveryReviewer.id,
+        approvedAt, reviewedByUserId: fixture.recoveryReviewer.id,
         expiresAt: new Date(Date.now() + 25 * 60_000)
       }, select: { id: true, status: true, requestKeyHash: true, expiresAt: true } });
       const active = await openRecovery(browser, role === "ADMIN" ? "hub" : "portal");
       context = active.context;
-      await active.page.goto(`${origin}/recover/open?request=${encodeURIComponent(key)}`);
-      await active.page.getByRole("button", { name: "Continuar com este link" }).click();
-      await expect.poll(async () => (await context!.cookies(origin))
-        .find(cookie => cookie.name === cookieName)?.value).toBe(key);
+      await context.addCookies([{
+        name: cookieName, value: key, url: `${origin}/`, httpOnly: true,
+        secure: productionMode, sameSite: "Lax", expires: Math.floor((Date.now() + 25 * 60_000) / 1000)
+      }]);
+      await active.page.goto(`${origin}/recover`);
       const before = (await context.cookies(origin)).find(cookie => cookie.name === cookieName)!;
       expect((await context.cookies(origin)).find(cookie => cookie.name.includes("recovery_browser"))?.value ?? "").toBe("");
-      // Set-Cookie can arrive before the switch form's location.replace commits.
-      // Do not interrupt that navigation when opening the separate resume page.
-      await expect(active.page).toHaveURL(`${origin}/recover?requestId=${approved.id}`);
-      await active.page.waitForLoadState("domcontentloaded");
-      await active.page.goto(`${origin}/recover`);
       await expect(active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u })).toBeVisible();
       await active.page.getByRole("button", { name: "Retomar recuperação anterior" }).click();
-      await expect(active.page).toHaveURL(`${origin}/recover?requestId=${approved.id}`);
+      await expect(active.page).toHaveURL(`${origin}/recover?restart=1`);
       expect((await context.cookies(origin)).find(cookie => cookie.name === cookieName)?.value === before.value).toBe(true);
       await active.page.goto(`${origin}/recover`);
+      // The page-level route below takes precedence over the context-level route
+      // that normally adds Cloudflare Access. Preserve the Hub assertion on
+      // the real Server Action request after this navigation.
+      if (role === "ADMIN") await addCloudflareAccessHeader(active.page, { hubOnlyBrowserRedirects: true });
       await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
       await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
-      if (role === "ADMIN") await addCloudflareAccessHeader(active.page, { hubOnlyBrowserRedirects: true });
       // The fixed UI requires an explicit checkbox, but this test deliberately
       // sends an actual Next Server Action POST with consent removed on the wire.
       const checkbox = active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u });
@@ -2652,20 +2698,18 @@ for (const role of ["USER", "ADMIN"] as const) {
       expect(genuineNextAction, "must not accidentally test a resume action").toBe(true);
       expect(noConsentOnWire, "both method suffix and multipart checkbox must be absent").toBe(true);
       const after = (await context.cookies(origin)).find(cookie => cookie.name === cookieName);
-      expect(after?.value === before.value, "an unconsented start must not replace adopted legacy key").toBe(true);
-      expect(after?.expires, "unconsented start must not extend legacy TTL").toBe(before.expires);
-      expect(["/recover?restart=1", `/recover?requestId=${approved.id}`]).toContain(redirectPath);
+      expect(after?.value === before.value, "an unconsented start must not replace the opaque old key").toBe(true);
+      expect(after?.expires, "unconsented start must not extend the old key TTL").toBe(before.expires);
+      expect(redirectPath).toBe("/recover?restart=1");
       expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: approved.id },
         select: { id: true, status: true, requestKeyHash: true, expiresAt: true } })).toEqual(approved);
       expect(await database.accountRecoveryRequest.count({ where: { userId } })).toBe(1);
       await active.page.goto(`${origin}/recover?requestId=${encodeURIComponent(approved.id)}`);
-      await expect(active.page.getByLabel("Nova senha", { exact: true })).toBeVisible();
-      await active.page.getByLabel("Nova senha", { exact: true }).fill(newPassword);
-      await active.page.getByRole("button", { name: "Concluir recuperação" }).click();
-      await expect(active.page).toHaveURL(`${origin}/login?recovered=1`);
-      expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: approved.id } })).status).toBe("CONSUMED");
-      expect(await verifyPassword((await database.user.findUniqueOrThrow({ where: { id: userId } })).passwordHash ?? "",
-        newPassword)).toBe(true);
+      await expect(active.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
+      await expect(active.page.locator("p.form-error[role=alert]")).toContainText("não é mais válido");
+      expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: approved.id } })).status).toBe("APPROVED");
+      expect(await database.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } }))
+        .toEqual({ passwordHash: owner.passwordHash });
     } finally {
       await context?.close();
       if (userId) {
@@ -2755,12 +2799,11 @@ for (const role of ["USER", "ADMIN"] as const) {
   });
 }
 
-// Explicit restart consent must not discard a legacy link whose email proof
-// or independent approval is already complete. Unlike a no-consent test, this
-// enters the retainedLegacyId branch; deleting that guard MUST make it RED.
+// Empty-proof email requests are retired regardless of their old email-verification
+// or approval state. Explicit consent must start a current proof-bound recovery.
 for (const role of ["USER", "ADMIN"] as const) {
   for (const legacyStatus of ["APPROVED", "PENDING"] as const) {
-    test(`${role} ${legacyStatus} verified legacy key-only survives explicit modern restart consent`, async ({ browser }) => {
+    test(`${role} ${legacyStatus} retired email-only request yields to explicit independent recovery consent`, async ({ browser }) => {
       test.setTimeout(120_000);
       const { fixture, database } = await requireFixture();
       const email = `legacy-consent-${role.toLowerCase()}-${randomUUID()}@e2e.invalid`;
@@ -2772,7 +2815,7 @@ for (const role of ["USER", "ADMIN"] as const) {
       try {
         const totp = createTotpSecret();
         const owner = await database.user.create({ data: {
-          email, emailNormalized: email, displayName: "Verified legacy consent retention fixture",
+          email, emailNormalized: email, displayName: "Retired email-only consent fixture",
           role, passwordHash: await hashPassword(randomBytes(24).toString("base64url")),
           isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: new Date(),
           secondFactorMethod: "TOTP",
@@ -2782,31 +2825,27 @@ for (const role of ["USER", "ADMIN"] as const) {
           } }
         }, select: { id: true } });
         userId = owner.id;
+        const legacyCreatedAt = new Date(Date.now() - 61_000);
         const original = await database.accountRecoveryRequest.create({ data: {
           userId, status: legacyStatus, purpose: "RECOVERY",
           requestKeyHash: hashRecoveryRequestKey(key), emailAddressHash: hashEmailAddress(email),
-          emailChallengeHash: hashSecurityCode("123456"), emailVerifiedAt: new Date(),
+          emailChallengeHash: hashSecurityCode("123456"), emailVerifiedAt: legacyCreatedAt,
+          createdAt: legacyCreatedAt,
           ...(legacyStatus === "APPROVED" ? {
-            approvedAt: new Date(), reviewedByUserId: fixture.recoveryReviewer.id
+            approvedAt: legacyCreatedAt, reviewedByUserId: fixture.recoveryReviewer.id
           } : {}),
           expiresAt: new Date(Date.now() + 25 * 60_000)
         }, select: { id: true, status: true, requestKeyHash: true, expiresAt: true, emailVerifiedAt: true } });
         const active = await openRecovery(browser, role === "ADMIN" ? "hub" : "portal");
         context = active.context;
-        await active.page.goto(`${origin}/recover/open?request=${encodeURIComponent(key)}`);
-        await active.page.getByRole("button", { name: "Continuar com este link" }).click();
-        await expect.poll(async () => (await context!.cookies(origin))
-          .find(cookie => cookie.name === cookieName)?.value === key).toBe(true);
-        const before = (await context.cookies(origin)).find(cookie => cookie.name === cookieName)!;
-        expect((await context.cookies(origin)).some(cookie => cookie.name.includes("recovery_browser"))).toBe(false);
-        // Set-Cookie is observable before the browser finishes the explicit
-        // switch action's full-document location.replace. Wait for that
-        // legitimate navigation to commit before starting the separate
-        // restart-consent journey, or page.goto can interrupt it and create a
-        // false negative even though the primary bearer was adopted correctly.
-        await expect(active.page).toHaveURL(`${origin}/recover?requestId=${original.id}`);
-        await active.page.waitForLoadState("domcontentloaded");
+        await context.addCookies([{
+          name: cookieName, value: key, url: `${origin}/`, httpOnly: true,
+          secure: productionMode, sameSite: "Lax", expires: Math.floor((Date.now() + 25 * 60_000) / 1000)
+        }]);
         await active.page.goto(`${origin}/recover`);
+        const before = (await context.cookies(origin)).find(cookie => cookie.name === cookieName)!;
+        expect(before.value).toBe(key);
+        expect((await context.cookies(origin)).some(cookie => cookie.name.includes("recovery_browser"))).toBe(false);
         await expect(active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u })).toBeVisible();
         await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
         await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
@@ -2824,24 +2863,30 @@ for (const role of ["USER", "ADMIN"] as const) {
           "the real start action must receive explicit method-suffix consent").toBe(true);
         const redirected = decodeURIComponent((response.headers()["x-action-redirect"] ??
           response.headers().location ?? "").split(";")[0] ?? "");
-        expect(redirected === `/recover?requestId=${original.id}`,
-          "affirmative consent must redirect to the verified legacy request").toBe(true);
-        const issued = (await response.headersArray()).filter(header =>
-          header.name.toLowerCase() === "set-cookie" &&
-          /^(?:__Host-virki_recovery(?:_browser|_intent)?|virki_recovery_(?:v2|browser|intent))=/u.test(header.value));
-        expect(issued, "retention must not rewrite primary/browser/intent cookies").toHaveLength(0);
-        await expect.poll(() => active.page.url() === `${origin}/recover?requestId=${original.id}`).toBe(true);
-        const after = (await context.cookies(origin)).find(cookie => cookie.name === cookieName);
-        expect(after?.value === before.value, "retention must preserve the original legacy bearer").toBe(true);
-        expect(after?.expires, "retention must preserve the original cookie expiry").toBe(before.expires);
-        expect((await context.cookies(origin)).some(cookie => cookie.name.includes("recovery_browser")),
-          "retention must not mint a modern browser bearer").toBe(false);
+        expect(redirected.startsWith("/recover?requestId="),
+          "affirmative consent must redirect to a newly started recovery").toBe(true);
+        const requestId = new URL(redirected, origin).searchParams.get("requestId");
+        expect(requestId).toBeTruthy();
+        expect(requestId).not.toBe(original.id);
+        await expect.poll(() => active.page.url() === `${origin}${redirected}`).toBe(true);
+        const afterCookies = await context.cookies(origin);
+        const after = afterCookies.find(cookie => cookie.name === cookieName);
+        expect(after?.value && after.value !== before.value,
+          "explicit consent must replace the retired email-only key").toBeTruthy();
+        expect(afterCookies.find(cookie => cookie.name.includes("recovery_browser"))?.value,
+          "new independent recovery must be bound to a browser capability").toBeTruthy();
+        const created = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId! } });
+        expect(created).toMatchObject({
+          userId, purpose: "RECOVERY", recoveryRole: role,
+          recoveryProofs: ["EMAIL", "TOTP"], recoveryAdminReview: false, status: "PENDING"
+        });
+        expect(created.requestKeyHash).toBe(hashRecoveryRequestKey(after!.value));
         expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: original.id },
           select: { id: true, status: true, requestKeyHash: true, expiresAt: true, emailVerifiedAt: true } })).toEqual(original);
         expect(await database.accountRecoveryRequest.count({ where: { userId } }),
-          "verified legacy recovery must not create another owner request").toBe(1);
+          "explicit consent must create one new proof-bound recovery request").toBe(2);
         expect(await database.emailOutboxMessage.count({ where: { recipientEmail: email } }),
-          "verified legacy recovery must not enqueue another owner email").toBe(0);
+          "the new EMAIL+TOTP recovery must enqueue one code for the current mailbox").toBe(1);
       } finally {
         await context?.close();
         if (userId) {

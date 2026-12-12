@@ -55,11 +55,14 @@ test("normal password recovery offers all supported independent factor pairs wit
   assert.match(html, /disabled=""/u, "the submit button requires an explicit method choice");
 });
 
-test("an available different ADMIN allows a single-factor request and optional bounded comment", () => {
-  const html = renderForm(["EMAIL_ADMIN", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "EMAIL_ADMIN");
-  for (const method of ["EMAIL_ADMIN", "PASSKEY_ADMIN", "TOTP_ADMIN"]) {
+test("ADMIN-assisted recovery requires an independent factor and never offers email-only approval", () => {
+  const html = renderForm(["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "PASSKEY_ADMIN");
+  for (const method of ["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"]) {
     assert.match(html, new RegExp(`value="${method}"`, "u"));
   }
+  assert.doesNotMatch(html, /EMAIL_ADMIN|E-mail \+ outro administrador/u);
+  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE"), { proofs: ["RECOVERY_CODE"], adminReview: false });
+  assert.equal(recoveryPolicyFromMethod("EMAIL_ADMIN"), null);
   assert.match(html, /name="comment" maxLength="600"/u);
   assert.match(html, /outro administrador ativo/u);
   assert.doesNotMatch(html, /value="PASSKEY_TOTP"/u);
@@ -79,9 +82,9 @@ test("the same explicit replacement acknowledgement appears for synthetic and re
 });
 
 test("recovery method radios stay disabled until hydration can register their state change handlers", () => {
-  const html = renderForm(["TOTP_EMAIL", "EMAIL_ADMIN"], true, undefined, true);
+  const html = renderForm(["TOTP_EMAIL", "TOTP_ADMIN"], true, undefined, true);
   const radios = [...html.matchAll(/<input type="radio"[^>]*>/gu)].map(match => match[0]);
-  for (const method of ["TOTP_EMAIL", "EMAIL_ADMIN"]) {
+  for (const method of ["TOTP_EMAIL", "TOTP_ADMIN"]) {
     const radio = radios.find(tag => tag.includes(`value="${method}"`));
     assert.ok(radio, `the ${method} radio must exist`);
     assert.match(radio, /disabled=""/u, `the ${method} radio must await hydration`);
@@ -91,7 +94,7 @@ test("recovery method radios stay disabled until hydration can register their st
 });
 
 test("only fixed recovery methods accept the explicit restart suffix; malformed variants never authorize replacing a pair", () => {
-  for (const method of ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "EMAIL_ADMIN", "TOTP_ADMIN", "PASSKEY_ADMIN"] as const) {
+  for (const method of ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "RECOVERY_CODE", "TOTP_ADMIN", "PASSKEY_ADMIN"] as const) {
     assert.deepEqual(parseRecoveryStartMethod(method), { method, confirmedRestart: false });
     assert.deepEqual(parseRecoveryStartMethod(method + RECOVERY_RESTART_METHOD_SUFFIX),
       { method, confirmedRestart: true });
@@ -111,8 +114,8 @@ test("review comment counts 300 Unicode characters including emoji, while trunca
 });
 
 test("no other active admin never exposes assisted request or comment even if backend lists assisted methods", () => {
-  const html = renderForm(["EMAIL_ADMIN", "TOTP_ADMIN"], false);
-  assert.doesNotMatch(html, /value="EMAIL_ADMIN"|value="TOTP_ADMIN"|name="comment"/u);
+  const html = renderForm(["TOTP_ADMIN"], false);
+  assert.doesNotMatch(html, /value="TOTP_ADMIN"|name="comment"/u);
   assert.match(html, /disabled=""/u);
   assert.match(html, /Nenhum método de recuperação está disponível/u);
 });
@@ -139,19 +142,22 @@ test("recovery completion waits for hydration and shares the cross-tab cookie mu
   const source = readFileSync(new URL("./recovery-completion-form.tsx", import.meta.url), "utf8");
   assert.match(source, /if \(!navigator\.locks\?\.request\)/u);
   assert.match(source, /navigator\.locks\.request\("virki-recovery-start-v1"/u);
+  assert.match(source, /let completed = false;[\s\S]*?await navigator\.locks\.request\("virki-recovery-start-v1"[\s\S]*?completed = true;[\s\S]*?\}\);\s*if \(completed\) \{\s*\/\/ Release the cross-tab cookie mutation lock before navigating\.[\s\S]*?window\.location\.replace/u,
+    "successful completion must release the cross-tab cookie mutation lock before navigating");
 });
 
 test("server-facing policies bind each selected method to exactly its required independent proofs", () => {
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_EMAIL"), { proofs: ["PASSKEY", "EMAIL"], adminReview: false });
   assert.deepEqual(recoveryPolicyFromMethod("TOTP_EMAIL"), { proofs: ["TOTP", "EMAIL"], adminReview: false });
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_TOTP"), { proofs: ["PASSKEY", "TOTP"], adminReview: false });
+  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE"), { proofs: ["RECOVERY_CODE"], adminReview: false });
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_ADMIN"), { proofs: ["PASSKEY"], adminReview: true });
   assert.deepEqual(recoveryPolicyFromMethod("TOTP_ADMIN"), { proofs: ["TOTP"], adminReview: true });
-  assert.deepEqual(recoveryPolicyFromMethod("EMAIL_ADMIN"), { proofs: ["EMAIL"], adminReview: true });
+  assert.equal(recoveryPolicyFromMethod("EMAIL_ADMIN"), null);
   assert.equal(recoveryPolicyFromMethod("EMAIL_ONLY"), null);
   assert.equal(recoveryPolicyFromMethod("__proto__"), null);
   assert.equal(recoveryPolicyFromMethod({ proofs: ["EMAIL"] }), null);
-  for (const method of ["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN", "TOTP_ADMIN", "EMAIL_ADMIN"] as const) {
+  for (const method of ["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP", "RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"] as const) {
     assert.equal(recoveryMethodFromPolicy(recoveryPolicyFromMethod(method)!), method,
       "restoring a UI hint must map only a fixed independent proof policy");
   }

@@ -54,6 +54,12 @@ export type AuditEventType =
   | "ACCOUNT_RECOVERY_CONSUMED"
   | "ACCOUNT_RECOVERY_EMAIL_REBIND_STARTED"
   | "ACCOUNT_RECOVERY_EMAIL_REBOUND"
+  | "ACCOUNT_RECOVERY_EMAIL_CHANGE_REQUESTED"
+  | "RECOVERY_EMAIL_CHANGE_DELAY_UPDATED"
+  | "ACCOUNT_RECOVERY_EMAIL_CHANGE_CANCELLED"
+  | "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED"
+  | "ACCOUNT_RECOVERY_CODE_VERIFIED"
+  | "ADMIN_MFA_BOOTSTRAP_COMPLETED"
   | "ADMIN_CREDENTIAL_SETUP"
   | "ADMIN_CREDENTIAL_CHANGED"
   | "ADMIN_CREDENTIAL_RECOVERED"
@@ -92,7 +98,7 @@ export type AuditLogInput = {
   actorEmailHash?: string;
   actorRole?: "ADMIN" | "USER";
   sessionRef?: string;
-  reason?: "completed" | "rejected" | "observed" | "rate-limited" | "unavailable" | "csrf" | "role" | "cloudflare";
+  reason?: "completed" | "rejected" | "observed" | "rate-limited" | "unavailable" | "csrf" | "role" | "mfa" | "cloudflare";
   before?: { enabled?: boolean; accountStatus?: "ACTIVE" | "INACTIVE" | "BLOCKED" | "PENDING_ACTIVATION" };
   after?: { enabled?: boolean; accountStatus?: "ACTIVE" | "INACTIVE" | "BLOCKED" | "PENDING_ACTIVATION" };
   resource?: string;
@@ -122,10 +128,22 @@ const OPAQUE_CREDENTIAL_VALUE = /^[A-Za-z0-9+/_=-]{32,}$/u;
 const MIN_AUDIT_LOG_RETENTION_DAYS = 1;
 const MAX_AUDIT_LOG_RETENTION_DAYS = 3650;
 
+let bestEffortAuditFailures = 0;
+let bestEffortAuditDrops = 0;
+
+export function getBestEffortAuditAccounting(): { failures: number; drops: number } {
+  return { failures: bestEffortAuditFailures, drops: bestEffortAuditDrops };
+}
+
+export function recordBestEffortAuditDrop(): void {
+  bestEffortAuditDrops += 1;
+}
+
 export async function writeAuditLog(input: AuditLogInput): Promise<void> {
   try {
     await writeAuditLogRequired(input);
   } catch {
+    bestEffortAuditFailures += 1;
     console.warn("Audit log write failed.");
   }
 }

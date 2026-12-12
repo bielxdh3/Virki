@@ -6,7 +6,9 @@ import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
+import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety guard is intentionally a JavaScript module.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -30,7 +32,7 @@ test.skip(!mandatory && (!enabled || !dbUrl || !fixtureFile || !existsSync(fixtu
   "ADMIN passkey browser E2E is opt-in; an explicit ADMIN passkey/required gate may never SKIP.");
 
 type Reviewer = { id: string; email: string; password: string; administrativePassword: string };
-type Owner = { id: string; email: string; password: string; administrativePassword: string };
+type Owner = { id: string; email: string; password: string; administrativePassword: string; totpSecret: string };
 type OwnedSession = { id: string; token: string };
 
 async function requireHarness(): Promise<{ db: PrismaClient; reviewer: Reviewer }> {
@@ -58,14 +60,19 @@ async function requireHarness(): Promise<{ db: PrismaClient; reviewer: Reviewer 
 async function createOwner(db: PrismaClient): Promise<Owner> {
   const password = randomBytes(32).toString("base64url");
   const administrativePassword = randomBytes(32).toString("base64url");
+  const totpSecret = createTotpSecret();
   const email = `owned-admin-passkey-${randomUUID()}@e2e.invalid`;
   const owner = await db.user.create({ data: {
     email, emailNormalized: email, displayName: "Owned browser passkey recovery ADMIN", role: "ADMIN",
     accountStatus: "ACTIVE", isActive: true, emailVerifiedAt: new Date(),
-    passwordHash: await hashPassword(password), secondFactorMethod: "EMAIL",
+    passwordHash: await hashPassword(password), secondFactorMethod: "TOTP",
+    totpFactor: { create: {
+      secretCiphertext: encryptTotpSecret(totpSecret), keyVersion: 1,
+      status: "ACTIVE", confirmedAt: new Date()
+    } },
     administrativeCredential: { create: { status: "ACTIVE", passwordHash: await hashPassword(administrativePassword) } }
   }, select: { id: true } });
-  return { id: owner.id, email, password, administrativePassword };
+  return { id: owner.id, email, password, administrativePassword, totpSecret };
 }
 
 async function attachSession(context: BrowserContext, db: PrismaClient, actorId: string): Promise<OwnedSession> {
@@ -91,12 +98,12 @@ async function latestCode(db: PrismaClient, email: string, kind: string, key?: s
 
 async function elevateWithUi(page: Page, db: PrismaClient, actor: Reviewer | Owner, scope: "ADMIN_CREDENTIAL_CHANGE" | "ACCOUNT_STATE_CHANGE") {
   const section = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-  const start = section.locator("form").first();
+  const start = section.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
   await start.locator('select[name="scope"]').selectOption(scope);
   await start.getByLabel("Senha normal atual", { exact: true }).fill(actor.password);
   await start.getByLabel("Senha administrativa", { exact: true }).fill(actor.administrativePassword);
   await start.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-  const verify = section.locator("form").nth(1);
+  const verify = section.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
   await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
   const requestKey = await verify.locator('input[name="requestKey"]').inputValue();
   await verify.getByLabel("Código", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
@@ -144,14 +151,14 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   { timeout: 10_000 });
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(add).toBeDisabled();
-  // This disposable ADMIN deliberately uses EMAIL, so the Hub must not render
-  // a TOTP field. TOTP-backed owners must supply their real current code.
+  // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
+  // Passkey registration must require that real factor proof.
   expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
-    .toMatchObject({ secondFactorMethod: "EMAIL" });
-  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(0);
+    .toMatchObject({ secondFactorMethod: "TOTP" });
+  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
   // Password alone is not enough without a recently activated, separately
   // confirmed administrative elevation. The browser calls the actual API.
-  await fillEnabledEnrollmentForm(manager, owner.password);
+  await fillEnabledEnrollmentForm(manager, db, owner);
   const deniedOptions = optionsResponse();
   await add.click({ timeout: 6_000 });
   expect((await deniedOptions).status(), "an ADMIN without a fresh elevation must be rejected by the API").toBe(403);
@@ -168,8 +175,8 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(renewed).toBeVisible();
   await expect(renewedAdd).toBeDisabled();
-  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(0);
-  await fillEnabledEnrollmentForm(renewed, owner.password);
+  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
+  await fillEnabledEnrollmentForm(renewed, db, owner);
   const acceptedOptions = optionsResponse();
   await renewedAdd.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
@@ -181,17 +188,24 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   return rows[0]!;
 }
 
-async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, password: string) {
+async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
   const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
+  const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
   const nameInput = manager.getByLabel("Nome da passkey");
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   // After the elevation Server Action, the HTML may arrive before React
   // hydrates. Filling that pre-hydration DOM does not update controlled state.
   // Retry real form input until React enables its own button, with a short gate.
   await expect.poll(async () => {
-    await passwordInput.fill(password, { timeout: 3_000 });
+    const factor = await db.totpFactor.findUniqueOrThrow({
+      where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+    });
+    expect(factor.status).toBe("ACTIVE");
+    await passwordInput.fill(owner.password, { timeout: 3_000 });
+    await totpInput.fill(await freshTotpCode(owner.totpSecret, factor.lastUsedStep), { timeout: 3_000 });
     await nameInput.fill("Owned Chromium ADMIN factor", { timeout: 3_000 });
-    return (await passwordInput.inputValue()) === password &&
+    return (await passwordInput.inputValue()) === owner.password &&
+      /^\d{6}$/u.test(await totpInput.inputValue()) &&
       (await nameInput.inputValue()) === "Owned Chromium ADMIN factor" &&
       await add.isEnabled();
   }, { message: "React-controlled ADMIN enrollment fields must enable the real button", timeout: 6_000,
@@ -503,12 +517,54 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite, expires: cookie.expires
     })));
     const staleUrl = `${hub}/recover?requestId=${requestId}`;
+    // Secret-free lifecycle trace, reported only if the single replay click
+    // never yields a browser response: document navigations, dev-server HMR
+    // message kinds and page errors. It changes no request or assertion.
+    const staleTrace: string[] = [];
+    const traceStarted = Date.now();
+    const traceStale = (entry: string) => { if (staleTrace.length < 120) staleTrace.push(`${Date.now() - traceStarted}ms ${entry}`); };
+    stale.page.on("framenavigated", frame => {
+      if (frame === stale.page.mainFrame()) traceStale(`navigated:${new URL(frame.url()).pathname}`);
+    });
+    stale.page.on("pageerror", error => traceStale(`pageerror:${error.name}`));
+    stale.page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/_next/static/")) return;
+      const headers = request.headers();
+      traceStale(`request:${request.method()}:${request.resourceType()}:${url.pathname}${headers.rsc ? ":rsc" : ""}${headers["next-action"] ? ":action" : ""}`);
+    });
+    stale.page.on("websocket", socket => {
+      const path = new URL(socket.url()).pathname;
+      traceStale(`ws:open:${path}`);
+      socket.on("framereceived", frame => {
+        let kind: string;
+        try {
+          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown; event?: unknown };
+          const named = [message.action, message.type, message.event].find(value => typeof value === "string");
+          kind = typeof named === "string" ? named : "other";
+        } catch { kind = "unparsed"; }
+        if (staleTrace.at(-1)?.endsWith(`ws:${kind}`) !== true) traceStale(`ws:${kind}`);
+      });
+      socket.on("close", () => traceStale(`ws:close:${path}`));
+    });
+    // CI traces showed the dev server's HMR channel fully reloading this tab
+    // after the winner compiled new routes; the reloaded CONSUMED page has no
+    // form, so the replay click never happened. The dev client needs HMR to
+    // hydrate, so relay it until hydration and then stop server frames to this tab.
+    let staleHmrFrozen = false;
+    await stale.page.routeWebSocket(/\/_next\/(webpack-)?hmr/u, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => { if (!staleHmrFrozen) socket.send(message); });
+    });
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
     await expect(stale.page).toHaveURL(staleUrl);
     await expect(stale.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
     await expect(stale.page.getByLabel("Nova senha", { exact: true })).toBeVisible();
     await expect(stale.page.locator('form input[name="requestId"]')).toHaveValue(requestId);
+    await expect(stale.page.getByRole("button", { name: "Concluir recuperação" }))
+      .toBeEnabled(); // RecoveryCompletionForm deliberately gates submit until hydration.
+    staleHmrFrozen = true;
     const staleCsrf = await stale.page.locator('form input[name="csrfToken"]').inputValue();
     expect(/^v2\./u.test(staleCsrf), "stale form must have a genuine page-issued recovery CSRF token").toBe(true);
     const replayPassword = `replayed-normal-admin-${randomUUID()}-password`;
@@ -524,15 +580,28 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     })).status, "stale browser form must exist before winner consumption").toBe("APPROVED");
     const changedPassword = `new-normal-admin-${randomUUID()}-password`;
     await target.page.getByLabel("Nova senha", { exact: true }).fill(changedPassword);
-    // A successful Server Action alone is insufficient: require a *new*
-    // protected document GET, not a stale RSC update or a generic heading.
-    const bootstrapDocument = target.page.waitForResponse(response => new URL(response.url()).origin === hub &&
-      new URL(response.url()).pathname === "/admin/accounts" && response.request().method() === "GET" &&
-      response.request().resourceType() === "document");
+    // Recovery revokes ADMIN factors, so the bootstrap session must land on
+    // restricted MFA enrollment before the Hub control plane can be reached.
+    const enrollmentUrl = `${hub}/account/security?adminEnrollment=1`;
+    const bootstrapDocument = target.page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === hub && url.pathname === "/account/security" &&
+        url.searchParams.get("adminEnrollment") === "1" && response.request().method() === "GET" &&
+        response.request().resourceType() === "document";
+    });
+    traceStale("marker:winner-click");
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
-    await expect(target.page).toHaveURL(`${hub}/admin/accounts`);
-    expect((await bootstrapDocument).status(), "bootstrap must load the actual protected Hub document over HTTP 200").toBe(200);
-    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toBeVisible();
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
+    await expect(target.page.getByRole("status")).toContainText("O painel permanece bloqueado");
+    await expect(target.page.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const deniedAdminDocument = await target.page.goto(`${hub}/admin/accounts`);
+    expect(deniedAdminDocument?.status(), "direct control-plane access must return the restricted setup document").toBe(200);
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const lockStateAfterRecovery = await target.page.evaluate(async () => navigator.locks.query());
+    expect(lockStateAfterRecovery.held?.some(lock => lock.name === "virki-recovery-start-v1")).toBe(false);
     const consumed = await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId },
       select: { status: true, bootstrapSessionId: true } });
     expect(consumed.status).toBe("CONSUMED");
@@ -605,6 +674,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     stale.page.on("request", onReplayRequest);
     stale.page.on("response", onReplayResponse);
     stale.page.on("requestfailed", onReplayFailed);
+    traceStale("marker:stale-click");
     const responsePending = stale.page.waitForResponse(response => isReplayPost(response.request()),
       { timeout: 25_000 });
     const staleClickOutcome = stale.page.getByRole("button", { name: "Concluir recuperação", exact: true })
@@ -649,13 +719,30 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "the active browser session must match bootstrapSessionId, not a leftover unrelated session").toBe(bootstrapSession.tokenHash);
     expect(await verifyPassword(updated.passwordHash ?? "", changedPassword)).toBe(true);
     expect(await verifyPassword(updated.passwordHash ?? "", owner.password)).toBe(false);
-    expect(updated.emailNormalized).toBe(replacement);
+    // Recovery holds the verified replacement for the owner's cancellation
+    // window; the account email changes only when that hold is finalized.
+    expect(updated.emailNormalized).toBe(owner.email);
+    const pendingEmailChange = await db.recoveryEmailChange.findFirstOrThrow({
+      where: { userId: owner.id, cancelledAt: null, finalizedAt: null },
+      select: { id: true, newEmail: true, holdUntil: true, cancellationTokenHash: true }
+    });
+    expect(pendingEmailChange.newEmail).toBe(replacement);
+    expect(pendingEmailChange.holdUntil.getTime()).toBeGreaterThan(Date.now());
+    expect(pendingEmailChange.cancellationTokenHash).toBeTruthy();
+    const cancellationNotice = await db.emailOutboxMessage.findFirstOrThrow({ where: {
+      idempotencyKey: `recovery-email-change-cancel:${pendingEmailChange.id}`,
+      recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    }, select: { payload: true } });
+    const cancellationUrl = new URL(decryptEmailPayload(cancellationNotice.payload).actionUrl ?? "");
+    expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+    expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
     expect(updated.secondFactorMethod).toBe("EMAIL");
     expect(await verifyPassword(administrative.passwordHash, owner.administrativePassword)).toBe(true);
     expect(administrative.status).toBe("ACTIVE");
     expect((await db.passkeyCredential.findUniqueOrThrow({ where: { id: enrolled.id } })).revokedAt).not.toBeNull();
     expect((await db.session.findUniqueOrThrow({ where: { id: ownerSession.id } })).revokedAt).not.toBeNull();
-    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } })).toBe(1);
+    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }),
+      "the finalized-change notice must wait for the hold to end").toBe(0);
     expect(await db.passkeyCredential.count({ where: { userId: owner.id, revokedAt: null } })).toBe(0);
     const staleClickError = await staleClickOutcome;
     if (staleClickError) throw staleClickError;
@@ -668,7 +755,18 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(replayResponse.request().headers()["next-action"]).toBe(replayHeaders["next-action"]);
     expect(replayResponse.request().postData()).toContain(requestId);
     expect(replayResponse.request().postData()).toContain(replayPassword);
-    await expect(stale.page).toHaveURL(`${hub}/recover?requestId=${requestId}&error=1`);
+    // The stale tab's HMR is frozen, so the dev client may not apply the RSC
+    // redirect itself. Prove the server's redirect target, then load it, as the
+    // USER replay test does.
+    const rejectedUrl = `${hub}/recover?requestId=${requestId}&error=1`;
+    const actionRedirect = (await replayResponse.headerValue("x-action-redirect"))?.split(";", 1)[0] ??
+      await replayResponse.headerValue("location");
+    expect(actionRedirect, "rejected Server Action must redirect to the original request").toBeTruthy();
+    expect(new URL(actionRedirect!, hub).href).toBe(rejectedUrl);
+    const rejectedDocument = await stale.page.goto(rejectedUrl);
+    expect(rejectedDocument?.status()).toBe(200);
+    await expect(stale.page.locator('p.form-error[role="alert"]')).toBeVisible();
+    await expect(stale.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     const addedDenials = (await recoveryDenials()).filter(row =>
       !denialBaseline.some(previous => previous.id === row.id));
     expect(addedDenials, "this single real browser replay must persist exactly one NEW recovery-complete denial")
@@ -710,6 +808,22 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(lateFailedPosts.every(request => request === originalPost),
       "only the same server-confirmed POST may report a late RSC/navigation abort").toBe(true);
     expect(lateFailedPosts.length, "a duplicate late transport failure is forbidden").toBeLessThanOrEqual(1);
+    } catch (error) {
+      const button = stale.page.getByRole("button", { name: "Concluir recuperação", exact: true });
+      const formState = {
+        url: new URL(stale.page.url()).pathname + new URL(stale.page.url()).search.replace(requestId, "<requestId>"),
+        buttonCount: await button.count().catch(() => -1),
+        buttonEnabled: await button.isEnabled({ timeout: 500 }).catch(() => null),
+        passwordLength: await stale.page.getByLabel("Nova senha", { exact: true }).inputValue({ timeout: 500 })
+          .then(value => value.length).catch(() => -1),
+        observedPosts: observedPosts.length, failedPosts: failedPosts.length,
+        locks: await stale.page.evaluate(async () => {
+          const state = await navigator.locks.query();
+          return { held: state.held?.map(lock => lock.name) ?? [], pending: state.pending?.map(lock => lock.name) ?? [] };
+        }).catch(() => null)
+      };
+      console.log(`ADMIN stale replay diagnostics: ${JSON.stringify({ formState, trace: staleTrace })}`);
+      throw error;
     } finally {
       stale.page.off("request", onReplayRequest);
       stale.page.off("response", onReplayResponse);

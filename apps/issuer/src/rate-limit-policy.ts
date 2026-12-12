@@ -6,7 +6,7 @@ export const OIDC_AUTH_BUCKET_LIMIT = 30;
 export const OIDC_TOKEN_LIMIT = 600;
 
 export type RateLimitCheck = { identifier: string; maxAttempts: number };
-export type PublicOidcRateLimitEndpoint = "userinfo" | "session-end" | "auth-action";
+export type PublicOidcRateLimitEndpoint = "userinfo" | "session-end" | "auth-action" | "discovery" | "jwks";
 
 /** The caller passes a session ID only after validating the server-side session cookie. */
 export function selectAuthRateLimits(clientAddress: string, authenticatedSessionId: string | null): RateLimitCheck[] {
@@ -17,6 +17,10 @@ export function selectAuthRateLimits(clientAddress: string, authenticatedSession
     { identifier: `oidc-auth-source:${clientAddress}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
     { identifier: bucket, maxAttempts: OIDC_AUTH_BUCKET_LIMIT }
   ];
+}
+
+export function selectAuthPrevalidationRateLimits(clientAddress: string, path: string): RateLimitCheck[] | null {
+  return path === "/auth" ? [selectAuthRateLimits(clientAddress, null)[0]] : null;
 }
 
 export function isInteractionPath(path: string): boolean {
@@ -59,6 +63,8 @@ function getPublicOidcRateLimitEndpointPath(path: string): PublicOidcRateLimitEn
   if (path === "/me") return "userinfo";
   if (path === "/session/end" || path === "/session/end/confirm" || path === "/session/end/success") return "session-end";
   if (/^\/auth\/[A-Za-z0-9_-]{8,80}$/u.test(path)) return "auth-action";
+  if (path === "/.well-known/openid-configuration" || path === "/.well-known/oauth-authorization-server") return "discovery";
+  if (path === "/jwks") return "jwks";
   return null;
 }
 

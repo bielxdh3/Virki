@@ -100,8 +100,17 @@ assert_production_response_headers "$RESPONSE" "$EXPECTED_REFERRER"
 
 test("production health gate enforces the issuer's stricter no-referrer policy on OIDC discovery", () => {
   const server = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+  const compose = readFileSync(new URL("../infra/docker-compose.prod.yml", import.meta.url), "utf8");
   const health = server.match(/^assert_health\(\) \{[\s\S]*?^\}/mu);
   assert.ok(health, "The deployed production health gate must exist.");
+  const discoveryProbe = health[0].split("\n").find((line) => line.includes("discovery_response=$(curl"));
+  assert.ok(discoveryProbe?.includes("--header 'cf-connecting-ip: 127.0.0.1'"),
+    "the direct production discovery probe must identify its loopback source to the issuer limiter");
+  const issuerStart = compose.indexOf("  oidc-issuer:");
+  const migrateStart = compose.indexOf("\n  migrate:", issuerStart);
+  assert.ok(issuerStart >= 0 && migrateStart > issuerStart, "the production OIDC issuer service must exist");
+  assert.match(compose.slice(issuerStart, migrateStart), /fetch\([^\n]*cf-connecting-ip/u,
+    "the issuer healthcheck must identify its loopback source to the source limiter");
   assert.match(health[0], /assert_production_response_headers "\$public_response" 'no-referrer'/u);
   assert.match(health[0], /assert_production_response_headers "\$hub_response" 'strict-origin'/u);
   assert.match(health[0], /assert_production_response_headers "\$discovery_response" 'no-referrer'/u);
@@ -250,7 +259,7 @@ test("interactive first ADMIN bootstrap passes through the terminal without a sc
 
 const source = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
 const shell = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
-const definitions = ["create_clone_storage", "cleanup_clone", "verify_clone_cleanup", "cleanup_failed_backup_verification", "cleanup_first_install_recovery_fixture", "create_verified_backup", "create_first_install_recovery_backup"]
+const definitions = ["create_clone_storage", "cleanup_clone", "verify_clone_cleanup", "cleanup_failed_backup_verification", "cleanup_first_install_recovery_fixture", "create_verified_backup", "create_first_install_recovery_backup", "assert_backup_encryption_ready"]
   .flatMap((name) => source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, "mu"))?.[0] ?? []).join("\n");
 
 for (const operation of ["create_verified_backup", "create_first_install_recovery_backup"]) {
@@ -262,13 +271,22 @@ set -Eeuo pipefail
 umask 077
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
-root=$fixture
+root=$fixture/root
 source_dir=$fixture
-backup_dir=$fixture/backups
-temp_dir=$fixture/temp
+backup_dir=$root/backups
+temp_dir=$root/temp
+HOME=$fixture/home
+backup_key_dir=$HOME/.config/virki
+backup_key_path=$backup_key_dir/backup-encryption.key
 verification_path=$fixture/verified
 revision=0123456789abcdef0123456789abcdef01234567
-mkdir "$backup_dir" "$temp_dir"
+mkdir -p "$backup_dir" "$temp_dir" "$root" "$backup_key_dir" "$source_dir/scripts" "$fixture/bin"
+chmod 700 "$backup_key_dir"
+printf 'test helper' > "$source_dir/scripts/backup-encryption.mjs"
+printf '%s\\n' '#!/usr/bin/env bash' 'if [[ "$1" == "--version" ]]; then printf "v22.23.5\\n"; exit 0; fi' 'case "$2" in check-key) exit 0;; encrypt) cat;; decrypt) cat -- "$4";; *) exit 9;; esac' > "$fixture/bin/node"
+chmod 700 "$fixture/bin/node"
+PATH="$fixture/bin:$PATH"
+export HOME PATH
 fail() { printf '%s\\n' "$1" >&2; exit 1; }
 compose() { if [[ "$1" == ps ]]; then printf 'synthetic-postgres\\n'; else printf 'synthetic-backup\\n'; fi; }
 docker() {

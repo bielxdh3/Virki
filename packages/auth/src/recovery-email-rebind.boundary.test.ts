@@ -46,6 +46,11 @@ test("session, role and mailbox checks precede atomic one-winner claim with DB-c
   assert.match(service, /where: \{[\s\S]*email: user\.email, emailNormalized: user\.emailNormalized/u);
 });
 
+test("email-change finalization locks and rechecks the acting session in User -> Session order", () => {
+  assert.match(service, /export async function finalizeRecoveryEmailChange[\s\S]*?lockActiveRecoveryAccountInTransaction[\s\S]*?lockLiveActingSession\(tx, actor\.id, actor\.user\.id\)[\s\S]*?if \(rebound\.count !== 1\) throw ERROR;\s*\/\/[^\n]*\n\s*if \(!await lockLiveActingSession\(tx, actor\.id, actor\.user\.id\)\) throw ERROR;\s*const now = new Date\(\);\s*await tx\.deviceChallenge/u);
+  assert.match(service, /async function lockLiveActingSession[\s\S]*?"revokedAt" IS NULL[\s\S]*?"expiresAt" > \(clock_timestamp\(\) AT TIME ZONE 'UTC'\)[\s\S]*?FOR UPDATE/u);
+});
+
 test("sensitive actions enforce same-origin, session-bound CSRF and recovery-only authentication", () => {
   assert.match(hub, /startRecoveryEmailRebindAction[\s\S]*requireAccountMutation/u);
   assert.match(hub, /confirmRecoveryEmailRebindAction[\s\S]*requireAccountMutation/u);

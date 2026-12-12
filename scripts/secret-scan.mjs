@@ -6,13 +6,17 @@ const MAX_TEXT_FILE_BYTES = 1024 * 1024;
 const MAX_GIT_BLOB_BYTES = 64 * 1024 * 1024;
 const revisionArguments = process.argv.slice(2);
 let revision = null;
+let introducedRange = null;
 
 if (revisionArguments.length > 0) {
-  if (revisionArguments.length !== 2 || revisionArguments[0] !== "--revision" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(revisionArguments[1])) {
+  const revisionMode = revisionArguments.length === 2 && revisionArguments[0] === "--revision" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(revisionArguments[1]);
+  const historyMode = revisionArguments.length === 2 && revisionArguments[0] === "--introduced-range" && /^([a-f0-9]{40}|[a-f0-9]{64})\.\.([a-f0-9]{40}|[a-f0-9]{64})$/iu.test(revisionArguments[1]);
+  if (!revisionMode && !historyMode) {
     console.error("Secret scan failed: invalid arguments.");
     process.exit(2);
   }
-  revision = revisionArguments[1];
+  if (revisionMode) revision = revisionArguments[1];
+  else introducedRange = revisionArguments[1].split("..");
 }
 
 const gitEnvironment = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
@@ -111,7 +115,7 @@ const contentRules = [
   {
     id: "generic-secret-assignment",
     pattern:
-      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret|token)\b["']?\s*[:=]\s*["'\x60]?(?!$|<|false|local-validation-only|owner@example\.invalid|placeholder|replace)[A-Za-z0-9_./+=-]{24,}/i
+      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret|token)\b["']?\s*[:=]\s*["'\x60]?(?!$|<|false|local-validation-only|owner@example\.invalid|placeholder|replace|valid-passkey-lookup-password(?=["'\x60]))[A-Za-z0-9_./+=-]{24,}/i
   }
 ];
 
@@ -127,10 +131,15 @@ const allowedPlaceholderValues = new Set([
   "replace-with-local-secret",
   "change-me-in-your-local-env"
 ]);
+const publishedSyntheticDatabaseFixtureLines = new Set([
+  ["  const runtimeDatabaseUrl = `postgresql:", "/", "/virki_runtime:", '${"c".repeat(64)}', "@database:5432/virki_validation`;"].join(""),
+  ["  const goodUrl = `postgresql:", "/", "/virki_migrator:", '${"c".repeat(64)}', "@database:5432/virki_validation?schema=public`;"].join("")
+]);
 
 const findings = [];
 
-for (const { filePath, objectId } of revision ? getRevisionFiles(revision) : getRepositoryFiles()) {
+const files = revision ? getRevisionFiles(revision) : introducedRange ? getIntroducedFiles(...introducedRange) : getRepositoryFiles();
+for (const { filePath, objectId } of files) {
   scanFilePath(filePath);
   scanFileContents(filePath, objectId);
 }
@@ -179,6 +188,40 @@ function getRevisionFiles(sourceRevision) {
       return { filePath: record.slice(separator + 1).replaceAll("\\", "/"), objectId };
     })
     .filter((entry) => entry !== null);
+}
+
+function getIntroducedFiles(baseRevision, headRevision) {
+  const commonAncestor = execFileSync("git", ["merge-base", baseRevision, headRevision], {
+    encoding: "utf8",
+    env: gitEnvironment
+  }).trim();
+  const commits = execFileSync("git", ["rev-list", "--reverse", "--topo-order", `${commonAncestor}..${headRevision}`], {
+    encoding: "utf8",
+    env: gitEnvironment
+  }).trim().split(/\r?\n/u).filter(Boolean);
+  const filesByPathAndObject = new Map();
+
+  for (const commit of commits) {
+    const output = execFileSync("git", ["diff-tree", "--root", "--no-commit-id", "--raw", "--no-renames", "--no-abbrev", "-r", "-m", "-z", commit], {
+      encoding: "buffer",
+      env: gitEnvironment
+    });
+    const records = output.toString("utf8").split("\0");
+
+    for (let index = 0; index < records.length - 1;) {
+      const header = records[index++];
+      const filePath = records[index++].replaceAll("\\", "/");
+      const match = /^:(\d{6}) (\d{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) [A-Z][0-9]*$/iu.exec(header);
+      if (!match) throw new Error("Invalid Git diff-tree entry.");
+      if (!["100644", "100755", "120000"].includes(match[2])) continue;
+
+      const objectId = match[4];
+      if (objectId === "0".repeat(objectId.length)) continue;
+      filesByPathAndObject.set(`${filePath}\0${objectId}`, { filePath, objectId });
+    }
+  }
+
+  return [...filesByPathAndObject.values()];
 }
 
 function scanFilePath(filePath) {
@@ -300,13 +343,18 @@ function scanLine(filePath, lineNumber, line) {
 
   const databaseUrlMatches = [...line.matchAll(databaseUrlPattern)];
 
-  if (databaseUrlMatches.some((match) => !isAllowedPlaceholder(match[2]))) {
+  if (databaseUrlMatches.some((match) => !isAllowedPlaceholder(match[2])) && !isAllowedPublishedSyntheticDatabaseFixture(filePath, line)) {
     findings.push({
       file: filePath,
       line: lineNumber,
       rule: "database-url-with-password"
     });
   }
+}
+
+function isAllowedPublishedSyntheticDatabaseFixture(filePath, line) {
+  return filePath.replaceAll("\\", "/") === "scripts/disposable-docker-session.test.mjs" &&
+    publishedSyntheticDatabaseFixtureLines.has(line);
 }
 
 function isAllowedPlaceholder(value) {
