@@ -3,7 +3,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
 import * as controls from "./security-controls";
-import { AccountSecurityErrorMessage } from "./account-security-error-message";
+import * as accountSecurityErrors from "./account-security-error-message";
+
+const { AccountSecurityErrorMessage } = accountSecurityErrors;
 
 const { TotpControls } = controls;
 
@@ -68,6 +70,24 @@ test("restricted ADMIN security announces a rejected recovery email finalization
     assert.match(html, /role="alert"/u);
     assert.match(html, /Não foi possível concluir a troca de e-mail/u);
     assert.doesNotMatch(html, /\u00c3/u);
+  } finally {
+    if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+});
+
+test("a rejected recovery email waiting-period update has a specific announced message", () => {
+  const component = (accountSecurityErrors as Record<string, unknown>).RecoveryEmailDelayErrorMessage as React.ComponentType<{ error?: string }>;
+  assert.equal(typeof component, "function", "recovery email delay errors must render through an alert component");
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const reactDescriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  testGlobals.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(component, { error: "email-delay" }));
+    assert.match(html, /role="alert"/u);
+    assert.match(html, /N\u00e3o foi poss\u00edvel salvar o prazo de espera\. Tente novamente\./u);
+    assert.doesNotMatch(html, /c[o\u00f3]digo/u, "a settings failure must not tell the user to check a code");
+    assert.equal(renderToStaticMarkup(React.createElement(component, { error: "sessions" })), "");
   } finally {
     if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
     else Reflect.deleteProperty(globalThis, "React");
