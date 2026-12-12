@@ -47,6 +47,7 @@ enum EmailMessageKind {
   RECOVERY_EMAIL_REBIND_NOTICE
   RECOVERY_EMAIL_CHANGE_CANCEL
   ACCOUNT_ACTIVATED
+  RECOVERY_EMAIL_CHANGE_COMPLETE
 }
 
 enum DeliveryAttemptStatus {
@@ -488,6 +489,7 @@ model RecoveryEmailChange {
   newEmailVerifiedAt    DateTime
   holdUntil             DateTime
   cancellationTokenHash String?  @unique
+  finalizationTokenHash String?  @unique
   cancelledAt           DateTime?
   finalizedAt           DateTime?
   createdAt             DateTime @default(now())

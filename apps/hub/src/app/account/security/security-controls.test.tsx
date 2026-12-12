@@ -56,3 +56,20 @@ test("ADMIN account security does not render the USER bulk revocation control", 
     else Reflect.deleteProperty(globalThis, "React");
   }
 });
+
+test("restricted ADMIN security announces a rejected recovery email finalization", async () => {
+  const page = await import("./page");
+  const ErrorMessage = Reflect.get(page, "AccountSecurityErrorMessage") as React.ComponentType<{ error?: string }> | undefined;
+  assert.equal(typeof ErrorMessage, "function", "account security errors must render through an alert component");
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const reactDescriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  testGlobals.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(ErrorMessage!, { error: "email-change" }));
+    assert.match(html, /role="alert"/u);
+    assert.match(html, /Não foi possível concluir a troca de e-mail/u);
+  } finally {
+    if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+});
