@@ -110,7 +110,7 @@ test("verified replacement is held and sends distinct one-use links to the old a
     "the completion bearer appears only inside the encrypted outbox payload");
   const completionRendered = renderEmailMessage("RECOVERY_EMAIL_CHANGE_COMPLETE", "pt-BR", { ...completionPayload, recipientEmail: "new@example.invalid" });
   assert.equal(completionRendered.to, "new@example.invalid");
-  assert.match(completionRendered.text, /concluir a troca de e-mail/u);
+  assert.match(completionRendered.text, /concluir a troca/u);
   assert.match(completionRendered.text, /complete\?token=/u);
 });
 

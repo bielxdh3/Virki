@@ -47,7 +47,7 @@ test("RECOVERY_CODE requirement renders a request-bound, constrained code form",
   const html = render(["RECOVERY_CODE"], []);
   assert.match(html, /name="csrfToken" value="csrf-value"/u);
   assert.match(html, /name="requestId" value="request-value"/u);
-  assert.match(html, /<input[^>]*name="code"[^>]*pattern="[^"]*18,32[^"]*"/u);
+  assert.match(html, /<input[^>]*pattern="[^"]*18,32[^"]*"[^>]*name="code"/u);
   assert.match(html, /maxLength="32"/u);
   const codeInput = html.match(/<input[^>]*name="code"[^>]*>/u)?.[0];
   const pattern = codeInput?.match(/pattern="([^"]+)"/u)?.[1];
