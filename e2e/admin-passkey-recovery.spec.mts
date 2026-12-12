@@ -6,7 +6,9 @@ import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
+import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety guard is intentionally a JavaScript module.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -30,7 +32,7 @@ test.skip(!mandatory && (!enabled || !dbUrl || !fixtureFile || !existsSync(fixtu
   "ADMIN passkey browser E2E is opt-in; an explicit ADMIN passkey/required gate may never SKIP.");
 
 type Reviewer = { id: string; email: string; password: string; administrativePassword: string };
-type Owner = { id: string; email: string; password: string; administrativePassword: string };
+type Owner = { id: string; email: string; password: string; administrativePassword: string; totpSecret: string };
 type OwnedSession = { id: string; token: string };
 
 async function requireHarness(): Promise<{ db: PrismaClient; reviewer: Reviewer }> {
@@ -58,14 +60,19 @@ async function requireHarness(): Promise<{ db: PrismaClient; reviewer: Reviewer 
 async function createOwner(db: PrismaClient): Promise<Owner> {
   const password = randomBytes(32).toString("base64url");
   const administrativePassword = randomBytes(32).toString("base64url");
+  const totpSecret = createTotpSecret();
   const email = `owned-admin-passkey-${randomUUID()}@e2e.invalid`;
   const owner = await db.user.create({ data: {
     email, emailNormalized: email, displayName: "Owned browser passkey recovery ADMIN", role: "ADMIN",
     accountStatus: "ACTIVE", isActive: true, emailVerifiedAt: new Date(),
-    passwordHash: await hashPassword(password), secondFactorMethod: "EMAIL",
+    passwordHash: await hashPassword(password), secondFactorMethod: "TOTP",
+    totpFactor: { create: {
+      secretCiphertext: encryptTotpSecret(totpSecret), keyVersion: 1,
+      status: "ACTIVE", confirmedAt: new Date()
+    } },
     administrativeCredential: { create: { status: "ACTIVE", passwordHash: await hashPassword(administrativePassword) } }
   }, select: { id: true } });
-  return { id: owner.id, email, password, administrativePassword };
+  return { id: owner.id, email, password, administrativePassword, totpSecret };
 }
 
 async function attachSession(context: BrowserContext, db: PrismaClient, actorId: string): Promise<OwnedSession> {
@@ -144,14 +151,14 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   { timeout: 10_000 });
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(add).toBeDisabled();
-  // This disposable ADMIN deliberately uses EMAIL, so the Hub must not render
-  // a TOTP field. TOTP-backed owners must supply their real current code.
+  // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
+  // Passkey registration must require that real factor proof.
   expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
-    .toMatchObject({ secondFactorMethod: "EMAIL" });
-  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(0);
+    .toMatchObject({ secondFactorMethod: "TOTP" });
+  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
   // Password alone is not enough without a recently activated, separately
   // confirmed administrative elevation. The browser calls the actual API.
-  await fillEnabledEnrollmentForm(manager, owner.password);
+  await fillEnabledEnrollmentForm(manager, db, owner);
   const deniedOptions = optionsResponse();
   await add.click({ timeout: 6_000 });
   expect((await deniedOptions).status(), "an ADMIN without a fresh elevation must be rejected by the API").toBe(403);
@@ -168,8 +175,8 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(renewed).toBeVisible();
   await expect(renewedAdd).toBeDisabled();
-  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(0);
-  await fillEnabledEnrollmentForm(renewed, owner.password);
+  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
+  await fillEnabledEnrollmentForm(renewed, db, owner);
   const acceptedOptions = optionsResponse();
   await renewedAdd.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
@@ -181,17 +188,24 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   return rows[0]!;
 }
 
-async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, password: string) {
+async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
   const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
+  const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
   const nameInput = manager.getByLabel("Nome da passkey");
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   // After the elevation Server Action, the HTML may arrive before React
   // hydrates. Filling that pre-hydration DOM does not update controlled state.
   // Retry real form input until React enables its own button, with a short gate.
   await expect.poll(async () => {
-    await passwordInput.fill(password, { timeout: 3_000 });
+    const factor = await db.totpFactor.findUniqueOrThrow({
+      where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+    });
+    expect(factor.status).toBe("ACTIVE");
+    await passwordInput.fill(owner.password, { timeout: 3_000 });
+    await totpInput.fill(await freshTotpCode(owner.totpSecret, factor.lastUsedStep), { timeout: 3_000 });
     await nameInput.fill("Owned Chromium ADMIN factor", { timeout: 3_000 });
-    return (await passwordInput.inputValue()) === password &&
+    return (await passwordInput.inputValue()) === owner.password &&
+      /^\d{6}$/u.test(await totpInput.inputValue()) &&
       (await nameInput.inputValue()) === "Owned Chromium ADMIN factor" &&
       await add.isEnabled();
   }, { message: "React-controlled ADMIN enrollment fields must enable the real button", timeout: 6_000,
@@ -509,6 +523,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(stale.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
     await expect(stale.page.getByLabel("Nova senha", { exact: true })).toBeVisible();
     await expect(stale.page.locator('form input[name="requestId"]')).toHaveValue(requestId);
+    await expect(stale.page.getByRole("button", { name: "Concluir recuperação" }))
+      .toBeEnabled(); // RecoveryCompletionForm deliberately gates submit until hydration.
     const staleCsrf = await stale.page.locator('form input[name="csrfToken"]').inputValue();
     expect(/^v2\./u.test(staleCsrf), "stale form must have a genuine page-issued recovery CSRF token").toBe(true);
     const replayPassword = `replayed-normal-admin-${randomUUID()}-password`;
@@ -524,15 +540,27 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     })).status, "stale browser form must exist before winner consumption").toBe("APPROVED");
     const changedPassword = `new-normal-admin-${randomUUID()}-password`;
     await target.page.getByLabel("Nova senha", { exact: true }).fill(changedPassword);
-    // A successful Server Action alone is insufficient: require a *new*
-    // protected document GET, not a stale RSC update or a generic heading.
-    const bootstrapDocument = target.page.waitForResponse(response => new URL(response.url()).origin === hub &&
-      new URL(response.url()).pathname === "/admin/accounts" && response.request().method() === "GET" &&
-      response.request().resourceType() === "document");
+    // Recovery revokes ADMIN factors, so the bootstrap session must land on
+    // restricted MFA enrollment before the Hub control plane can be reached.
+    const enrollmentUrl = `${hub}/account/security?adminEnrollment=1`;
+    const bootstrapDocument = target.page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === hub && url.pathname === "/account/security" &&
+        url.searchParams.get("adminEnrollment") === "1" && response.request().method() === "GET" &&
+        response.request().resourceType() === "document";
+    });
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
-    await expect(target.page).toHaveURL(`${hub}/admin/accounts`);
-    expect((await bootstrapDocument).status(), "bootstrap must load the actual protected Hub document over HTTP 200").toBe(200);
-    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toBeVisible();
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
+    await expect(target.page.getByRole("status")).toContainText("O painel permanece bloqueado");
+    await expect(target.page.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const deniedAdminDocument = await target.page.goto(`${hub}/admin/accounts`);
+    expect(deniedAdminDocument?.status(), "direct control-plane access must return the restricted setup document").toBe(200);
+    await expect(target.page).toHaveURL(enrollmentUrl);
+    await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
+    const lockStateAfterRecovery = await target.page.evaluate(async () => navigator.locks.query());
+    expect(lockStateAfterRecovery.held?.some(lock => lock.name === "virki-recovery-start-v1")).toBe(false);
     const consumed = await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId },
       select: { status: true, bootstrapSessionId: true } });
     expect(consumed.status).toBe("CONSUMED");

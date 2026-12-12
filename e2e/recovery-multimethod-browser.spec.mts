@@ -62,6 +62,35 @@ async function requireFixture(): Promise<{ fixture: Fixture; database: PrismaCli
   return { fixture: value as Fixture, database: new PrismaClient({ datasources: { db: { url: e2eDatabaseUrl } } }) };
 }
 
+async function expectPendingRecoveryEmailChange(database: PrismaClient, userId: string,
+  oldEmail: string, replacementEmail: string) {
+  const pending = await database.recoveryEmailChange.findFirstOrThrow({
+    where: { userId, cancelledAt: null, finalizedAt: null },
+    select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, createdAt: true, cancellationTokenHash: true }
+  });
+  expect(pending.newEmail).toBe(replacementEmail);
+  expect(pending.newEmailVerifiedAt).toBeInstanceOf(Date);
+  expect(pending.holdUntil.getTime()).toBeGreaterThan(Date.now());
+  expect(pending.cancellationTokenHash).toBeTruthy();
+  const delaySetting = await database.user.findUniqueOrThrow({
+    where: { id: userId }, select: { recoveryEmailChangeDelayHours: true }
+  });
+  expect(pending.holdUntil.getTime() - pending.createdAt.getTime())
+    .toBe(delaySetting.recoveryEmailChangeDelayHours * 60 * 60 * 1000);
+  const cancellationNotice = await database.emailOutboxMessage.findFirstOrThrow({
+    where: {
+      idempotencyKey: `recovery-email-change-cancel:${pending.id}`,
+      recipientEmail: oldEmail,
+      kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    }, select: { payload: true }
+  });
+  const cancellationUrl = new URL(decryptEmailPayload(cancellationNotice.payload).actionUrl ?? "");
+  expect(cancellationUrl.origin).toBe(portalUrl);
+  expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+  expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
+  return pending;
+}
+
 async function openRecovery(browser: Browser, surface: "portal" | "hub") {
   const context = await browser.newContext();
   try {
@@ -723,7 +752,10 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
           await expect(completionPage).toHaveURL(portalUrl + "/account/security?recovered=password", { timeout: 25_000 });
           const recovered = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
           expect(await verifyPassword(recovered.passwordHash ?? "", winningPassword)).toBe(true);
-          expect(recovered.emailNormalized).toBe(replacementEmail ?? ownerEmail);
+          expect(recovered.emailNormalized).toBe(ownerEmail);
+          if (replacementEmail) {
+            await expectPendingRecoveryEmailChange(database, owner.id, ownerEmail, replacementEmail);
+          }
           winnerPasswordHash = recovered.passwordHash;
           consumed = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
           expect(consumed.status).toBe("CONSUMED");
@@ -792,7 +824,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
         expect(await verifyPassword(unchanged.passwordHash ?? "", winningPassword)).toBe(true);
         expect(await verifyPassword(unchanged.passwordHash ?? "", rejectedPassword)).toBe(false);
         expect(unchanged.passwordHash, "replayed completion must not even rehash the winning password").toBe(winnerPasswordHash);
-        expect(unchanged.emailNormalized).toBe(replacementEmail ?? ownerEmail);
+        expect(unchanged.emailNormalized).toBe(ownerEmail);
         const replayedRequest = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
         expect(replayedRequest.status).toBe("CONSUMED");
         expect(replayedRequest.bootstrapSessionId).toBe(consumed.bootstrapSessionId);
@@ -832,7 +864,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
   });
 }
 
-test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, replacement inbox and fresh normal login", async ({ browser }) => {
+test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pending email hold and fresh normal login", async ({ browser }) => {
   test.skip(!mandatoryPasskeyRecovery && !physicalPasskeyEnabled,
     "Physical USER PASSKEY_ADMIN recovery requires VIRKI_E2E_PASSKEYS=true.");
   test.setTimeout(180_000);
@@ -1242,10 +1274,11 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
     await recoveryPage.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
     await expect(recoveryPage).toHaveURL(`${portalUrl}/account/security?recovered=password`, { timeout: 25_000 });
     changed = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
-    expect(changed.email).toBe(replacementEmail);
-    expect(changed.emailNormalized).toBe(replacementEmail);
+    expect(changed.email).toBe(ownerEmail);
+    expect(changed.emailNormalized).toBe(ownerEmail);
     expect(await verifyPassword(changed.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(changed.passwordHash ?? "", oldPassword)).toBe(false);
+    await expectPendingRecoveryEmailChange(database, owner.id, ownerEmail, replacementEmail);
     expect(changed.secondFactorMethod).toBe("EMAIL");
     expect((await database.passkeyCredential.findUniqueOrThrow({ where: { id: credential.id } })).revokedAt).not.toBeNull();
     consumed = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
@@ -1297,7 +1330,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, repla
 
     const freshContext = await newContext();
     const freshPage = await freshContext.newPage();
-    await signInWithMfa(freshPage, portalUrl, "/account/security", replacementEmail, newPassword);
+    await signInWithMfa(freshPage, portalUrl, "/account/security", ownerEmail, newPassword);
     await expect(freshPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
     const freshCookie = (await freshContext.cookies(portalUrl))
       .find((cookie) => cookie.name === sessionCookieName && Boolean(cookie.value));
