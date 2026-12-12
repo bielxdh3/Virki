@@ -521,22 +521,40 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     // never yields a browser response: document navigations, dev-server HMR
     // message kinds and page errors. It changes no request or assertion.
     const staleTrace: string[] = [];
-    const traceStale = (entry: string) => { if (staleTrace.length < 80) staleTrace.push(entry); };
+    const traceStarted = Date.now();
+    const traceStale = (entry: string) => { if (staleTrace.length < 120) staleTrace.push(`${Date.now() - traceStarted}ms ${entry}`); };
     stale.page.on("framenavigated", frame => {
       if (frame === stale.page.mainFrame()) traceStale(`navigated:${new URL(frame.url()).pathname}`);
     });
     stale.page.on("pageerror", error => traceStale(`pageerror:${error.name}`));
+    stale.page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/_next/static/")) return;
+      const headers = request.headers();
+      traceStale(`request:${request.method()}:${request.resourceType()}:${url.pathname}${headers.rsc ? ":rsc" : ""}${headers["next-action"] ? ":action" : ""}`);
+    });
     stale.page.on("websocket", socket => {
-      if (!socket.url().includes("webpack-hmr")) return;
-      traceStale("hmr:open");
+      const path = new URL(socket.url()).pathname;
+      traceStale(`ws:open:${path}`);
       socket.on("framereceived", frame => {
+        let kind: string;
         try {
-          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown };
-          const kind = typeof message.action === "string" ? message.action : typeof message.type === "string" ? message.type : "other";
-          if (!["building", "built", "sync", "ping", "turbopack-connected"].includes(kind) || staleTrace.at(-1) !== `hmr:${kind}`) traceStale(`hmr:${kind}`);
-        } catch { traceStale("hmr:unparsed"); }
+          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown; event?: unknown };
+          const named = [message.action, message.type, message.event].find(value => typeof value === "string");
+          kind = typeof named === "string" ? named : "other";
+        } catch { kind = "unparsed"; }
+        if (staleTrace.at(-1)?.endsWith(`ws:${kind}`) !== true) traceStale(`ws:${kind}`);
       });
-      socket.on("close", () => traceStale("hmr:close"));
+      socket.on("close", () => traceStale(`ws:close:${path}`));
+    });
+    // CI traces showed the dev server's HMR channel fully reloading this tab
+    // after the winner compiled new routes; the reloaded CONSUMED page has no
+    // form, so the replay click never happened. The dev client needs HMR to
+    // hydrate, so relay it until hydration and then stop server frames to this tab.
+    let staleHmrFrozen = false;
+    await stale.page.routeWebSocket(/\/_next\/(webpack-)?hmr/u, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => { if (!staleHmrFrozen) socket.send(message); });
     });
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
@@ -546,6 +564,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(stale.page.locator('form input[name="requestId"]')).toHaveValue(requestId);
     await expect(stale.page.getByRole("button", { name: "Concluir recuperação" }))
       .toBeEnabled(); // RecoveryCompletionForm deliberately gates submit until hydration.
+    staleHmrFrozen = true;
     const staleCsrf = await stale.page.locator('form input[name="csrfToken"]').inputValue();
     expect(/^v2\./u.test(staleCsrf), "stale form must have a genuine page-issued recovery CSRF token").toBe(true);
     const replayPassword = `replayed-normal-admin-${randomUUID()}-password`;
@@ -570,6 +589,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
         url.searchParams.get("adminEnrollment") === "1" && response.request().method() === "GET" &&
         response.request().resourceType() === "document";
     });
+    traceStale("marker:winner-click");
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
     await expect(target.page).toHaveURL(enrollmentUrl);
     expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
@@ -654,6 +674,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     stale.page.on("request", onReplayRequest);
     stale.page.on("response", onReplayResponse);
     stale.page.on("requestfailed", onReplayFailed);
+    traceStale("marker:stale-click");
     const responsePending = stale.page.waitForResponse(response => isReplayPost(response.request()),
       { timeout: 25_000 });
     const staleClickOutcome = stale.page.getByRole("button", { name: "Concluir recuperação", exact: true })
@@ -698,13 +719,30 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "the active browser session must match bootstrapSessionId, not a leftover unrelated session").toBe(bootstrapSession.tokenHash);
     expect(await verifyPassword(updated.passwordHash ?? "", changedPassword)).toBe(true);
     expect(await verifyPassword(updated.passwordHash ?? "", owner.password)).toBe(false);
-    expect(updated.emailNormalized).toBe(replacement);
+    // Recovery holds the verified replacement for the owner's cancellation
+    // window; the account email changes only when that hold is finalized.
+    expect(updated.emailNormalized).toBe(owner.email);
+    const pendingEmailChange = await db.recoveryEmailChange.findFirstOrThrow({
+      where: { userId: owner.id, cancelledAt: null, finalizedAt: null },
+      select: { id: true, newEmail: true, holdUntil: true, cancellationTokenHash: true }
+    });
+    expect(pendingEmailChange.newEmail).toBe(replacement);
+    expect(pendingEmailChange.holdUntil.getTime()).toBeGreaterThan(Date.now());
+    expect(pendingEmailChange.cancellationTokenHash).toBeTruthy();
+    const cancellationNotice = await db.emailOutboxMessage.findFirstOrThrow({ where: {
+      idempotencyKey: `recovery-email-change-cancel:${pendingEmailChange.id}`,
+      recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    }, select: { payload: true } });
+    const cancellationUrl = new URL(decryptEmailPayload(cancellationNotice.payload).actionUrl ?? "");
+    expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+    expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
     expect(updated.secondFactorMethod).toBe("EMAIL");
     expect(await verifyPassword(administrative.passwordHash, owner.administrativePassword)).toBe(true);
     expect(administrative.status).toBe("ACTIVE");
     expect((await db.passkeyCredential.findUniqueOrThrow({ where: { id: enrolled.id } })).revokedAt).not.toBeNull();
     expect((await db.session.findUniqueOrThrow({ where: { id: ownerSession.id } })).revokedAt).not.toBeNull();
-    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } })).toBe(1);
+    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }),
+      "the finalized-change notice must wait for the hold to end").toBe(0);
     expect(await db.passkeyCredential.count({ where: { userId: owner.id, revokedAt: null } })).toBe(0);
     const staleClickError = await staleClickOutcome;
     if (staleClickError) throw staleClickError;
@@ -717,7 +755,18 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(replayResponse.request().headers()["next-action"]).toBe(replayHeaders["next-action"]);
     expect(replayResponse.request().postData()).toContain(requestId);
     expect(replayResponse.request().postData()).toContain(replayPassword);
-    await expect(stale.page).toHaveURL(`${hub}/recover?requestId=${requestId}&error=1`);
+    // The stale tab's HMR is frozen, so the dev client may not apply the RSC
+    // redirect itself. Prove the server's redirect target, then load it, as the
+    // USER replay test does.
+    const rejectedUrl = `${hub}/recover?requestId=${requestId}&error=1`;
+    const actionRedirect = (await replayResponse.headerValue("x-action-redirect"))?.split(";", 1)[0] ??
+      await replayResponse.headerValue("location");
+    expect(actionRedirect, "rejected Server Action must redirect to the original request").toBeTruthy();
+    expect(new URL(actionRedirect!, hub).href).toBe(rejectedUrl);
+    const rejectedDocument = await stale.page.goto(rejectedUrl);
+    expect(rejectedDocument?.status()).toBe(200);
+    await expect(stale.page.locator('p.form-error[role="alert"]')).toBeVisible();
+    await expect(stale.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     const addedDenials = (await recoveryDenials()).filter(row =>
       !denialBaseline.some(previous => previous.id === row.id));
     expect(addedDenials, "this single real browser replay must persist exactly one NEW recovery-complete denial")
