@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createTestUser, integrationOptions, uniqueEmail } from "./integration-fixtures";
-import { canOfferRecoveryEmailRebind, completeRecoveryEmailRebind, isRecoveryEmailRebindSession, startRecoveryEmailRebind, type RecoveryEmailRebindActor } from "./recovery-email-rebind";
+import { canOfferRecoveryEmailRebind, completeRecoveryEmailRebind, finalizeRecoveryEmailChange, isRecoveryEmailRebindSession, startRecoveryEmailRebind, type RecoveryEmailRebindActor } from "./recovery-email-rebind";
 import { hashEmailAddress, hashSecurityCode } from "./security";
 
 after(() => prisma.$disconnect());
@@ -92,4 +92,30 @@ test("legacy non-EMAIL consumed recovery alone may show rebind; revoked and expi
   assert.equal(await canOfferRecoveryEmailRebind(actor), false, "expired session must not show the form");
   assert.equal(await canOfferRecoveryEmailRebind({ ...actor, user: { ...actor.user, id: "foreign-user" } }), false);
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: account.id } })).email, actor.user.email);
+});
+
+test("email-change finalization revalidates the acting session instead of trusting its snapshot", integrationOptions, async () => {
+  for (const state of ["revoked", "expired", "live"] as const) {
+    const account = await createTestUser({ label: `finalize-${state}` });
+    const now = new Date();
+    const session = await prisma.session.create({ data: {
+      userId: account.id, tokenHash: randomBytes(32).toString("base64url"), authenticationMethods: ["password", "totp"],
+      expiresAt: state === "expired" ? new Date(now.getTime() - 1000) : new Date(now.getTime() + 60 * 60_000),
+      revokedAt: state === "revoked" ? now : null
+    } });
+    const newEmail = uniqueEmail(`finalize-${state}-new`);
+    await prisma.recoveryEmailChange.create({ data: {
+      userId: account.id, oldEmailHash: hashEmailAddress(account.email), newEmail,
+      newEmailVerifiedAt: now, holdUntil: new Date(now.getTime() - 1000)
+    } });
+    const actor = { id: session.id, user: { id: account.id, role: "USER" } };
+    if (state === "live") {
+      await finalizeRecoveryEmailChange(actor);
+      assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: account.id } })).email, newEmail);
+      continue;
+    }
+    await assert.rejects(finalizeRecoveryEmailChange(actor), `${state} acting session must not finalize`);
+    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: account.id } })).email, account.email);
+    assert.equal(await prisma.recoveryEmailChange.count({ where: { userId: account.id, finalizedAt: null } }), 1);
+  }
 });

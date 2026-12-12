@@ -17,7 +17,10 @@ const PUBLIC_ROUTES = new Set([
   "/api/logout",
   "/api/health",
   "/recover",
-  "/recover/open"
+  "/recover/open",
+  // The original-mailbox owner may hold no session (recovery revoked them).
+  // The page and action keep their token, CSRF, same-origin and rate limits.
+  "/recover/email-change/cancel"
 ]);
 const OIDC_ROOT_ROUTES = new Set([
   "/auth",
@@ -143,7 +146,7 @@ export async function evaluateProxyRequest(request: NextRequest, env: Readonly<R
   // return HTTP 500. Recovery actions retain their scoped CSRF check after
   // ingress; login-page forms submit through the separate /api/login routes.
   if (request.method === "POST" &&
-      (pathname === "/recover" || pathname === "/login" || pathname === "/login/verify") &&
+      (pathname === "/recover" || pathname === "/recover/email-change/cancel" || pathname === "/login" || pathname === "/login/verify") &&
       !hasSameOrigin(request.headers)) {
     return withCsp(new NextResponse("Forbidden", { status: 403, headers: { "Cache-Control": "no-store" } }));
   }

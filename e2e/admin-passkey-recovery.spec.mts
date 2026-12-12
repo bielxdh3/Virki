@@ -517,6 +517,27 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite, expires: cookie.expires
     })));
     const staleUrl = `${hub}/recover?requestId=${requestId}`;
+    // Secret-free lifecycle trace, reported only if the single replay click
+    // never yields a browser response: document navigations, dev-server HMR
+    // message kinds and page errors. It changes no request or assertion.
+    const staleTrace: string[] = [];
+    const traceStale = (entry: string) => { if (staleTrace.length < 80) staleTrace.push(entry); };
+    stale.page.on("framenavigated", frame => {
+      if (frame === stale.page.mainFrame()) traceStale(`navigated:${new URL(frame.url()).pathname}`);
+    });
+    stale.page.on("pageerror", error => traceStale(`pageerror:${error.name}`));
+    stale.page.on("websocket", socket => {
+      if (!socket.url().includes("webpack-hmr")) return;
+      traceStale("hmr:open");
+      socket.on("framereceived", frame => {
+        try {
+          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown };
+          const kind = typeof message.action === "string" ? message.action : typeof message.type === "string" ? message.type : "other";
+          if (!["building", "built", "sync", "ping", "turbopack-connected"].includes(kind) || staleTrace.at(-1) !== `hmr:${kind}`) traceStale(`hmr:${kind}`);
+        } catch { traceStale("hmr:unparsed"); }
+      });
+      socket.on("close", () => traceStale("hmr:close"));
+    });
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
     await expect(stale.page).toHaveURL(staleUrl);
@@ -738,6 +759,22 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(lateFailedPosts.every(request => request === originalPost),
       "only the same server-confirmed POST may report a late RSC/navigation abort").toBe(true);
     expect(lateFailedPosts.length, "a duplicate late transport failure is forbidden").toBeLessThanOrEqual(1);
+    } catch (error) {
+      const button = stale.page.getByRole("button", { name: "Concluir recuperação", exact: true });
+      const formState = {
+        url: new URL(stale.page.url()).pathname + new URL(stale.page.url()).search.replace(requestId, "<requestId>"),
+        buttonCount: await button.count().catch(() => -1),
+        buttonEnabled: await button.isEnabled({ timeout: 500 }).catch(() => null),
+        passwordLength: await stale.page.getByLabel("Nova senha", { exact: true }).inputValue({ timeout: 500 })
+          .then(value => value.length).catch(() => -1),
+        observedPosts: observedPosts.length, failedPosts: failedPosts.length,
+        locks: await stale.page.evaluate(async () => {
+          const state = await navigator.locks.query();
+          return { held: state.held?.map(lock => lock.name) ?? [], pending: state.pending?.map(lock => lock.name) ?? [] };
+        }).catch(() => null)
+      };
+      console.log(`ADMIN stale replay diagnostics: ${JSON.stringify({ formState, trace: staleTrace })}`);
+      throw error;
     } finally {
       stale.page.off("request", onReplayRequest);
       stale.page.off("response", onReplayResponse);
