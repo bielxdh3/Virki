@@ -10,7 +10,7 @@ import { getSurface, safeReturnTo, requestHost } from "../../../lib/surface";
 import { listUserPasskeys, passkeysEnabledForRequest } from "@virki/auth/passkeys";
 import { PasskeyManager } from "./passkey-manager";
 import { ProtectedPageLifecycle } from "../../protected-page-lifecycle";
-import { AccountSecurityErrorMessage } from "./account-security-error-message";
+import { AccountSecurityErrorMessage, RecoveryEmailDelayErrorMessage } from "./account-security-error-message";
 
 export const dynamic = "force-dynamic";
 
@@ -58,13 +58,14 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
     <a className="text-link" href={data.session.user.role === "ADMIN" ? "/admin/security" : "/"}>← Voltar</a>
     <header className="page-header"><div><p className="eyebrow">Minha conta</p><h1>Segurança</h1><p>{data.session.user.displayName || data.session.user.email}</p></div></header>
     {params.status === "sessions" ? <p className="form-success" role="status">Outras sessões encerradas. Esta sessão continua ativa.</p> : params.status === "no-sessions" ? <p className="form-success" role="status">Nenhuma outra sessão ativa foi encontrada. Esta sessão continua ativa.</p> : params.status ? <p className="form-success" role="status">Alteração concluída.</p> : null}
-    {params.error && <p className="form-error" role="alert">{params.error === "sessions" ? "Não foi possível encerrar as outras sessões. Confira a senha e tente novamente." : "A ação não foi concluída. Confira o código e tente novamente."}</p>}
+    {params.error && params.error !== "email-delay" && <p className="form-error" role="alert">{params.error === "sessions" ? "Não foi possível encerrar as outras sessões. Confira a senha e tente novamente." : "A ação não foi concluída. Confira o código e tente novamente."}</p>}
     {params.recovered === "totp" ? <section className="surface" aria-labelledby="totp-recovered-title"><h2 id="totp-recovered-title">Autenticador anterior revogado</h2><p className="form-success" role="status">Configure o TOTP novamente e guarde os novos códigos de recuperação.</p>{recoveryContinueTo ? <a className="button-primary" href={recoveryContinueTo}>Continuar para o acesso solicitado</a> : null}</section> : null}
     {showRecoveryEmailRebind ? <RecoveryEmailRebindControl csrf={csrf} oldEmail={data.session.user.email} /> : null}
     {data.recoveryEmailChange ? <section className="surface" aria-labelledby="recovery-email-delay-title">
       <h2 id="recovery-email-delay-title">Recovery email safety / Segurança da troca de e-mail</h2>
       <p>After recovery, a verified new address waits 24, 48, or 72 hours before it becomes the account email. The previous address receives a one-use cancellation link. / Depois da recuperação, um novo e-mail verificado aguarda 24, 48 ou 72 horas antes de se tornar o e-mail da conta. O endereço anterior recebe um link de cancelamento de uso único.</p>
       <form action={updateRecoveryEmailChangeDelayAction} className="form-stack"><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><label>Waiting period / Prazo de espera<select name="delayHours" defaultValue={String(data.recoveryEmailChange.delayHours)}><option value="24">24 hours / 24 horas</option><option value="48">48 hours / 48 horas</option><option value="72">72 hours / 72 horas</option></select></label><button type="submit">Save setting / Salvar preferência</button></form>
+      <RecoveryEmailDelayErrorMessage error={params.error} />
       {data.recoveryEmailChange.pendingChange ? <div className="form-stack"><p>The new address {data.recoveryEmailChange.pendingChange.newEmail} is verified and held until {formatDateTime(data.recoveryEmailChange.pendingChange.holdUntil)}. / O novo endereço {data.recoveryEmailChange.pendingChange.newEmail} está verificado e aguardando até {formatDateTime(data.recoveryEmailChange.pendingChange.holdUntil)}.</p>{data.recoveryEmailChange.pendingChange.holdUntil <= new Date() ? <form action={finalizeRecoveryEmailChangeAction}><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><button className="button-primary" type="submit">Finalize email change / Concluir troca de e-mail</button></form> : null}</div> : null}
     </section> : null}
     {data.state && !data.state.emailVerified ? <section className="surface"><h2>Confirme seu e-mail</h2><p>O endereço ainda não foi confirmado. Encerre esta sessão e entre novamente para receber um código de verificação.</p><form action="/api/logout" method="post"><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={logoutCsrf} /><button type="submit">Sair e verificar e-mail</button></form></section> : null}
