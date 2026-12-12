@@ -72,11 +72,15 @@ function RecoveryLongCodeProof({ verified, csrf, csrfFieldName, requestId, actio
       <input type="hidden" name={csrfFieldName} value={csrf} />
       <input type="hidden" name="requestId" value={requestId} />
       <p className="muted">Enter one unused code saved when you enrolled TOTP. / Informe um código não utilizado salvo ao ativar o autenticador.</p>
-      {state.status === "error" ? <p className="form-error" role="alert">The recovery code could not be verified. / Não foi possível validar o código.</p> : null}
-      <label>Recovery code / Código de recuperação<input type="text" name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern="[A-Fa-f0-9-\s]{18,32}" minLength={18} maxLength={32} required disabled={pending} /></label>
+      {state.status === "error" ? <RecoveryCodeProofErrorMessage /> : null}
+      <label>Recovery code / Código de recuperação<input type="text" name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern={String.raw`[A-Fa-f0-9\-\s]{18,32}`} minLength={18} maxLength={32} required disabled={pending} /></label>
       <button className="button-primary" disabled={pending} type="submit">{pending ? "Verifying / Validando" : "Confirm / Confirmar"}</button>
     </form>}
   </div>;
+}
+
+export function RecoveryCodeProofErrorMessage() {
+  return <p className="form-error" role="alert">The recovery code could not be verified. / Não foi possível validar o código.</p>;
 }
 
 function RecoveryCodeProof({ title, description, verified, action, csrf, csrfFieldName, requestId }: {

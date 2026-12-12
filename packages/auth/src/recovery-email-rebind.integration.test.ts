@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createTestUser, integrationOptions, uniqueEmail } from "./integration-fixtures";
-import { canOfferRecoveryEmailRebind, completeRecoveryEmailRebind, finalizeRecoveryEmailChange, isRecoveryEmailRebindSession, startRecoveryEmailRebind, type RecoveryEmailRebindActor } from "./recovery-email-rebind";
+import { canOfferRecoveryEmailRebind, cancelRecoveryEmailChange, completeRecoveryEmailRebind, finalizeRecoveryEmailChange, isRecoveryEmailRebindSession, startRecoveryEmailRebind, type RecoveryEmailRebindActor } from "./recovery-email-rebind";
 import { hashEmailAddress, hashSecurityCode } from "./security";
 
 after(() => prisma.$disconnect());
@@ -119,3 +119,63 @@ test("email-change finalization revalidates the acting session instead of trusti
     assert.equal(await prisma.recoveryEmailChange.count({ where: { userId: account.id, finalizedAt: null } }), 1);
   }
 });
+
+for (const role of ["USER", "ADMIN"] as const) {
+test(`verified new-mail link resumes ${role} finalization after session loss but preserves the hold`, integrationOptions, async () => {
+  const account = await createTestUser({ role, label: `email-change-link-resume-${role.toLowerCase()}` });
+  const now = new Date();
+  const newEmail = uniqueEmail("email-change-link-new");
+  const completionToken = randomBytes(32).toString("base64url");
+  const cancellationToken = randomBytes(32).toString("base64url");
+  const completionTokenHash = createHash("sha256").update("Virki recovery email completion v1:").update(completionToken, "utf8").digest("hex");
+  const cancellationTokenHash = createHash("sha256").update("Virki recovery email cancellation v1:").update(cancellationToken, "utf8").digest("hex");
+  const session = await prisma.session.create({ data: {
+    userId: account.id, tokenHash: randomBytes(32).toString("base64url"), authenticationMethods: ["recovery", "passkey", "totp"],
+    expiresAt: new Date(now.getTime() + 60 * 60_000)
+  } });
+  const change = await prisma.recoveryEmailChange.create({ data: {
+    userId: account.id, oldEmailHash: hashEmailAddress(account.email), newEmail,
+    newEmailVerifiedAt: now, holdUntil: new Date(now.getTime() + 60 * 60_000),
+    cancellationTokenHash, finalizationTokenHash: completionTokenHash
+  } });
+  const service = await import("./recovery-email-rebind");
+  const finalizeByLink = Reflect.get(service, "finalizeRecoveryEmailChangeByToken") as ((token: string) => Promise<void>) | undefined;
+  assert.equal(typeof finalizeByLink, "function", "the verified new mailbox needs a sessionless completion capability");
+  await assert.rejects(finalizeByLink!(completionToken), "the new-mail link must not bypass the cancellation hold");
+  let pending = await prisma.recoveryEmailChange.findUniqueOrThrow({ where: { id: change.id } });
+  assert.equal(pending.finalizationTokenHash, completionTokenHash, "an early click must leave the one-use link available");
+  assert.equal(pending.cancellationTokenHash, cancellationTokenHash, "the old mailbox can still cancel during the hold");
+  await prisma.recoveryEmailChange.update({ where: { id: change.id }, data: { holdUntil: new Date(Date.now() - 1000) } });
+
+  await finalizeByLink!(completionToken);
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: account.id } })).email, newEmail);
+  pending = await prisma.recoveryEmailChange.findUniqueOrThrow({ where: { id: change.id } });
+  assert.ok(pending.finalizedAt);
+  assert.equal(pending.cancellationTokenHash, null);
+  assert.equal(pending.finalizationTokenHash, null, "completion consumes both capabilities");
+  assert.ok((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).revokedAt, "completion revokes the lost recovery session");
+  await assert.rejects(finalizeByLink!(completionToken), "the completion capability must be one use");
+});
+}
+
+for (const role of ["USER", "ADMIN"] as const) {
+test(`original-mailbox ${role} cancellation invalidates the new-mail completion link`, integrationOptions, async () => {
+  const account = await createTestUser({ role, label: `email-change-link-cancel-${role.toLowerCase()}` });
+  const now = new Date();
+  const completionToken = randomBytes(32).toString("base64url");
+  const cancellationToken = randomBytes(32).toString("base64url");
+  const completionTokenHash = createHash("sha256").update("Virki recovery email completion v1:").update(completionToken, "utf8").digest("hex");
+  const cancellationTokenHash = createHash("sha256").update("Virki recovery email cancellation v1:").update(cancellationToken, "utf8").digest("hex");
+  const change = await prisma.recoveryEmailChange.create({ data: {
+    userId: account.id, oldEmailHash: hashEmailAddress(account.email), newEmail: uniqueEmail("email-change-cancel-new"),
+    newEmailVerifiedAt: now, holdUntil: new Date(now.getTime() + 60 * 60_000),
+    cancellationTokenHash, finalizationTokenHash: completionTokenHash
+  } });
+
+  await cancelRecoveryEmailChange(cancellationToken);
+  const cancelled = await prisma.recoveryEmailChange.findUniqueOrThrow({ where: { id: change.id } });
+  assert.ok(cancelled.cancelledAt);
+  assert.equal(cancelled.cancellationTokenHash, null);
+  assert.equal(cancelled.finalizationTokenHash, null, "the original-mailbox veto revokes the new-mail capability");
+});
+}

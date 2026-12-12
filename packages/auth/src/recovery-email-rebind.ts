@@ -47,6 +47,10 @@ function hashRecoveryEmailChangeToken(token: string): string {
   return createHash("sha256").update("Virki recovery email cancellation v1:").update(token, "utf8").digest("hex");
 }
 
+function hashRecoveryEmailCompletionToken(token: string): string {
+  return createHash("sha256").update("Virki recovery email completion v1:").update(token, "utf8").digest("hex");
+}
+
 export async function createPendingRecoveryEmailChangeInTransaction(tx: Prisma.TransactionClient, input: {
   userId: string; oldEmail: string; newEmail: string; displayName: string; role: "USER" | "ADMIN";
   newEmailVerifiedAt: Date; startedAt: Date; delayHours: number; locale?: "pt-BR" | "en";
@@ -56,21 +60,29 @@ export async function createPendingRecoveryEmailChangeInTransaction(tx: Prisma.T
   const oldEmailHash = hashEmailAddress(input.oldEmail);
   const token = randomBytes(32).toString("base64url");
   const actionUrl = new URL(`/recover/email-change/cancel?token=${encodeURIComponent(token)}`, getRecoveryActionBaseUrl("USER")!).toString();
+  const completionToken = randomBytes(32).toString("base64url");
+  const completionUrl = new URL(`/recover/email-change/complete?token=${encodeURIComponent(completionToken)}`, getRecoveryActionBaseUrl("USER")!).toString();
   const now = input.startedAt;
   await tx.recoveryEmailChange.updateMany({
     where: { userId: input.userId, cancelledAt: null, finalizedAt: null },
-    data: { cancelledAt: now, cancellationTokenHash: null }
+    data: { cancelledAt: now, cancellationTokenHash: null, finalizationTokenHash: null }
   });
   const request = await tx.recoveryEmailChange.create({ data: {
     userId: input.userId, oldEmailHash, newEmail: input.newEmail,
     newEmailVerifiedAt: input.newEmailVerifiedAt, holdUntil,
-    cancellationTokenHash: hashRecoveryEmailChangeToken(token), createdAt: now
+    cancellationTokenHash: hashRecoveryEmailChangeToken(token), finalizationTokenHash: hashRecoveryEmailCompletionToken(completionToken), createdAt: now
   } });
   await enqueueEmailMessageForClient(tx, {
     idempotencyKey: `recovery-email-change-cancel:${request.id}`,
     kind: "RECOVERY_EMAIL_CHANGE_CANCEL", recipientEmail: input.oldEmail,
     locale: input.locale ?? "pt-BR",
     payload: { publicValues: { displayName: input.displayName }, protectedValues: { actionUrl } }
+  });
+  await enqueueEmailMessageForClient(tx, {
+    idempotencyKey: `recovery-email-change-complete:${request.id}`,
+    kind: "RECOVERY_EMAIL_CHANGE_COMPLETE", recipientEmail: input.newEmail,
+    locale: input.locale ?? "pt-BR",
+    payload: { publicValues: { displayName: input.displayName }, protectedValues: { actionUrl: completionUrl } }
   });
   await writeAuditLogInTransaction(tx, {
     eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_REQUESTED", result: "SUCCESS", actorUserId: input.userId,
@@ -126,7 +138,7 @@ export async function cancelRecoveryEmailChange(token: string, sourceAddress?: s
     const change = await tx.recoveryEmailChange.findUnique({ where: { id: candidate.id }, select: { id: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true, cancellationTokenHash: true } });
     if (!change || change.cancellationTokenHash !== tokenHash || !isRecoveryEmailChangeCancellable(change, new Date())) throw ERROR;
     const cancelled = await tx.$executeRaw`
-      UPDATE "RecoveryEmailChange" SET "cancelledAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL
+      UPDATE "RecoveryEmailChange" SET "cancelledAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL, "finalizationTokenHash" = NULL
       WHERE "id" = ${change.id} AND "userId" = ${candidate.userId}
         AND "cancellationTokenHash" = ${tokenHash} AND "cancelledAt" IS NULL AND "finalizedAt" IS NULL
         AND "holdUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
@@ -138,37 +150,76 @@ export async function cancelRecoveryEmailChange(token: string, sourceAddress?: s
 
 export async function finalizeRecoveryEmailChange(actor: { id: string; user: { id: string; role: string } }): Promise<void> {
   if ((actor.user.role !== "USER" && actor.user.role !== "ADMIN") || !/^[A-Za-z0-9_-]{8,80}$/u.test(actor.id)) throw ERROR;
-  await prisma.$transaction(async tx => {
-    if (!await lockActiveRecoveryAccountInTransaction(tx, actor.user.id, actor.user.role as "USER" | "ADMIN")) throw ERROR;
-    // The authenticated snapshot is not authoritative: lock the acting Session
-    // (User -> Session order) so a concurrent revocation cannot slip past.
-    if (!await lockLiveActingSession(tx, actor.id, actor.user.id)) throw ERROR;
-    const user = await tx.user.findUnique({ where: { id: actor.user.id }, select: { email: true, emailNormalized: true, role: true, emailVerifiedAt: true } });
-    if (!user || user.role !== actor.user.role) throw ERROR;
-    const change = await tx.recoveryEmailChange.findFirst({ where: { userId: actor.user.id, cancelledAt: null, finalizedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true, oldEmailHash: true } });
-    if (!change || !isRecoveryEmailChangeFinalizable(change, new Date()) || change.oldEmailHash !== hashEmailAddress(user.emailNormalized ?? user.email) ||
-        await tx.user.count({ where: { id: { not: actor.user.id }, OR: [{ email: change.newEmail }, { emailNormalized: change.newEmail }] } }) !== 0) throw ERROR;
-    const claimed = await tx.$executeRaw`
-      UPDATE "RecoveryEmailChange" SET "finalizedAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL
-      WHERE "id" = ${change.id} AND "userId" = ${actor.user.id}
-        AND "cancelledAt" IS NULL AND "finalizedAt" IS NULL
-        AND "oldEmailHash" = ${change.oldEmailHash}
-        AND "holdUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
-    `;
-    if (claimed !== 1) throw ERROR;
-    const rebound = await tx.user.updateMany({ where: { id: actor.user.id, role: actor.user.role as "USER" | "ADMIN", email: user.email, emailNormalized: user.emailNormalized }, data: {
-      email: change.newEmail, emailNormalized: change.newEmail, emailVerifiedAt: change.newEmailVerifiedAt
-    } });
-    if (rebound.count !== 1) throw ERROR;
-    // Recheck DB-clock expiry right before the irreversible session revocation.
-    if (!await lockLiveActingSession(tx, actor.id, actor.user.id)) throw ERROR;
-    const now = new Date();
-    await tx.deviceChallenge.updateMany({ where: { userId: actor.user.id, consumedAt: null }, data: { status: "REVOKED", consumedAt: now } });
-    await tx.accountRecoveryRequest.updateMany({ where: { userId: actor.user.id, status: { in: ["PENDING", "APPROVED"] } }, data: { status: "EXPIRED" } });
-    await tx.session.updateMany({ where: { userId: actor.user.id, revokedAt: null }, data: { revokedAt: now } });
-    await enqueueEmailMessageForClient(tx, { idempotencyKey: `recovery-email-change-finalized:${change.id}`, kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: user.email, locale: "pt-BR", payload: { publicValues: {} } });
-    await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED", result: "SUCCESS", actorUserId: actor.user.id, actorRole: user.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(change.id) }, message: "Recovery email change finalized after its cancellation hold." });
-  }, { isolationLevel: "ReadCommitted" });
+  await prisma.$transaction(tx => finalizeRecoveryEmailChangeInTransaction(tx, {
+    userId: actor.user.id, role: actor.user.role as "USER" | "ADMIN", actorSessionId: actor.id
+  }), { isolationLevel: "ReadCommitted" });
+}
+
+export async function finalizeRecoveryEmailChangeByToken(token: string, sourceAddress?: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token) || (sourceAddress && !isTrustedClientAddress(sourceAddress)) ||
+      (process.env.NODE_ENV === "production" && !isTrustedClientAddress(sourceAddress))) throw ERROR;
+  const tokenHash = hashRecoveryEmailCompletionToken(token);
+  const allowed = await prisma.$transaction(async tx => {
+    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-complete-source:${sourceAddress ?? "unknown"}`, new Date(), 20);
+    const capability = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-complete-token:${tokenHash}`, new Date(), 6);
+    return address.allowed && capability.allowed;
+  });
+  if (!allowed) throw ERROR;
+  const candidate = await prisma.recoveryEmailChange.findUnique({ where: { finalizationTokenHash: tokenHash }, select: { userId: true, user: { select: { role: true } } } });
+  if (!candidate || (candidate.user.role !== "USER" && candidate.user.role !== "ADMIN")) throw ERROR;
+  await prisma.$transaction(tx => finalizeRecoveryEmailChangeInTransaction(tx, {
+    userId: candidate.userId, role: candidate.user.role, finalizationTokenHash: tokenHash
+  }), { isolationLevel: "ReadCommitted" });
+}
+
+async function finalizeRecoveryEmailChangeInTransaction(tx: Prisma.TransactionClient, input: {
+  userId: string;
+  role: "USER" | "ADMIN";
+  actorSessionId?: string;
+  finalizationTokenHash?: string;
+}): Promise<void> {
+  if (Boolean(input.actorSessionId) === Boolean(input.finalizationTokenHash)) throw ERROR;
+  if (!await lockActiveRecoveryAccountInTransaction(tx, input.userId, input.role)) throw ERROR;
+  if (input.actorSessionId && !await lockLiveActingSession(tx, input.actorSessionId, input.userId)) throw ERROR;
+  const user = await tx.user.findUnique({ where: { id: input.userId }, select: { email: true, emailNormalized: true, role: true, emailVerifiedAt: true } });
+  if (!user || user.role !== input.role) throw ERROR;
+  const changeCandidate = await tx.recoveryEmailChange.findFirst({
+    where: {
+      userId: input.userId, cancelledAt: null, finalizedAt: null,
+      ...(input.finalizationTokenHash ? { finalizationTokenHash: input.finalizationTokenHash } : {})
+    }, orderBy: { createdAt: "desc" }, select: { id: true }
+  });
+  if (!changeCandidate) throw ERROR;
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "RecoveryEmailChange" WHERE "id" = ${changeCandidate.id} AND "userId" = ${input.userId} FOR UPDATE`;
+  if (rows.length !== 1) throw ERROR;
+  const change = await tx.recoveryEmailChange.findUnique({ where: { id: changeCandidate.id }, select: {
+    id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true,
+    cancelledAt: true, finalizedAt: true, oldEmailHash: true, finalizationTokenHash: true
+  } });
+  if (!change || (input.finalizationTokenHash && change.finalizationTokenHash !== input.finalizationTokenHash) ||
+      !isRecoveryEmailChangeFinalizable(change, new Date()) || change.oldEmailHash !== hashEmailAddress(user.emailNormalized ?? user.email) ||
+      await tx.user.count({ where: { id: { not: input.userId }, OR: [{ email: change.newEmail }, { emailNormalized: change.newEmail }] } }) !== 0) throw ERROR;
+  const tokenHash = input.finalizationTokenHash ?? null;
+  const claimed = await tx.$executeRaw`
+    UPDATE "RecoveryEmailChange" SET "finalizedAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "cancellationTokenHash" = NULL, "finalizationTokenHash" = NULL
+    WHERE "id" = ${change.id} AND "userId" = ${input.userId}
+      AND "cancelledAt" IS NULL AND "finalizedAt" IS NULL
+      AND "oldEmailHash" = ${change.oldEmailHash}
+      AND (${tokenHash}::text IS NULL OR "finalizationTokenHash" = ${tokenHash})
+      AND "holdUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
+  `;
+  if (claimed !== 1) throw ERROR;
+  const rebound = await tx.user.updateMany({ where: {
+    id: input.userId, role: user.role as "USER" | "ADMIN", email: user.email, emailNormalized: user.emailNormalized
+  }, data: { email: change.newEmail, emailNormalized: change.newEmail, emailVerifiedAt: change.newEmailVerifiedAt } });
+  if (rebound.count !== 1) throw ERROR;
+  if (input.actorSessionId && !await lockLiveActingSession(tx, input.actorSessionId, input.userId)) throw ERROR;
+  const now = new Date();
+  await tx.deviceChallenge.updateMany({ where: { userId: input.userId, consumedAt: null }, data: { status: "REVOKED", consumedAt: now } });
+  await tx.accountRecoveryRequest.updateMany({ where: { userId: input.userId, status: { in: ["PENDING", "APPROVED"] } }, data: { status: "EXPIRED" } });
+  await tx.session.updateMany({ where: { userId: input.userId, revokedAt: null }, data: { revokedAt: now } });
+  await enqueueEmailMessageForClient(tx, { idempotencyKey: `recovery-email-change-finalized:${change.id}`, kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: user.email, locale: "pt-BR", payload: { publicValues: {} } });
+  await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED", result: "SUCCESS", actorUserId: input.userId, actorRole: user.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(change.id) }, message: "Recovery email change finalized after its cancellation hold." });
 }
 
 async function lockLiveActingSession(tx: Prisma.TransactionClient, sessionId: string, userId: string): Promise<boolean> {

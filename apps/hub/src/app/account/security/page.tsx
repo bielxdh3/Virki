@@ -10,6 +10,7 @@ import { getSurface, safeReturnTo, requestHost } from "../../../lib/surface";
 import { listUserPasskeys, passkeysEnabledForRequest } from "@virki/auth/passkeys";
 import { PasskeyManager } from "./passkey-manager";
 import { ProtectedPageLifecycle } from "../../protected-page-lifecycle";
+import { AccountSecurityErrorMessage } from "./account-security-error-message";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +40,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
       <ProtectedPageLifecycle />
       <main className="admin-main" data-protected-page-content>
         <header className="page-header"><div><p className="eyebrow">Virki / Admin setup</p><h1>Secure admin access / Proteja o acesso administrativo</h1></div></header>
+        <AccountSecurityErrorMessage error={params.error} />
         {data.state?.emailVerified ? <p role="status">Confirme seu fator ADMIN por TOTP ou cadastre uma passkey deste Hub. O painel permanece bloqueado até concluir uma dessas opções.</p> : <section className="surface"><h2>Verifique seu e-mail</h2><p>O acesso ADMIN exige e-mail confirmado e TOTP ou passkey. Saia e entre novamente para receber o código de verificação do e-mail.</p><form action="/api/logout" method="post"><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={logoutCsrf} /><button type="submit">Sair e verificar e-mail</button></form></section>}
         {data.state?.emailVerified && !data.adminReady ? <>
           <TotpControls csrf={csrf} active={data.state?.totpStatus === "ACTIVE"} pending={totpPending} />

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import type { Prisma } from "@virki/database";
 import { createPendingRecoveryEmailChangeInTransaction, getRecoveryEmailHoldUntil, isRecoveryEmailChangeCancellable, isRecoveryEmailChangeFinalizable, isRecoveryEmailRebindSession, normalizeNewRecoveryEmail, RECOVERY_EMAIL_REBIND_WINDOW_MS } from "./recovery-email-rebind";
@@ -54,7 +55,7 @@ test("veto wins only before the hold deadline and finalization starts at the dea
   assert.equal(isRecoveryEmailChangeFinalizable({ ...pending, cancelledAt: holdUntil }, holdUntil), false);
 });
 
-test("verified replacement is held and one-use cancellation is enqueued to the old address", async (context) => {
+test("verified replacement is held and sends distinct one-use links to the old and new addresses", async (context) => {
   const names = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME"] as const;
   const previous = new Map(names.map(name => [name, process.env[name]]));
   Object.assign(process.env, { NODE_ENV: "test", VIRKI_PORTAL_URL: "https://portal.biel.dev.br", VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br" });
@@ -66,13 +67,13 @@ test("verified replacement is held and one-use cancellation is enqueued to the o
   });
 
   let change: Record<string, unknown> | undefined;
-  let message: Record<string, unknown> | undefined;
+  const messages: Record<string, unknown>[] = [];
   const tx = {
     recoveryEmailChange: {
       updateMany: async () => ({ count: 0 }),
       create: async ({ data }: { data: Record<string, unknown> }) => { change = data; return { id: "synthetic-email-change" }; }
     },
-    emailOutboxMessage: { upsert: async ({ create }: { create: Record<string, unknown> }) => { message = create; return {}; } },
+    emailOutboxMessage: { upsert: async ({ create }: { create: Record<string, unknown> }) => { messages.push(create); return {}; } },
     auditLog: { create: async () => ({}) }
   } as unknown as Prisma.TransactionClient;
   const startedAt = new Date("2026-12-10T12:00:00.000Z");
@@ -85,17 +86,34 @@ test("verified replacement is held and one-use cancellation is enqueued to the o
   assert.equal(change?.newEmail, "new@example.invalid");
   assert.equal((change?.holdUntil as Date).toISOString(), "2026-12-12T12:00:00.000Z");
   assert.match(String(change?.cancellationTokenHash), /^[a-f0-9]{64}$/u);
-  assert.equal(message?.kind, "RECOVERY_EMAIL_CHANGE_CANCEL");
-  assert.equal(message?.recipientEmail, "old@example.invalid");
-  assert.equal(message?.idempotencyKey, "recovery-email-change-cancel:synthetic-email-change");
-  const payload = decryptEmailPayload(message?.payload as never);
+  const cancellationMessage = messages.find(message => message.kind === "RECOVERY_EMAIL_CHANGE_CANCEL");
+  const completionMessage = messages.find(message => message.kind === "RECOVERY_EMAIL_CHANGE_COMPLETE");
+  assert.ok(cancellationMessage);
+  assert.ok(completionMessage, "the verified new mailbox needs a resumable completion link");
+  assert.equal(cancellationMessage.recipientEmail, "old@example.invalid");
+  assert.equal(cancellationMessage.idempotencyKey, "recovery-email-change-cancel:synthetic-email-change");
+  assert.equal(completionMessage.recipientEmail, "new@example.invalid");
+  assert.equal(completionMessage.idempotencyKey, "recovery-email-change-complete:synthetic-email-change");
+  assert.match(String(change?.finalizationTokenHash), /^[a-f0-9]{64}$/u);
+  const payload = decryptEmailPayload(cancellationMessage.payload as never);
   assert.equal(payload.actionUrl?.includes("token="), true);
-  assert.equal(JSON.stringify(message).includes(payload.actionUrl ?? "missing"), false,
+  assert.equal(JSON.stringify(cancellationMessage).includes(payload.actionUrl ?? "missing"), false,
     "the cancellation bearer appears only inside the encrypted outbox payload");
   const rendered = renderEmailMessage("RECOVERY_EMAIL_CHANGE_CANCEL", "pt-BR", { ...payload, recipientEmail: "old@example.invalid" });
   assert.equal(rendered.to, "old@example.invalid");
   assert.match(rendered.text, /uso único/u);
   assert.match(rendered.text, /cancel\?token=/u);
+  const completionPayload = decryptEmailPayload(completionMessage.payload as never);
+  const completionToken = new URL(completionPayload.actionUrl!).searchParams.get("token");
+  assert.match(completionToken ?? "", /^[A-Za-z0-9_-]{43}$/u);
+  assert.equal(change?.finalizationTokenHash, createHash("sha256").update("Virki recovery email completion v1:").update(completionToken!, "utf8").digest("hex"));
+  assert.notEqual(change?.finalizationTokenHash, change?.cancellationTokenHash);
+  assert.equal(JSON.stringify(completionMessage).includes(completionPayload.actionUrl ?? "missing"), false,
+    "the completion bearer appears only inside the encrypted outbox payload");
+  const completionRendered = renderEmailMessage("RECOVERY_EMAIL_CHANGE_COMPLETE", "pt-BR", { ...completionPayload, recipientEmail: "new@example.invalid" });
+  assert.equal(completionRendered.to, "new@example.invalid");
+  assert.match(completionRendered.text, /concluir a troca/u);
+  assert.match(completionRendered.text, /complete\?token=/u);
 });
 
 test("new-mail OTP uses the encrypted outbox and the old-mail notice contains no code", () => {

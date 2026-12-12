@@ -3,6 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
 import * as controls from "./security-controls";
+import { AccountSecurityErrorMessage } from "./account-security-error-message";
 
 const { TotpControls } = controls;
 
@@ -51,6 +52,22 @@ test("ADMIN account security does not render the USER bulk revocation control", 
   try {
     const html = renderToStaticMarkup(React.createElement(component, { csrf: "csrf-example", otherSessionCount: 1, role: "ADMIN" }));
     assert.equal(html, "");
+  } finally {
+    if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+});
+
+test("restricted ADMIN security announces a rejected recovery email finalization", () => {
+  assert.equal(typeof AccountSecurityErrorMessage, "function", "account security errors must render through an alert component");
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const reactDescriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  testGlobals.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(AccountSecurityErrorMessage, { error: "email-change" }));
+    assert.match(html, /role="alert"/u);
+    assert.match(html, /Não foi possível concluir a troca de e-mail/u);
+    assert.doesNotMatch(html, /\u00c3/u);
   } finally {
     if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
     else Reflect.deleteProperty(globalThis, "React");
