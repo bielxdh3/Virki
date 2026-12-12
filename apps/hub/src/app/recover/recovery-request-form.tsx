@@ -45,6 +45,9 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
   useEffect(() => { setHydrated(true); }, []);
   const isAssisted = assisted.some(({ value }) => value === method);
   const canSubmit = independent.some(({ value }) => value === method) || isAssisted;
+  const independentLegend = independent.some(({ value }) => value === "RECOVERY_CODE")
+    ? "Confirmar com um ou dois fatores"
+    : "Confirmar com dois fatores";
 
   async function resumeWithBrowserLock(formData: FormData): Promise<void> {
     if (!navigator.locks?.request) {
@@ -105,7 +108,7 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
     <label>E-mail da conta<input type="email" name="email" autoComplete="email" maxLength={320} required /></label>
     <p className="muted">Escolha como deseja confirmar sua identidade. As opções disponíveis não indicam quais fatores estão cadastrados em uma conta.</p>
     {independent.length > 0 ? <fieldset>
-      <legend>Confirmar com dois fatores</legend>
+      <legend>{independentLegend}</legend>
       {independent.map((option) => <RecoveryMethodChoice key={option.value} option={option} selected={method === option.value} disabled={!hydrated} onSelect={() => { setMethod(option.value); setComment(""); }} />)}
     </fieldset> : null}
     {assisted.length > 0 ? <fieldset>
