@@ -43,11 +43,12 @@ test("PASSKEY + TOTP request offers both proofs without an email verification de
   assert.doesNotMatch(html, /E-mail cadastrado/u);
 });
 
-test("RECOVERY_CODE requirement renders a request-bound, constrained code form", () => {
+test("RECOVERY_CODE request renders its bounded proof form with request and CSRF binding", () => {
   const html = render(["RECOVERY_CODE"], []);
+  assert.match(html, /Recovery code \/ C\u00f3digo de recupera\u00e7\u00e3o/u);
   assert.match(html, /name="csrfToken" value="csrf-value"/u);
   assert.match(html, /name="requestId" value="request-value"/u);
-  assert.match(html, /pattern="[^"]*18,32[^"]*"[^>]*name="code"/u);
+  assert.match(html, /pattern="\[A-Fa-f0-9-\\s\]\{18,32\}"[^>]*name="code"/u);
   assert.match(html, /maxLength="32"/u);
 });
 

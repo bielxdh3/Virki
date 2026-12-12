@@ -6,6 +6,7 @@ import { createTestUser, integrationOptions } from "./integration-fixtures";
 import {
   createTotpSecret,
   hashDeviceToken,
+  hashRecoveryRequestKey,
   LoginCeremonyStartError,
   revokeTrustedDevice,
   SecurityMutationError,
@@ -72,7 +73,7 @@ test("trusted-device revoke commits while login start waits on the User row", in
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "issue65-revoke-start-race" });
   const deviceToken = randomBytes(32).toString("base64url");
-  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) }, select: { deviceKey: true } });
+  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) }, select: { id: true } });
   const now = new Date();
   let blockerPid = 0;
   let locked!: () => void;
@@ -97,7 +98,7 @@ test("trusted-device revoke commits while login start waits on the User row", in
   try {
     await waitForBlockedPostgresQuery(blockerPid, "FOR UPDATE");
     observedStartWait = true;
-    revoking = revokeTrustedDevice(user.id, device.deviceKey)
+    revoking = revokeTrustedDevice(user.id, { id: device.id })
       .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
     revokedBeforeRelease = await completesBeforeRelease(revoking);
   } finally {
@@ -110,7 +111,7 @@ test("trusted-device revoke commits while login start waits on the User row", in
   assert.equal(observedStartWait, true, "login start was confirmed waiting on the held User row");
   assert.equal(revokedBeforeRelease, true, "device revocation must commit before the User row lock is released");
   assert.equal(revokeOutcome?.ok, true, "trusted-device revoke completed successfully");
-  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { deviceKey: device.deviceKey }, select: { status: true } })).status, "REVOKED");
+  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id }, select: { status: true } })).status, "REVOKED");
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken), status: { in: ["PENDING", "VERIFIED"] }, consumedAt: null } }), 0,
     "no live challenge remains on the revoked cookie");
   const loginStartFailure = startOutcome.ok
@@ -129,7 +130,7 @@ test("trusted-device revoke commits while TOTP verification waits on the User ro
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "issue65-revoke-totp-race" });
   const deviceToken = randomBytes(32).toString("base64url");
-  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) }, select: { deviceKey: true } });
+  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) }, select: { id: true } });
   const now = new Date();
   const start = await startLoginCeremony(user.id, deviceToken, "pt-BR", now, true, "USER");
   assert.equal(start.kind, "CEREMONY");
@@ -158,7 +159,7 @@ test("trusted-device revoke commits while TOTP verification waits on the User ro
   try {
     await waitForBlockedPostgresQuery(blockerPid, "FOR UPDATE");
     observedVerifierWait = true;
-    revoking = revokeTrustedDevice(user.id, device.deviceKey)
+    revoking = revokeTrustedDevice(user.id, { id: device.id })
       .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
     revokedBeforeRelease = await completesBeforeRelease(revoking);
   } finally {
@@ -171,8 +172,8 @@ test("trusted-device revoke commits while TOTP verification waits on the User ro
   assert.equal(observedVerifierWait, true, "TOTP verification was confirmed waiting on the held User row");
   assert.equal(revokedBeforeRelease, true, "device revocation must commit before the User row lock is released");
   assert.equal(revokeOutcome?.ok, true, "trusted-device revoke completed successfully");
-  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { deviceKey: device.deviceKey }, select: { status: true } })).status, "REVOKED");
-  const finalChallenge = await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: ceremony.ceremonyId }, select: { status: true, consumedAt: true } });
+  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id }, select: { status: true } })).status, "REVOKED");
+  const finalChallenge = await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony.ceremonyId) }, select: { status: true, consumedAt: true } });
   assert.equal(finalChallenge.status, "REVOKED");
   assert.equal(verificationOutcome.ok, false, "TOTP proof loses after revoke commits while it waits");
   if (!verificationOutcome.ok) assert.ok(verificationOutcome.error instanceof SecurityMutationError);

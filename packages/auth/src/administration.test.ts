@@ -347,12 +347,16 @@ test("ADMIN server actions and passkey mutations keep a late authorization fence
   const registration = passkeys.slice(registrationStart, registrationEnd);
   assert.match(registration, /if \(role === "ADMIN"\) \{\s*if \(adminEnrollmentOnly\) await requireAdminMfaEnrollmentSession\(tx, userId, sessionId, rpID\);\s*else passkeyElevationId = await requireFreshAdminPasskeyElevation\(tx, userId, sessionId\);\s*\}/u,
     "ADMIN self-service enrollment must use its restricted enrollment session while all other registration requires fresh elevation");
+  assert.ok(registration.lastIndexOf("await assertSecurityElevationCurrentAfterWrite(") > registration.lastIndexOf("await writeAuditLogInTransaction("),
+    "ADMIN registration must recheck the proof after the potentially blocking audit write");
   assert.match(registration, /if \(passkeyElevationId\) await assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId,\s*"ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000, passkeyElevationId\)/u);
 
   const mutationStart = passkeys.indexOf("export async function mutatePasskey(");
   const mutationEnd = passkeys.indexOf("\n}", mutationStart);
   const mutation = passkeys.slice(mutationStart, mutationEnd);
   assert.match(mutation, /const passkeyElevationId = role === "ADMIN" \? await requireFreshAdminPasskeyElevation\(tx, userId, sessionId\) : undefined;/u);
+  assert.ok(mutation.lastIndexOf("await assertSecurityElevationCurrentAfterWrite(") > mutation.lastIndexOf("await writeAuditLogInTransaction("),
+    "ADMIN passkey mutation must recheck the proof after the potentially blocking audit write");
   assert.match(mutation, /if \(passkeyElevationId\) await assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId,\s*"ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000, passkeyElevationId\)/u);
 });
 

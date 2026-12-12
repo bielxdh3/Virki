@@ -55,9 +55,9 @@ export type AuditEventType =
   | "ACCOUNT_RECOVERY_EMAIL_REBIND_STARTED"
   | "ACCOUNT_RECOVERY_EMAIL_REBOUND"
   | "ACCOUNT_RECOVERY_EMAIL_CHANGE_REQUESTED"
-  | "RECOVERY_EMAIL_CHANGE_DELAY_UPDATED"
   | "ACCOUNT_RECOVERY_EMAIL_CHANGE_CANCELLED"
   | "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED"
+  | "RECOVERY_EMAIL_CHANGE_DELAY_UPDATED"
   | "ACCOUNT_RECOVERY_CODE_VERIFIED"
   | "ADMIN_MFA_BOOTSTRAP_COMPLETED"
   | "ADMIN_CREDENTIAL_SETUP"
@@ -65,6 +65,7 @@ export type AuditEventType =
   | "ADMIN_CREDENTIAL_RECOVERED"
   | "ADMIN_CREDENTIAL_EMAIL_RECOVERY_STARTED"
   | "ADMIN_CREDENTIAL_EMAIL_RECOVERED"
+  | "ADMIN_MFA_BOOTSTRAP_COMPLETED"
   | "ADMIN_CREDENTIAL_TOTP_RECOVERED"
   | "ADMIN_ELEVATION_STARTED"
   | "ADMIN_ELEVATION_ACTIVATED"
@@ -98,7 +99,7 @@ export type AuditLogInput = {
   actorEmailHash?: string;
   actorRole?: "ADMIN" | "USER";
   sessionRef?: string;
-  reason?: "completed" | "rejected" | "observed" | "rate-limited" | "unavailable" | "csrf" | "role" | "mfa" | "cloudflare";
+  reason?: "completed" | "rejected" | "observed" | "rate-limited" | "unavailable" | "csrf" | "role" | "cloudflare" | "mfa";
   before?: { enabled?: boolean; accountStatus?: "ACTIVE" | "INACTIVE" | "BLOCKED" | "PENDING_ACTIVATION" };
   after?: { enabled?: boolean; accountStatus?: "ACTIVE" | "INACTIVE" | "BLOCKED" | "PENDING_ACTIVATION" };
   resource?: string;

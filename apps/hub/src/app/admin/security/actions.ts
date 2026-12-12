@@ -21,6 +21,7 @@ import {
   type ElevationScope
 } from "@virki/auth/administration";
 import { hashAuditIdentifier, hashAuditSessionReference, writeAuditLogInTransaction } from "@virki/auth";
+import { hashRecoveryRequestKey } from "@virki/auth/security";
 import { prisma } from "@virki/database";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
@@ -129,16 +130,22 @@ export async function verifyElevationAction(_state: SecurityFormState, formData:
 export async function revokeElevationAction(formData: FormData): Promise<void> {
   return withHubAuditRequest(async () => {
   const session = await requireAdminMutation(formData, "admin-elevation-revoke");
-  const requestKey = readFormString(formData, "requestKey");
+  const requestId = readBoundedFormString(formData, "requestId", 100) ?? "";
+  const legacyRequestKey = readBoundedFormString(formData, "requestKey", 100) ?? "";
+  const selectorWhere = requestId
+    ? { id: requestId }
+    : legacyRequestKey ? { requestKeyHash: hashRecoveryRequestKey(legacyRequestKey) } : null;
+  if (!selectorWhere) redirect("/admin/security?error=elevation#admin-content");
+  const requestRef = requestId || legacyRequestKey;
   const revoked = await prisma.$transaction(async (transaction) => {
     // Acquire the same User -> Session locks as other ADMIN security mutations.
     // A stale actor must never commit revocation/audit after an unrelated wait.
     await lockAdminSessionInTransaction(transaction, session.user.id, session.id, new Date());
-    const elevation = await transaction.securityElevation.findFirst({ where: { requestKey, userId: session.user.id, sessionId: session.id, status: "ACTIVE" }, select: { id: true } });
+    const elevation = await transaction.securityElevation.findFirst({ where: { ...selectorWhere, userId: session.user.id, sessionId: session.id, status: "ACTIVE" }, select: { id: true } });
     if (!elevation) return false;
     const result = await transaction.securityElevation.updateMany({ where: { id: elevation.id, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt: new Date() } });
     if (result.count !== 1) return false;
-    await writeAuditLogInTransaction(transaction, { eventType: "ADMIN_ELEVATION_REVOKED", result: "SUCCESS", actorUserId: session.user.id, actorRole: "ADMIN", sessionRef: hashAuditSessionReference(session.id), resource: "identity.elevation", message: "Administrative elevation revoked.", metadata: { requestRef: hashAuditIdentifier(requestKey) } });
+    await writeAuditLogInTransaction(transaction, { eventType: "ADMIN_ELEVATION_REVOKED", result: "SUCCESS", actorUserId: session.user.id, actorRole: "ADMIN", sessionRef: hashAuditSessionReference(session.id), resource: "identity.elevation", message: "Administrative elevation revoked.", metadata: { requestRef: hashAuditIdentifier(requestRef) } });
     // The elevation UPDATE/audit INSERT can wait until this session expires.
     // Recheck the current time after both writes, before the transaction commits.
     await assertAdminSessionCurrentInTransaction(transaction, session.user.id, session.id, new Date());

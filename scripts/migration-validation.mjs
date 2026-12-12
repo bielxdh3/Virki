@@ -7,6 +7,8 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
+import { backfillLegacyLoginCeremonySelectors } from "@virki/auth/security";
+import { decryptLoginCeremonySelector } from "@virki/auth/selector-storage";
 import {
   LocalBackupDocker, assertLocalMigrationEnvironment, createBackupOwnerEvidence, finalizeBackupValidationArtifacts,
 } from "./lib/backup-validation-docker.mjs";
@@ -16,6 +18,21 @@ const migrationsRoot = path.join(repositoryRoot, "packages", "database", "prisma
 const baselineName = "0_init";
 const transitionName = "20260922090000_total_identity_security_rebaseline";
 const recoveryProofMigrationName = "20261210170000_recovery_proof_and_email_hold";
+const selectorProtectionMigrationName = "20261210190000_pairwise_subjects_and_selector_protection";
+const selectorProtectionKey = Buffer.alloc(32, 0x42).toString("hex");
+const legacyCeremonySelectors = {
+  "validation-challenge-consumed": "validation-ceremony-consumed",
+  "validation-challenge-pending": "validation-ceremony-pending",
+  "validation-challenge-verified": "validation-ceremony-verified",
+};
+const legacyOutboxSelectors = {
+  "validation-outbox-elevation": "admin-elevation:elevation-selector-fixture",
+  "validation-outbox-recovered-admin": "admin-credential-email-recovered:admin-recovery-selector-fixture",
+  "validation-outbox-ceremony": "security-ceremony:validation-ceremony-pending",
+  "validation-outbox-email-proof": "security-ceremony-email-proof:email-proof-selector-fixture",
+  "validation-outbox-approved-recovery": "account-recovery-approved:approved-recovery-selector-fixture",
+  "validation-outbox-new-mail": "recovery-new-mail:validation-request-id:new-mail-selector-fixture",
+};
 const databaseName = "virki_migration_validation";
 const databaseUser = "virki_validation";
 const databasePassword = randomBytes(32).toString("hex");
@@ -69,31 +86,51 @@ try {
       client = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
       await client.$connect();
       runSql(seedRecoveryOutbox());
-      runSql(seedMigrationTransformFixtures());
+      runSql(seedLegacyAccountRecoveryFixtures());
+      runSql(seedLegacyDeviceChallengeFixtures());
       const recoveryBefore = await readRecoveryOutboxState();
       assert.equal(recoveryBefore.length, 1);
       assert.match(recoveryBefore[0].idempotencyKey, /^account-recovery:[A-Za-z0-9_-]{32}$/u, "Expected a legacy recovery outbox key that the migration must rewrite.");
-      assert.equal(await client.deviceChallenge.count(), 3, "Expected every challenge fixture to exist before the additive migration.");
-      assert.equal(await client.accountRecoveryRequest.count(), 3, "Expected every recovery request fixture to exist before the additive migration.");
 
       const earlierAdditiveDirectories = additiveDirectories.filter((name) => name < recoveryProofMigrationName);
       const recoveryAndLaterDirectories = additiveDirectories.filter((name) => name >= recoveryProofMigrationName);
+      assert.ok(recoveryAndLaterDirectories.includes(selectorProtectionMigrationName), "Expected the pairwise-subject and selector-protection migration in the additive plan.");
       for (const migration of earlierAdditiveDirectories) {
         await cp(path.join(migrationsRoot, migration), path.join(temporaryMigrationsDirectory, migration), { recursive: true });
       }
       await deployMigrations(schemaPath, databaseUrl);
+      runSql(seedMigrationTransformFixtures());
+      assert.equal(await client.deviceChallenge.count(), 3, "Expected every challenge fixture to exist before the recovery and selector migrations.");
+      assert.equal(await client.accountRecoveryRequest.count(), 3, "Expected legacy recovery requests before the proof and email-hold migration.");
       runSql(seedRecoveryProofPolicyFixtures());
       assert.equal(await client.accountRecoveryRequest.count(), 6, "Expected legacy and focused recovery policy fixtures before the proof migration.");
-      for (const migration of recoveryAndLaterDirectories) {
+      const priorToSelectorProtection = recoveryAndLaterDirectories.filter((name) => name < selectorProtectionMigrationName);
+      const selectorProtectionAndLater = recoveryAndLaterDirectories.filter((name) => name >= selectorProtectionMigrationName);
+      for (const migration of priorToSelectorProtection) {
         await cp(path.join(migrationsRoot, migration), path.join(temporaryMigrationsDirectory, migration), { recursive: true });
       }
       await deployMigrations(schemaPath, databaseUrl);
+      const beforeSelectorProtection = await readSelectorProtectionState();
+      const beforeSelectorOutbox = await readSelectorOutboxState();
+      assert.equal(beforeSelectorOutbox.length, Object.keys(legacyOutboxSelectors).length, "Expected all legacy opaque outbox selectors before digest migration.");
+      for (const migration of selectorProtectionAndLater) {
+        await cp(path.join(migrationsRoot, migration), path.join(temporaryMigrationsDirectory, migration), { recursive: true });
+      }
+      await deployMigrations(schemaPath, databaseUrl);
+      await backfillLegacyLoginCeremonySelectors(client, { VIRKI_OIDC_ADAPTER_KEY: selectorProtectionKey });
+      assert.equal(await backfillLegacyLoginCeremonySelectors(client, { VIRKI_OIDC_ADAPTER_KEY: selectorProtectionKey }), 0, "Selector backfill must be idempotent after legacy ciphertext is stored.");
       assert.equal(runSql("SELECT count(*)::text || '|' || count(*) FILTER (WHERE \"finished_at\" IS NOT NULL AND \"rolled_back_at\" IS NULL)::text || '|' || count(*) FILTER (WHERE \"finished_at\" IS NULL AND \"rolled_back_at\" IS NULL)::text || '|' || count(*) FILTER (WHERE \"rolled_back_at\" IS NOT NULL)::text FROM \"_prisma_migrations\""), `${migrationDirectories.length}|${migrationDirectories.length}|0|0`, "Expected every committed additive migration to apply once without rewriting migration history.");
       const recoveryAfter = await readRecoveryOutboxState();
       assert.deepEqual(recoveryAfter, recoveryBefore.map((message) => ({
         ...message,
         idempotencyKey: `account-recovery-migrated:${message.id}`,
       })), "Additive migrations must rewrite legacy recovery keys and preserve all other message and delivery-attempt fields.");
+      const afterSelectorProtection = await readSelectorProtectionState();
+      assert.deepEqual(afterSelectorProtection, beforeSelectorProtection, "Selector migration and backfill must preserve challenge, device, elevation status and expiry fields.");
+      assert.equal(afterSelectorProtection.sessions.length, 1, "The unbound legacy session must remain available until its natural expiry.");
+      assert.equal(afterSelectorProtection.sessions[0].revokedAt, null, "Selector migration must not revoke an unbound session.");
+      assert.equal(afterSelectorProtection.sessions[0].expiresAt.toISOString(), "2030-01-02T03:04:05.000Z");
+      await verifySelectorProtection(beforeSelectorOutbox);
       await verifyMigrationTransformations();
     } else {
       assert.equal(runSql("SELECT count(*)::text || '|' || count(*) FILTER (WHERE \"finished_at\" IS NOT NULL AND \"rolled_back_at\" IS NULL)::text || '|' || count(*) FILTER (WHERE \"finished_at\" IS NULL AND \"rolled_back_at\" IS NULL)::text || '|' || count(*) FILTER (WHERE \"rolled_back_at\" IS NOT NULL)::text FROM \"_prisma_migrations\""), `${migrationDirectories.length}|${migrationDirectories.length}|0|0`, "Expected all committed migrations to apply to a fresh database.");
@@ -172,7 +209,7 @@ async function verifyPreservedIdentity() {
 
 async function readRecoveryOutboxState() {
   return client.emailOutboxMessage.findMany({
-    where: { kind: "ACCOUNT_RECOVERY" },
+    where: { id: "validation-account-recovery-email" },
     orderBy: { id: "asc" },
     select: {
       id: true,
@@ -194,6 +231,80 @@ async function readRecoveryOutboxState() {
       },
     },
   });
+}
+
+async function readSelectorProtectionState() {
+  const [challenges, devices, elevations, sessions] = await Promise.all([
+    client.$queryRaw`
+      SELECT "id", "status"::text AS "status", "expiresAt", "consumedAt"
+      FROM "DeviceChallenge"
+      WHERE "id" IN ('validation-challenge-consumed', 'validation-challenge-pending', 'validation-challenge-verified')
+      ORDER BY "id"
+    `,
+    client.$queryRaw`
+      SELECT "id", "status"::text AS "status", "deviceIdHash", "rememberedUntil", "strongVerifiedAt", "revokedAt", "lastSeenAt"
+      FROM "TrustedDevice" WHERE "id" = 'validation-trusted-device'
+    `,
+    client.$queryRaw`
+      SELECT "id", "status"::text AS "status", "expiresAt", "activatedAt", "revokedAt", "consumedAt"
+      FROM "SecurityElevation" WHERE "id" = 'validation-elevation-orphan-session'
+    `,
+    client.$queryRaw`
+      SELECT "id", "tokenHash", "deviceIdHash", "expiresAt", "revokedAt", "updatedAt"
+      FROM "Session" WHERE "id" = 'validation-unbound-session'
+    `,
+  ]);
+  return { challenges, devices, elevations, sessions };
+}
+
+async function readSelectorOutboxState() {
+  return client.emailOutboxMessage.findMany({
+    where: { id: { in: Object.keys(legacyOutboxSelectors) } },
+    orderBy: { id: "asc" },
+    select: {
+      id: true,
+      idempotencyKey: true,
+      status: true,
+      attemptCount: true,
+      availableAt: true,
+      sentAt: true,
+      terminalFailedAt: true,
+      processingLeaseExpiresAt: true,
+      createdAt: true,
+      updatedAt: true,
+      deliveryAttempts: { orderBy: { attempt: "asc" }, select: { id: true, attempt: true, status: true, errorCode: true, attemptedAt: true } },
+    },
+  });
+}
+
+async function verifySelectorProtection(beforeOutbox) {
+  const challenges = await client.deviceChallenge.findMany({
+    where: { id: { in: Object.keys(legacyCeremonySelectors) } },
+    orderBy: { id: "asc" },
+    select: { id: true, ceremonyIdHash: true, ceremonyIdCiphertext: true },
+  });
+  assert.equal(challenges.length, Object.keys(legacyCeremonySelectors).length, "Selector backfill must preserve every legacy login ceremony.");
+  for (const challenge of challenges) {
+    const expected = legacyCeremonySelectors[challenge.id];
+    assert.equal(challenge.ceremonyIdHash, sha256(expected), "Login selectors must be indexed by a one-way digest.");
+    assert.match(challenge.ceremonyIdCiphertext, /^v1\./u, "Legacy login selectors must be encrypted before serving.");
+    assert.equal(decryptLoginCeremonySelector(challenge.ceremonyIdCiphertext, challenge.ceremonyIdHash, { VIRKI_OIDC_ADAPTER_KEY: selectorProtectionKey }), expected,
+      "Backfill must preserve the original selector for equality lookup and same-challenge retries.");
+  }
+
+  const trustedDevice = await client.trustedDevice.findUniqueOrThrow({ where: { id: "validation-trusted-device" }, select: { deviceKeyHash: true } });
+  assert.equal(trustedDevice.deviceKeyHash, sha256("validation-device-key-fixture"), "Trusted-device selectors must be digest-only.");
+  const elevation = await client.securityElevation.findUniqueOrThrow({ where: { id: "validation-elevation-orphan-session" }, select: { requestKeyHash: true } });
+  assert.equal(elevation.requestKeyHash, sha256("validation-orphan-elevation-key"), "Security elevation selectors must be digest-only.");
+
+  const afterOutbox = await readSelectorOutboxState();
+  const expectedOutbox = beforeOutbox.map((message) => {
+    const legacyKey = legacyOutboxSelectors[message.id];
+    const prefix = legacyKey.slice(0, legacyKey.indexOf(":") + 1);
+    const suffix = legacyKey.slice(prefix.length);
+    return { ...message, idempotencyKey: `${prefix}${sha256(suffix)}` };
+  });
+  assert.deepEqual(afterOutbox, expectedOutbox, "Outbox selectors must be hashed while every delivery and retry field is preserved.");
 }
 
 async function verifyMigrationTransformations() {
@@ -365,7 +476,12 @@ function verifyCurrentSchema(schemaPath, databaseUrl) {
     timeout: 120_000,
     maxBuffer: 10 * 1024 * 1024,
   });
-  if (result.error || result.status !== 0) throw new Error("Fresh baseline schema does not match the current Prisma datamodel.");
+  if (result.error || result.status !== 0) {
+    const safeDiff = result.stdout?.replace(/postgresql:\/\/[^\s"']+/giu, "<database-url>").slice(0, 6_000) ?? "";
+    const status = result.status === null ? "spawn-failed" : String(result.status);
+    throw new Error(["Fresh baseline schema does not match the current Prisma datamodel.", "status=" + status, safeDiff]
+      .filter(Boolean).join("\n"));
+  }
 }
 
 function deployMigrations(schemaPath, databaseUrl) {
@@ -448,14 +564,17 @@ COMMIT;
 function seedRecoveryOutbox() {
   return `
 INSERT INTO "EmailOutboxMessage" ("id", "idempotencyKey", "kind", "recipientEmail", "locale", "payload", "status", "attemptCount", "availableAt", "createdAt", "updatedAt") VALUES
-  ('validation-account-recovery-email', 'account-recovery:0123456789abcdefghijklmnopqrstuv', 'ACCOUNT_RECOVERY'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"version":1,"publicValues":{"displayName":"Validation user"},"protectedValues":{"ciphertext":"opaque-encrypted-recovery-payload","iv":"validation-iv","tag":"validation-tag"}}'::jsonb, 'RETRYABLE_FAILURE'::"OutboxMessageStatus", 2, CURRENT_TIMESTAMP + INTERVAL '5 minutes', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+  ('validation-account-recovery-email', 'account-recovery:0123456789abcdefghijklmnopqrstuv', 'ACCOUNT_RECOVERY'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"version":1,"publicValues":{"displayName":"Validation user"},"protectedValues":{"ciphertext":"opaque-encrypted-recovery-payload","iv":"validation-iv","tag":"validation-tag"}}'::jsonb, 'RETRYABLE_FAILURE'::"OutboxMessageStatus", 2, CURRENT_TIMESTAMP + INTERVAL '5 minutes', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-stalled-email', 'validation-stalled-email-key', 'PASSWORD_CHANGED'::"EmailMessageKind", 'nullable@fixture.invalid', 'en', '{"fixture":true}'::jsonb, 'PROCESSING'::"OutboxMessageStatus", 2, CURRENT_TIMESTAMP - INTERVAL '2 hours', CURRENT_TIMESTAMP - INTERVAL '2 hours', CURRENT_TIMESTAMP - INTERVAL '2 hours');
 INSERT INTO "EmailDeliveryAttempt" ("id", "messageId", "attempt", "status", "errorCode", "attemptedAt") VALUES
   ('validation-account-recovery-attempt-1', 'validation-account-recovery-email', 1, 'FAILED'::"DeliveryAttemptStatus", 'transport-failure', CURRENT_TIMESTAMP - INTERVAL '2 minutes'),
-  ('validation-account-recovery-attempt-2', 'validation-account-recovery-email', 2, 'FAILED'::"DeliveryAttemptStatus", 'transport-failure', CURRENT_TIMESTAMP - INTERVAL '1 minute');
+  ('validation-account-recovery-attempt-2', 'validation-account-recovery-email', 2, 'FAILED'::"DeliveryAttemptStatus", 'transport-failure', CURRENT_TIMESTAMP - INTERVAL '1 minute'),
+  ('validation-stalled-attempt-1', 'validation-stalled-email', 1, 'FAILED'::"DeliveryAttemptStatus", 'fixture-retry', CURRENT_TIMESTAMP - INTERVAL '3 hours'),
+  ('validation-stalled-attempt-2', 'validation-stalled-email', 2, 'FAILED'::"DeliveryAttemptStatus", 'fixture-retry', CURRENT_TIMESTAMP - INTERVAL '2 hours');
 `;
 }
 
-function seedMigrationTransformFixtures() {
+function seedLegacyAccountRecoveryFixtures() {
   return `
 BEGIN;
 INSERT INTO "User" ("id", "email", "emailNormalized", "displayName", "passwordHash", "role", "isActive", "accountStatus", "secondFactorMethod", "createdAt", "updatedAt") VALUES
@@ -467,26 +586,45 @@ INSERT INTO "User" ("id", "email", "emailNormalized", "displayName", "passwordHa
   ('validation-email-unicode', 'İndex@fixture.invalid', 'i̇ndex@fixture.invalid', 'Unicode email fixture', 'fixture-password-hash', 'USER'::"UserRole", true, 'ACTIVE'::"AccountStatus", 'EMAIL'::"SecondFactorMethod", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
   ('validation-account-diverged-active', 'active-flag@fixture.invalid', 'active-flag@fixture.invalid', 'Divergent active fixture', 'fixture-password-hash', 'USER'::"UserRole", true, 'INACTIVE'::"AccountStatus", 'EMAIL'::"SecondFactorMethod", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
   ('validation-account-diverged-inactive', 'inactive-flag@fixture.invalid', 'inactive-flag@fixture.invalid', 'Divergent inactive fixture', 'fixture-password-hash', 'USER'::"UserRole", false, 'ACTIVE'::"AccountStatus", 'EMAIL'::"SecondFactorMethod", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-INSERT INTO "SecurityElevation" ("id", "requestKey", "userId", "sessionId", "protocolVersion", "scope", "challengeHash", "status", "expiresAt", "createdAt", "updatedAt") VALUES
-  ('validation-elevation-orphan-session', 'validation-orphan-elevation-key', 'validation-recovery-normalized-user', 'validation-missing-session', 1, 'ACCOUNT_STATE_CHANGE', 'fixture-challenge-hash', 'ACTIVE'::"SecurityElevationStatus", CURRENT_TIMESTAMP + INTERVAL '10 minutes', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-INSERT INTO "EmailOutboxMessage" ("id", "idempotencyKey", "kind", "recipientEmail", "locale", "payload", "status", "attemptCount", "availableAt", "createdAt", "updatedAt") VALUES
-  ('validation-stalled-email', 'validation-stalled-email-key', 'PASSWORD_CHANGED'::"EmailMessageKind", 'nullable@fixture.invalid', 'en', '{"fixture":true}'::jsonb, 'PROCESSING'::"OutboxMessageStatus", 2, CURRENT_TIMESTAMP - INTERVAL '2 hours', CURRENT_TIMESTAMP - INTERVAL '2 hours', CURRENT_TIMESTAMP - INTERVAL '2 hours');
-INSERT INTO "EmailDeliveryAttempt" ("id", "messageId", "attempt", "status", "errorCode", "attemptedAt") VALUES
-  ('validation-stalled-attempt-1', 'validation-stalled-email', 1, 'FAILED'::"DeliveryAttemptStatus", 'fixture-retry', CURRENT_TIMESTAMP - INTERVAL '3 hours'),
-  ('validation-stalled-attempt-2', 'validation-stalled-email', 2, 'FAILED'::"DeliveryAttemptStatus", 'fixture-retry', CURRENT_TIMESTAMP - INTERVAL '2 hours');
-INSERT INTO "ProjectConnection" ("id", "name", "slug", "origin", "clientId", "clientSecretCiphertext", "redirectUris", "createdAt", "updatedAt") VALUES
-  ('validation-grant-connection', 'Validation connection', 'validation-grant', 'https://fixture.invalid', 'validation-grant-client', 'fixture-secret-ciphertext', '[]'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-INSERT INTO "UserProjectGrant" ("id", "userId", "connectionId", "grantedByUserId", "createdAt") VALUES
-  ('validation-orphan-grantor', 'validation-email-null', 'validation-grant-connection', 'validation-missing-grantor', CURRENT_TIMESTAMP);
+INSERT INTO "AccountRecoveryRequest" ("id", "requestKey", "userId", "emailChallengeHash", "status", "expiresAt", "reviewedByUserId", "createdAt", "updatedAt") VALUES
+  ('validation-recovery-normalized', 'recovery-key-normalized-fixture', 'validation-recovery-normalized-user', 'fixture-email-challenge-hash', 'PENDING'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-recovery-fallback', 'recovery-key-fallback-fixture', 'validation-recovery-fallback-user', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-reviewed-recovery', 'reviewed-recovery-key-fixture', 'validation-email-null', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', 'validation-recovery-normalized-user', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+COMMIT;
+`;
+}
+
+function seedLegacyDeviceChallengeFixtures() {
+  return `
 INSERT INTO "DeviceChallenge" ("id", "userId", "ceremonyId", "deviceIdHash", "codeHash", "status", "expiresAt", "consumedAt") VALUES
   ('validation-challenge-pending', 'validation-recovery-normalized-user', 'validation-ceremony-pending', 'fixture-device-hash', 'fixture-code-hash', 'PENDING'::"DeviceChallengeStatus", CURRENT_TIMESTAMP + INTERVAL '10 minutes', NULL),
   ('validation-challenge-verified', 'validation-recovery-normalized-user', 'validation-ceremony-verified', 'fixture-device-hash', 'fixture-code-hash', 'VERIFIED'::"DeviceChallengeStatus", CURRENT_TIMESTAMP + INTERVAL '10 minutes', NULL),
   ('validation-challenge-consumed', 'validation-recovery-normalized-user', 'validation-ceremony-consumed', 'fixture-device-hash', 'fixture-code-hash', 'VERIFIED'::"DeviceChallengeStatus", CURRENT_TIMESTAMP + INTERVAL '10 minutes', CURRENT_TIMESTAMP);
-INSERT INTO "AccountRecoveryRequest" ("id", "requestKey", "userId", "emailChallengeHash", "status", "expiresAt", "createdAt", "updatedAt") VALUES
-  ('validation-recovery-normalized', 'recovery-key-normalized-fixture', 'validation-recovery-normalized-user', 'fixture-email-challenge-hash', 'PENDING'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-  ('validation-recovery-fallback', 'recovery-key-fallback-fixture', 'validation-recovery-fallback-user', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
-  ('validation-reviewed-recovery', 'reviewed-recovery-key-fixture', 'validation-email-null', 'fixture-email-challenge-hash', 'APPROVED'::"RecoveryRequestStatus", CURRENT_TIMESTAMP + INTERVAL '1 day', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-UPDATE "AccountRecoveryRequest" SET "reviewedByUserId" = 'validation-recovery-normalized-user' WHERE "id" = 'validation-reviewed-recovery';
+`;
+}
+
+function seedMigrationTransformFixtures() {
+  return `
+BEGIN;
+INSERT INTO "SecurityElevation" ("id", "requestKey", "userId", "sessionId", "protocolVersion", "scope", "challengeHash", "status", "expiresAt", "createdAt", "updatedAt") VALUES
+  ('validation-elevation-orphan-session', 'validation-orphan-elevation-key', 'validation-recovery-normalized-user', 'validation-missing-session', 1, 'ACCOUNT_STATE_CHANGE', 'fixture-challenge-hash', 'ACTIVE'::"SecurityElevationStatus", CURRENT_TIMESTAMP + INTERVAL '10 minutes', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT INTO "ProjectConnection" ("id", "name", "slug", "origin", "clientId", "clientSecretCiphertext", "redirectUris", "createdAt", "updatedAt") VALUES
+  ('validation-grant-connection', 'Validation connection', 'validation-grant', 'https://fixture.invalid', 'validation-grant-client', 'fixture-secret-ciphertext', '[]'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT INTO "UserProjectGrant" ("id", "userId", "connectionId", "grantedByUserId", "createdAt") VALUES
+  ('validation-orphan-grantor', 'validation-email-null', 'validation-grant-connection', 'validation-missing-grantor', CURRENT_TIMESTAMP);
+INSERT INTO "TrustedDevice" ("id", "deviceKey", "userId", "deviceIdHash", "status", "createdAt", "updatedAt") VALUES
+  ('validation-trusted-device', 'validation-device-key-fixture', 'validation-recovery-normalized-user', 'validation-device-hash', 'TRUSTED'::"TrustedDeviceStatus", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT INTO "Session" ("id", "sessionKey", "userId", "tokenHash", "deviceIdHash", "expiresAt", "createdAt", "updatedAt") VALUES
+  ('validation-unbound-session', 'validation-session-key-fixture', 'validation-recovery-normalized-user', '${sha256("validation-session-token-fixture")}', NULL, TIMESTAMP '2030-01-02 03:04:05', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT INTO "EmailOutboxMessage" ("id", "idempotencyKey", "kind", "recipientEmail", "locale", "payload", "createdAt", "updatedAt") VALUES
+  ('validation-outbox-elevation', 'admin-elevation:elevation-selector-fixture', 'ADMIN_EMAIL_VERIFICATION'::"EmailMessageKind", 'admin@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-outbox-recovered-admin', 'admin-credential-email-recovered:admin-recovery-selector-fixture', 'ADMIN_CREDENTIAL_CHANGED'::"EmailMessageKind", 'admin@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-outbox-ceremony', 'security-ceremony:validation-ceremony-pending', 'NEW_DEVICE_VERIFICATION'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-outbox-email-proof', 'security-ceremony-email-proof:email-proof-selector-fixture', 'EMAIL_TWO_FACTOR'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-outbox-approved-recovery', 'account-recovery-approved:approved-recovery-selector-fixture', 'ACCOUNT_RECOVERY'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  ('validation-outbox-new-mail', 'recovery-new-mail:validation-request-id:new-mail-selector-fixture', 'RECOVERY_EMAIL_REBIND'::"EmailMessageKind", 'user@validation.invalid', 'en', '{"fixture":true}'::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+INSERT INTO "EmailDeliveryAttempt" ("id", "messageId", "attempt", "status", "errorCode", "attemptedAt") VALUES
+  ('validation-outbox-selector-attempt', 'validation-outbox-new-mail', 1, 'FAILED'::"DeliveryAttemptStatus", 'fixture-retry', CURRENT_TIMESTAMP - INTERVAL '1 minute');
 COMMIT;
 `;
 }

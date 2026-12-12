@@ -49,6 +49,18 @@ if (result.error) {
 }
 
 if (command === "deploy" && exitCode === 0) {
+  const repositoryRoot = path.resolve(workspaceRoot, "..", "..");
+  const selectorBackfill = spawnSync(process.execPath, ["--import", "tsx", path.join(repositoryRoot, "scripts", "backfill-login-ceremony-selectors.mjs")], {
+    cwd: repositoryRoot,
+    env: { ...process.env, DATABASE_URL: migrationUrl },
+    stdio: "inherit",
+    windowsHide: true
+  });
+  if (selectorBackfill.error || selectorBackfill.status !== 0) {
+    console.error("Legacy login selectors could not be encrypted by the migration role after schema deployment.");
+    exitCode = 1;
+  }
+
   const reconcileAuditRetention = spawnSync(process.execPath, [prismaCli, "db", "execute", "--stdin", "--schema", schemaPath], {
     cwd: workspaceRoot,
     env: { ...process.env, DATABASE_URL: migrationUrl },
