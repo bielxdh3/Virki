@@ -537,7 +537,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       const path = new URL(socket.url()).pathname;
       traceStale(`ws:open:${path}`);
       socket.on("framereceived", frame => {
-        let kind = "other";
+        let kind: string;
         try {
           const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown; event?: unknown };
           const named = [message.action, message.type, message.event].find(value => typeof value === "string");
@@ -547,6 +547,10 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       });
       socket.on("close", () => traceStale(`ws:close:${path}`));
     });
+    // CI traces showed the dev server's HMR channel fully reloading this tab
+    // after the winner compiled new routes; the reloaded CONSUMED page has no
+    // form, so the replay click never happened. Detach only this tab from HMR.
+    await stale.page.routeWebSocket(/\/_next\/(webpack-)?hmr/u, () => undefined);
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
     await expect(stale.page).toHaveURL(staleUrl);
