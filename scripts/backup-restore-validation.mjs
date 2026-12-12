@@ -202,6 +202,7 @@ async function seedRepresentativeData() {
   await sourceClient.trustedDevice.create({
     data: {
       id: "backup-device",
+      deviceKeyHash: "backup-device-key-hash",
       userId: user.id,
       deviceIdHash: "backup-device-hash",
       status: "TRUSTED",
