@@ -719,13 +719,30 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "the active browser session must match bootstrapSessionId, not a leftover unrelated session").toBe(bootstrapSession.tokenHash);
     expect(await verifyPassword(updated.passwordHash ?? "", changedPassword)).toBe(true);
     expect(await verifyPassword(updated.passwordHash ?? "", owner.password)).toBe(false);
-    expect(updated.emailNormalized).toBe(replacement);
+    // Recovery holds the verified replacement for the owner's cancellation
+    // window; the account email changes only when that hold is finalized.
+    expect(updated.emailNormalized).toBe(owner.email);
+    const pendingEmailChange = await db.recoveryEmailChange.findFirstOrThrow({
+      where: { userId: owner.id, cancelledAt: null, finalizedAt: null },
+      select: { id: true, newEmail: true, holdUntil: true, cancellationTokenHash: true }
+    });
+    expect(pendingEmailChange.newEmail).toBe(replacement);
+    expect(pendingEmailChange.holdUntil.getTime()).toBeGreaterThan(Date.now());
+    expect(pendingEmailChange.cancellationTokenHash).toBeTruthy();
+    const cancellationNotice = await db.emailOutboxMessage.findFirstOrThrow({ where: {
+      idempotencyKey: `recovery-email-change-cancel:${pendingEmailChange.id}`,
+      recipientEmail: owner.email, kind: "RECOVERY_EMAIL_CHANGE_CANCEL"
+    }, select: { payload: true } });
+    const cancellationUrl = new URL(decryptEmailPayload(cancellationNotice.payload).actionUrl ?? "");
+    expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
+    expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
     expect(updated.secondFactorMethod).toBe("EMAIL");
     expect(await verifyPassword(administrative.passwordHash, owner.administrativePassword)).toBe(true);
     expect(administrative.status).toBe("ACTIVE");
     expect((await db.passkeyCredential.findUniqueOrThrow({ where: { id: enrolled.id } })).revokedAt).not.toBeNull();
     expect((await db.session.findUniqueOrThrow({ where: { id: ownerSession.id } })).revokedAt).not.toBeNull();
-    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } })).toBe(1);
+    expect(await db.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "RECOVERY_EMAIL_REBIND_NOTICE" } }),
+      "the finalized-change notice must wait for the hold to end").toBe(0);
     expect(await db.passkeyCredential.count({ where: { userId: owner.id, revokedAt: null } })).toBe(0);
     const staleClickError = await staleClickOutcome;
     if (staleClickError) throw staleClickError;
