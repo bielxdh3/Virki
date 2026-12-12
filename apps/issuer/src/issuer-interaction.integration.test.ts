@@ -631,11 +631,11 @@ async function waitForBlockedQuery(blockerPid: number, queryFragment: string): P
   throw new Error(`Timed out waiting for PostgreSQL lock wait on ${queryFragment}.`);
 }
 
-async function exchange(clientId: string, code: string, clientAddress?: string) {
+async function exchange(clientId: string, code: string, clientAddress?: string, requestedRedirectUri = redirectUri) {
   const response = await fetch(`${origin}/token`, { method: "POST", headers: {
     "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
     ...(clientAddress ? { "cf-connecting-ip": clientAddress } : {})
-  }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }) });
+  }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: requestedRedirectUri, code_verifier: verifier }) });
   return { status: response.status, body: await response.json() as { access_token?: string; id_token?: string; error?: string } };
 }
 
@@ -1256,17 +1256,18 @@ test("real client explicit claims consent finishes and includes the requested ID
 });
 
 test("OIDC subjects stay stable per project and match ID Token and UserInfo", integrationOptions, async () => {
+  const otherProjectRedirectUri = "https://other-project.integration.invalid/callback";
   const first = await seed();
-  const second = await seed({ userId: first.userId, origin: "https://other-project.integration.invalid", redirectUris: ["https://other-project.integration.invalid/callback"] });
+  const second = await seed({ userId: first.userId, origin: "https://other-project.integration.invalid", redirectUris: [otherProjectRedirectUri] });
   const session = await createSession(first.userId);
 
-  const issueFor = async (clientId: string) => {
+  const issueFor = async (clientId: string, requestedRedirectUri = redirectUri) => {
     const client = browser();
     client.setSession(session.token);
-    const callback = await client.follow(authorization(clientId));
+    const callback = await client.follow(authorization(clientId, {}, requestedRedirectUri));
     const code = callback.searchParams.get("code");
     assert.ok(code, `${clientId} receives an authorization code`);
-    const exchanged = await exchange(clientId, code);
+    const exchanged = await exchange(clientId, code, undefined, requestedRedirectUri);
     assert.equal(exchanged.status, 200);
     assert.ok(exchanged.body.id_token);
     assert.ok(exchanged.body.access_token);
@@ -1279,7 +1280,7 @@ test("OIDC subjects stay stable per project and match ID Token and UserInfo", in
   };
 
   const firstSubject = await issueFor(first.clientId);
-  const secondSubject = await issueFor(second.clientId);
+  const secondSubject = await issueFor(second.clientId, otherProjectRedirectUri);
   assert.ok(firstSubject && secondSubject);
   assert.notEqual(firstSubject, first.userId, "a project subject does not expose the internal account ID");
   assert.notEqual(firstSubject, secondSubject, "different projects receive isolated subjects for one account");

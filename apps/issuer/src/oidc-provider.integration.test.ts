@@ -13,6 +13,7 @@ import Provider from "oidc-provider";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS } from "./authorization-policy";
 import { OIDC_PROVIDER_SECURITY_CONFIGURATION } from "./provider-security-config";
+import { createPairwiseIdentifier, type PairwiseSubjectDatabase } from "./pairwise-subject";
 import { issuerCorsResponsePolicyMiddleware } from "./http-security";
 
 let server: Server;
@@ -32,6 +33,7 @@ before(async () => {
   provider = new Provider(origin, {
     ...OIDC_DISCOVERY_CONFIGURATION,
     adapter: (model) => new PrismaOidcAdapter(model),
+    pairwiseIdentifier: createPairwiseIdentifier(prisma as unknown as PairwiseSubjectDatabase),
     clientBasedCORS: OIDC_PROVIDER_SECURITY_CONFIGURATION.clientBasedCORS,
     clients: [],
     clientDefaults: { grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "client_secret_basic", id_token_signed_response_alg: "ES256" },
@@ -133,7 +135,9 @@ test("positive control: registered client CORS allows only its redirect origin a
   assert.equal(me.status, 200);
   assert.equal(me.headers.get("access-control-allow-origin"), allowedOrigin);
   assert.equal(me.headers.get("access-control-allow-credentials"), null);
-  assert.equal(((await me.json()) as { sub: string }).sub, seeded.userId);
+  const userInfo = await me.json() as { sub?: string };
+  assert.ok(userInfo.sub);
+  assert.notEqual(userInfo.sub, seeded.userId, "pairwise clients must not receive the internal account ID");
 
   const attackerOrigin = "https://attacker.example";
   const denied = await userinfo(result.json.access_token, attackerOrigin);
