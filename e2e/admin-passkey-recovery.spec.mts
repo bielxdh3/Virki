@@ -549,8 +549,13 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     });
     // CI traces showed the dev server's HMR channel fully reloading this tab
     // after the winner compiled new routes; the reloaded CONSUMED page has no
-    // form, so the replay click never happened. Detach only this tab from HMR.
-    await stale.page.routeWebSocket(/\/_next\/(webpack-)?hmr/u, () => undefined);
+    // form, so the replay click never happened. The dev client needs HMR to
+    // hydrate, so relay it until hydration and then stop server frames to this tab.
+    let staleHmrFrozen = false;
+    await stale.page.routeWebSocket(/\/_next\/(webpack-)?hmr/u, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => { if (!staleHmrFrozen) socket.send(message); });
+    });
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
     await expect(stale.page).toHaveURL(staleUrl);
@@ -559,6 +564,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(stale.page.locator('form input[name="requestId"]')).toHaveValue(requestId);
     await expect(stale.page.getByRole("button", { name: "Concluir recuperação" }))
       .toBeEnabled(); // RecoveryCompletionForm deliberately gates submit until hydration.
+    staleHmrFrozen = true;
     const staleCsrf = await stale.page.locator('form input[name="csrfToken"]').inputValue();
     expect(/^v2\./u.test(staleCsrf), "stale form must have a genuine page-issued recovery CSRF token").toBe(true);
     const replayPassword = `replayed-normal-admin-${randomUUID()}-password`;
