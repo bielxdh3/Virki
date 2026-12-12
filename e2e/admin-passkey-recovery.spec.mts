@@ -755,7 +755,18 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(replayResponse.request().headers()["next-action"]).toBe(replayHeaders["next-action"]);
     expect(replayResponse.request().postData()).toContain(requestId);
     expect(replayResponse.request().postData()).toContain(replayPassword);
-    await expect(stale.page).toHaveURL(`${hub}/recover?requestId=${requestId}&error=1`);
+    // The stale tab's HMR is frozen, so the dev client may not apply the RSC
+    // redirect itself. Prove the server's redirect target, then load it, as the
+    // USER replay test does.
+    const rejectedUrl = `${hub}/recover?requestId=${requestId}&error=1`;
+    const actionRedirect = (await replayResponse.headerValue("x-action-redirect"))?.split(";", 1)[0] ??
+      await replayResponse.headerValue("location");
+    expect(actionRedirect, "rejected Server Action must redirect to the original request").toBeTruthy();
+    expect(new URL(actionRedirect!, hub).href).toBe(rejectedUrl);
+    const rejectedDocument = await stale.page.goto(rejectedUrl);
+    expect(rejectedDocument?.status()).toBe(200);
+    await expect(stale.page.locator('p.form-error[role="alert"]')).toBeVisible();
+    await expect(stale.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     const addedDenials = (await recoveryDenials()).filter(row =>
       !denialBaseline.some(previous => previous.id === row.id));
     expect(addedDenials, "this single real browser replay must persist exactly one NEW recovery-complete denial")
