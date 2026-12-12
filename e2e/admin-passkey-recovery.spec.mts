@@ -521,22 +521,31 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     // never yields a browser response: document navigations, dev-server HMR
     // message kinds and page errors. It changes no request or assertion.
     const staleTrace: string[] = [];
-    const traceStale = (entry: string) => { if (staleTrace.length < 80) staleTrace.push(entry); };
+    const traceStarted = Date.now();
+    const traceStale = (entry: string) => { if (staleTrace.length < 120) staleTrace.push(`${Date.now() - traceStarted}ms ${entry}`); };
     stale.page.on("framenavigated", frame => {
       if (frame === stale.page.mainFrame()) traceStale(`navigated:${new URL(frame.url()).pathname}`);
     });
     stale.page.on("pageerror", error => traceStale(`pageerror:${error.name}`));
+    stale.page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/_next/static/")) return;
+      const headers = request.headers();
+      traceStale(`request:${request.method()}:${request.resourceType()}:${url.pathname}${headers.rsc ? ":rsc" : ""}${headers["next-action"] ? ":action" : ""}`);
+    });
     stale.page.on("websocket", socket => {
-      if (!socket.url().includes("webpack-hmr")) return;
-      traceStale("hmr:open");
+      const path = new URL(socket.url()).pathname;
+      traceStale(`ws:open:${path}`);
       socket.on("framereceived", frame => {
+        let kind = "other";
         try {
-          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown };
-          const kind = typeof message.action === "string" ? message.action : typeof message.type === "string" ? message.type : "other";
-          if (!["building", "built", "sync", "ping", "turbopack-connected"].includes(kind) || staleTrace.at(-1) !== `hmr:${kind}`) traceStale(`hmr:${kind}`);
-        } catch { traceStale("hmr:unparsed"); }
+          const message = JSON.parse(String(frame.payload)) as { action?: unknown; type?: unknown; event?: unknown };
+          const named = [message.action, message.type, message.event].find(value => typeof value === "string");
+          kind = typeof named === "string" ? named : "other";
+        } catch { kind = "unparsed"; }
+        if (staleTrace.at(-1)?.endsWith(`ws:${kind}`) !== true) traceStale(`ws:${kind}`);
       });
-      socket.on("close", () => traceStale("hmr:close"));
+      socket.on("close", () => traceStale(`ws:close:${path}`));
     });
     const staleDocument = await stale.page.goto(staleUrl);
     expect(staleDocument?.status(), "the second completion form must come from a real Hub document").toBe(200);
@@ -570,6 +579,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
         url.searchParams.get("adminEnrollment") === "1" && response.request().method() === "GET" &&
         response.request().resourceType() === "document";
     });
+    traceStale("marker:winner-click");
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
     await expect(target.page).toHaveURL(enrollmentUrl);
     expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
@@ -654,6 +664,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     stale.page.on("request", onReplayRequest);
     stale.page.on("response", onReplayResponse);
     stale.page.on("requestfailed", onReplayFailed);
+    traceStale("marker:stale-click");
     const responsePending = stale.page.waitForResponse(response => isReplayPost(response.request()),
       { timeout: 25_000 });
     const staleClickOutcome = stale.page.getByRole("button", { name: "Concluir recuperação", exact: true })
