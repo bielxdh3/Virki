@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { hashPassword } from "@virki/auth";
 import { encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
+import { hashRecoveryRequestKey } from "@virki/auth/selector-storage";
 import { createTotpSecret, encryptTotpSecret, hashDeviceToken } from "@virki/auth/security";
 import { Prisma, PrismaClient } from "@virki/database";
 
@@ -282,11 +283,11 @@ export default async function globalSetup(): Promise<(() => Promise<void>) | voi
       });
       await transaction.trustedDevice.createMany({
         data: [
-          { userId: userRecord.id, deviceIdHash: hashDeviceToken(user.deviceToken), rememberedUntil, strongVerifiedAt: now },
-          { userId: recoveryTargetUserRecord.id, deviceIdHash: hashDeviceToken(recoveryTargetUser.deviceToken), rememberedUntil, strongVerifiedAt: now },
-          { userId: accountSwitchUserRecord.id, deviceIdHash: hashDeviceToken(accountSwitchUser.deviceToken), rememberedUntil, strongVerifiedAt: now },
-          { userId: adminRecord.id, deviceIdHash: hashDeviceToken(admin.deviceToken), rememberedUntil, strongVerifiedAt: now },
-          { userId: recoveryReviewerRecord.id, deviceIdHash: hashDeviceToken(recoveryReviewer.deviceToken), rememberedUntil, strongVerifiedAt: now }
+          { userId: userRecord.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(user.deviceToken), rememberedUntil, strongVerifiedAt: now },
+          { userId: recoveryTargetUserRecord.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(recoveryTargetUser.deviceToken), rememberedUntil, strongVerifiedAt: now },
+          { userId: accountSwitchUserRecord.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(accountSwitchUser.deviceToken), rememberedUntil, strongVerifiedAt: now },
+          { userId: adminRecord.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(admin.deviceToken), rememberedUntil, strongVerifiedAt: now },
+          { userId: recoveryReviewerRecord.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(recoveryReviewer.deviceToken), rememberedUntil, strongVerifiedAt: now }
         ]
       });
 
