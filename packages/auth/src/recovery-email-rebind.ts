@@ -140,6 +140,9 @@ export async function finalizeRecoveryEmailChange(actor: { id: string; user: { i
   if ((actor.user.role !== "USER" && actor.user.role !== "ADMIN") || !/^[A-Za-z0-9_-]{8,80}$/u.test(actor.id)) throw ERROR;
   await prisma.$transaction(async tx => {
     if (!await lockActiveRecoveryAccountInTransaction(tx, actor.user.id, actor.user.role as "USER" | "ADMIN")) throw ERROR;
+    // The authenticated snapshot is not authoritative: lock the acting Session
+    // (User -> Session order) so a concurrent revocation cannot slip past.
+    if (!await lockLiveActingSession(tx, actor.id, actor.user.id)) throw ERROR;
     const user = await tx.user.findUnique({ where: { id: actor.user.id }, select: { email: true, emailNormalized: true, role: true, emailVerifiedAt: true } });
     if (!user || user.role !== actor.user.role) throw ERROR;
     const change = await tx.recoveryEmailChange.findFirst({ where: { userId: actor.user.id, cancelledAt: null, finalizedAt: null }, orderBy: { createdAt: "desc" }, select: { id: true, newEmail: true, newEmailVerifiedAt: true, holdUntil: true, cancelledAt: true, finalizedAt: true, oldEmailHash: true } });
@@ -157,6 +160,8 @@ export async function finalizeRecoveryEmailChange(actor: { id: string; user: { i
       email: change.newEmail, emailNormalized: change.newEmail, emailVerifiedAt: change.newEmailVerifiedAt
     } });
     if (rebound.count !== 1) throw ERROR;
+    // Recheck DB-clock expiry right before the irreversible session revocation.
+    if (!await lockLiveActingSession(tx, actor.id, actor.user.id)) throw ERROR;
     const now = new Date();
     await tx.deviceChallenge.updateMany({ where: { userId: actor.user.id, consumedAt: null }, data: { status: "REVOKED", consumedAt: now } });
     await tx.accountRecoveryRequest.updateMany({ where: { userId: actor.user.id, status: { in: ["PENDING", "APPROVED"] } }, data: { status: "EXPIRED" } });
@@ -164,6 +169,17 @@ export async function finalizeRecoveryEmailChange(actor: { id: string; user: { i
     await enqueueEmailMessageForClient(tx, { idempotencyKey: `recovery-email-change-finalized:${change.id}`, kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: user.email, locale: "pt-BR", payload: { publicValues: {} } });
     await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_EMAIL_CHANGE_FINALIZED", result: "SUCCESS", actorUserId: actor.user.id, actorRole: user.role, resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(change.id) }, message: "Recovery email change finalized after its cancellation hold." });
   }, { isolationLevel: "ReadCommitted" });
+}
+
+async function lockLiveActingSession(tx: Prisma.TransactionClient, sessionId: string, userId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "Session"
+    WHERE "id" = ${sessionId} AND "userId" = ${userId}
+      AND "revokedAt" IS NULL
+      AND "expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
+    FOR UPDATE
+  `;
+  return rows.length === 1;
 }
 
 // The regular session TTL is longer. Only the newly created recovery session

@@ -333,7 +333,7 @@ test("only a valid session-bound Hub proof survives the loopback internal render
 
 
 test("obsolete recovery API requires authentication while real recovery routes stay public", async () => {
-  for (const path of ["/recover", "/recover/open"]) assert.equal((await evaluateProxyRequest(new NextRequest(`https://portal.biel.dev.br${path}`, { headers: { host: "portal.biel.dev.br" } }), env)).status, 200);
+  for (const path of ["/recover", "/recover/open", "/recover/email-change/cancel"]) assert.equal((await evaluateProxyRequest(new NextRequest(`https://portal.biel.dev.br${path}`, { headers: { host: "portal.biel.dev.br" } }), env)).status, 200);
   assert.equal((await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/api/recover", { headers: { host: "portal.biel.dev.br" } }), env)).status, 307);
 });
 
@@ -349,6 +349,11 @@ test("recovery POST rejects hostile Origin before Next Server Actions can return
     assert.match(response.headers.get("content-security-policy") ?? "", /'nonce-[^']+'/u);
     assert.equal(response.headers.get("access-control-allow-origin"), null);
   }
+
+  const hostileCancel = await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/recover/email-change/cancel", {
+    method: "POST", headers: { host: "portal.biel.dev.br", "next-action": "untrusted-action", origin: "https://attacker.invalid" }
+  }), productionEnv);
+  assert.equal(hostileCancel.status, 403, "anonymous email-change cancellation POST keeps the same-origin ingress boundary");
 
   const sameOrigin = await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/recover", {
     method: "POST", headers: { host: "portal.biel.dev.br", origin: "https://portal.biel.dev.br" }
