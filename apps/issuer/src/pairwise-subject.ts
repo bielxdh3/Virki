@@ -8,6 +8,8 @@ type PairwiseSubjectRecord = {
 
 type PairwiseSubjectRecordWithId = PairwiseSubjectRecord & { id: string };
 
+export const PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION = "virkiPairwiseSubjectVersion";
+
 export type PairwiseSubjectDatabase = {
   projectConnection: {
     findUnique(args: {
@@ -73,7 +75,7 @@ export function createPairwiseIdentifier(
 
   const readSubject = (record: PairwiseSubjectRecord) => decryptAndVerifySubject(record, decrypt, hash);
 
-  return async (_context, accountId, client) => {
+  return async (context, accountId, client) => {
     try {
       if (!accountId || !client?.clientId) throw unavailable();
       const connection = await database.projectConnection.findUnique({
@@ -81,6 +83,7 @@ export function createPairwiseIdentifier(
         select: { id: true, enabled: true }
       });
       if (!connection?.enabled) throw unavailable();
+      if (isLegacyUserInfoAccessToken(context, accountId, client.clientId)) return accountId;
 
       const where = { userId_connectionId: { userId: accountId, connectionId: connection.id } };
       const existing = await database.oidcPairwiseSubject.findUnique({ where, select: SUBJECT_SELECT });
@@ -147,6 +150,20 @@ export async function reencryptPairwiseSubjectMappings(database: PairwiseSubject
   }
 
   return reencrypted;
+}
+
+function isLegacyUserInfoAccessToken(context: unknown, accountId: string, clientId: string): boolean {
+  const oidc = asRecord(asRecord(context)?.oidc);
+  const accessToken = asRecord(oidc?.accessToken);
+  if (oidc?.route !== "userinfo" || !accessToken || accessToken.accountId !== accountId || accessToken.clientId !== clientId) {
+    return false;
+  }
+  return !Object.hasOwn(asRecord(accessToken.extra) ?? {}, PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
 }
 
 function isUniqueConstraintViolation(error: unknown): boolean {

@@ -1,6 +1,7 @@
 import { errors, type Adapter, type AdapterPayload } from "oidc-provider";
 import { decryptOidcClientSecret, decryptOidcPayload, encryptOidcPayload, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
 import { prisma, type PrismaClient } from "@virki/database";
+import { PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION } from "./pairwise-subject";
 
 const grantBoundModels = new Set([
   "AccessToken",
@@ -26,7 +27,9 @@ export class PrismaOidcAdapter implements Adapter {
       ? nestedString(payload.session, "accountId") ?? nestedString(nestedValue(payload.result, "login"), "accountId")
       : payload.accountId;
     const data = {
-      payloadCiphertext: encryptOidcPayload(JSON.stringify(payload)),
+      payloadCiphertext: encryptOidcPayload(JSON.stringify(this.model === "AccessToken"
+        ? { ...payload, extra: { ...payload.extra, [PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION]: 1 } }
+        : payload)),
       grantHash: grantBoundModels.has(this.model) && payload.grantId ? hashOidcIdentifier(payload.grantId) : null,
       uidHash: payload.uid ? hashOidcIdentifier(payload.uid) : null,
       userCodeHash: payload.userCode ? hashOidcIdentifier(payload.userCode) : null,
