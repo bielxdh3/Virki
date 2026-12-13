@@ -99,6 +99,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -111,6 +113,13 @@ jobs:
 
       - name: Secret scan
         run: npm run secrets:scan
+
+      - name: Secret scan introduced PR history
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: npm run secrets:scan -- --introduced-range "$BASE_SHA..$HEAD_SHA"
 
       - name: Verify issue 119 edge TLS evidence classifier (offline, no live probe)
         run: node --test scripts/security/issue119-edge-evidence.test.mjs
@@ -484,6 +493,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
+      - name: Build production migrator image for runtime smoke
+        if: github.event_name == 'pull_request'
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+
       - name: Verify production Docker revision label
         if: github.event_name == 'pull_request'
         run: |
@@ -508,6 +521,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           VIRKI_RUNTIME_IMAGE: virki-production-ci:${{ github.sha }}
+          VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: amd64
           VIRKI_BUILD_REVISION: ${{ github.sha }}
         run: npm run test:production:runtime
@@ -762,7 +776,8 @@ jobs:
 
   authenticated-e2e:
     name: Authenticated browser E2E
-    runs-on: ubuntu-latest
+    # The locked Playwright dependency installer requests font packages absent from Resolute.
+    runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
       VIRKI_CORE_TEST_DATABASE_CONFIRM: disposable

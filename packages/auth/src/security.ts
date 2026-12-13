@@ -25,6 +25,7 @@ import {
 import { prisma, Prisma } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
+import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 
 export { DEVICE_COOKIE_NAME } from "./constants";
 export const SECURITY_CEREMONY_TTL_MS = 10 * 60 * 1000;
@@ -472,8 +473,9 @@ export async function startLoginCeremony(
         const resolvedDeviceToken = resolvedDevice.deviceToken;
         const deviceIdHash = hashDeviceToken(resolvedDeviceToken);
         const isTrusted = resolvedDevice.isTrusted;
-        if (user.secondFactorMethod === "TOTP" && user.totpFactor?.status !== "ACTIVE") throw new SecurityMutationError();
-        const requiresTotp = user.secondFactorMethod === "TOTP";
+        const totpActive = user.totpFactor?.status === "ACTIVE";
+        if (user.secondFactorMethod === "TOTP" && !totpActive) throw new SecurityMutationError();
+        const requiresTotp = user.role === "ADMIN" ? totpActive : user.secondFactorMethod === "TOTP";
         // ADMIN logins always complete a fresh second factor; a remembered browser never yields a password-only ADMIN session.
         const hasRememberedGrant = user.role !== "ADMIN" && Boolean(user.emailVerifiedAt) && isTrusted && isRememberedGrantActive(trusted, now);
 
@@ -591,12 +593,14 @@ function loginAuditSource(expectedRole?: RequiredLoginRole): string {
   return expectedRole === "ADMIN" ? "hub-login" : expectedRole === "USER" ? "portal-login" : "local-login";
 }
 
-export async function verifyLoginEmailCode(ceremonyId: string, code: string, deviceToken: string, now: SecurityClock = () => new Date(), expectedRole?: RequiredLoginRole): Promise<{ requiresTotp: boolean; session: CreatedLoginSession | null }> {
+export async function verifyLoginEmailCode(ceremonyId: string, code: string, deviceToken: string, now: SecurityClock = () => new Date(), expectedRole?: RequiredLoginRole): Promise<{ requiresTotp: boolean; adminMfaEnrollmentRequired?: true; session: CreatedLoginSession | null }> {
   if (!isCeremonyId(ceremonyId) || !isDeviceToken(deviceToken) || !/^\d{6}$/.test(code)) throw new SecurityMutationError();
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, codeHash: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { status: true } } } } } });
-      const requiresTotpNow = challenge?.user.secondFactorMethod === "TOTP" && challenge.user.totpFactor?.status === "ACTIVE";
+      const requiresTotpNow = challenge?.user.role === "ADMIN"
+        ? challenge.user.totpFactor?.status === "ACTIVE"
+        : challenge?.user.secondFactorMethod === "TOTP" && challenge.user.totpFactor?.status === "ACTIVE";
       if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "EMAIL" && !(challenge.factorChoice === "TOTP" && challenge.status === "PENDING")) || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.requiresTotp !== requiresTotpNow || challenge.status !== "PENDING" || challenge.consumedAt || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
       const lockedAt = readSecurityClock(now);
       if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
@@ -612,10 +616,12 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
       if (verified.count !== 1) throw new SecurityMutationError();
       await transaction.user.update({ where: { id: challenge.userId }, data: { emailVerifiedAt: verifiedAt } });
       // A TOTP account's device is trusted only after the TOTP step completes (verifyLoginTotpCode).
-      if (!challenge.requiresTotp) await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, verifiedAt);
+      const adminMfaEnrollmentRequired = challenge.user.role === "ADMIN" && !requiresTotpNow;
+      if (!challenge.requiresTotp && challenge.user.role !== "ADMIN") await trustLoginDevice(transaction, challenge.userId, challenge.deviceIdHash, verifiedAt);
       const session = challenge.requiresTotp
         ? null
-        : await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt, ["pwd", "otp", "mfa"]);
+        : await consumeChallengeAndCreateSession(transaction, challenge.id, challenge.userId, challenge.deviceIdHash, verifiedAt,
+          adminMfaEnrollmentRequired ? ["pwd", "otp", "admin-enrollment"] : ["pwd", "otp", "mfa"], !adminMfaEnrollmentRequired);
       await writeAuditLogInTransaction(transaction, {
         eventType: "DEVICE_VERIFIED",
         result: "SUCCESS",
@@ -625,7 +631,11 @@ export async function verifyLoginEmailCode(ceremonyId: string, code: string, dev
         metadata: { source: loginAuditSource(expectedRole), ceremonyRef: hashAuditIdentifier(ceremonyId) }
       });
       if (challenge.expiresAt <= readSecurityClock(now)) throw new SecurityMutationError();
-      return { kind: "SUCCESS" as const, value: { requiresTotp: challenge.requiresTotp, session } };
+      return { kind: "SUCCESS" as const, value: {
+        requiresTotp: challenge.requiresTotp,
+        ...(adminMfaEnrollmentRequired ? { adminMfaEnrollmentRequired: true as const } : {}),
+        session
+      } };
     }, { isolationLevel: "Serializable" });
     if (result.kind !== "SUCCESS") throw new SecurityMutationError();
     return result.value;
@@ -639,7 +649,7 @@ export async function verifyLoginTotpCode(ceremonyId: string, code: string, devi
   try {
     const result = await prisma.$transaction(async (transaction) => {
       const challenge = await transaction.deviceChallenge.findUnique({ where: { ceremonyId }, select: { id: true, userId: true, deviceIdHash: true, emailAddressHash: true, emailVerifiedAt: true, requiresTotp: true, factorChoice: true, status: true, expiresAt: true, consumedAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true, secondFactorMethod: true, totpFactor: { select: { id: true, secretCiphertext: true, status: true, lastUsedStep: true } } } } } });
-      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || challenge.user.secondFactorMethod !== "TOTP" || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.user.totpFactor?.status !== "ACTIVE" || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
+      if (!challenge || (challenge.factorChoice && challenge.factorChoice !== "TOTP") || (expectedRole && challenge.user.role !== expectedRole) || challenge.deviceIdHash !== hashDeviceToken(deviceToken) || challenge.emailAddressHash !== hashEmailAddress(challenge.user.emailNormalized ?? challenge.user.email) || !challenge.requiresTotp || !challenge.user.isActive || challenge.user.accountStatus !== "ACTIVE" || (challenge.user.role !== "ADMIN" && challenge.user.secondFactorMethod !== "TOTP") || challenge.status !== "VERIFIED" || challenge.consumedAt || challenge.user.totpFactor?.status !== "ACTIVE" || !await lockActiveLoginAccountInTransaction(transaction, challenge.userId, expectedRole)) throw new SecurityMutationError();
       const lockedAt = readSecurityClock(now);
       if (challenge.expiresAt <= lockedAt) throw new SecurityMutationError();
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, now);
@@ -1010,36 +1020,10 @@ async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, 
     consumeRateLimitAttemptInTransaction(transaction, `account-recovery-address:${expectedRole}:${normalizedEmail}`, now)
   );
   if (!addressAttempt.allowed) return;
-  const actionBase = getRecoveryActionBaseUrl(expectedRole);
-  if (!actionBase) return;
-  const user = await prisma.user.findUnique({ where: { emailNormalized: normalizedEmail }, select: { id: true, email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true } });
-  if (!user || !isAccountRecoveryEligible(user, expectedRole)) return;
-  try {
-    const requested = await prisma.$transaction(async (transaction) => {
-      const rateLimitIdentifier = `account-recovery:${expectedRole}:${normalizedEmail}`;
-      await lockRateLimitIdentifierInTransaction(transaction, rateLimitIdentifier);
-      if (!await lockActiveRecoveryAccountInTransaction(transaction, user.id, expectedRole)) return false;
-      const transactionNow = recoveryNow(now);
-      const latestRequest = await transaction.accountRecoveryRequest.findFirst({ where: { userId: user.id }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-      if (latestRequest && latestRequest.createdAt.getTime() + RECOVERY_REQUEST_COOLDOWN_MS > transactionNow.getTime()) return false;
-      // Invitations, approved requests and verified owner factors cannot be
-      // overridden by an anonymous legacy email challenge.
-      if (await hasProtectedSiblingRecoveryInTransaction(transaction, user.id, transactionNow)) return false;
-      const attempt = await consumeRateLimitAttemptInTransaction(transaction, rateLimitIdentifier, now);
-      if (!attempt.allowed) return false;
-      const createdAt = recoveryNow(now);
-      const requestKey = randomBytes(24).toString("base64url");
-      const code = generateNumericCode();
-      const recoveryRequest = await transaction.accountRecoveryRequest.create({ data: { requestKeyHash: hashRecoveryRequestKey(requestKey), emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), userId: user.id, emailChallengeHash: hashSecurityCode(code), expiresAt: new Date(createdAt.getTime() + RECOVERY_REQUEST_TTL_MS), purpose: "RECOVERY" } });
-      const actionUrl = new URL(`/recover/open?request=${encodeURIComponent(requestKey)}`, actionBase).toString();
-      await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery:${randomBytes(24).toString("base64url")}`, kind: "ACCOUNT_RECOVERY", recipientEmail: user.email, locale, payload: { publicValues: { displayName: user.displayName ?? "" }, protectedValues: { code, actionUrl } } });
-      await writeAuditLogInTransaction(transaction, { eventType: "ACCOUNT_RECOVERY_REQUESTED", result: "SUCCESS", resource: "identity.recovery", message: "Account recovery requested.", metadata: { targetRef: hashAuditIdentifier(user.id), requestRef: hashAuditIdentifier(recoveryRequest.id) } });
-      return true;
-    }, { isolationLevel: "Serializable" });
-    if (!requested) return;
-  } catch {
-    throw new SecurityMutationError();
-  }
+  // Empty-proof email recovery is retired. Keep the generic response floor and
+  // address/source throttles so callers cannot distinguish account existence.
+  // Invitations remain separate, explicitly created and purpose-bound flows.
+  void locale;
 }
 
 export async function getAccountRecoveryRequestId(requestKey: string, now = new Date(), expectedRole: AccountRecoveryRole = "USER"): Promise<{ id: string; expiresAt: Date; purpose: "RECOVERY" | "INVITATION" } | null> {
@@ -1047,14 +1031,14 @@ export async function getAccountRecoveryRequestId(requestKey: string, now = new 
   const request = await prisma.accountRecoveryRequest.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { id: true, status: true, expiresAt: true, purpose: true, recoveryBrowserHash: true, recoveryProofs: true, user: { select: { role: true, isActive: true, accountStatus: true } } } });
   // The legacy email-link discovery route must not enumerate browser-bound
   // anonymous attempts. Their status is only read through the generic flow.
-  if (!request || request.recoveryBrowserHash || request.recoveryProofs.length || !isAccountRecoveryEligible(request.user, expectedRole) || request.status === "CONSUMED" || request.status === "REJECTED" || request.status === "EXPIRED" || request.expiresAt <= now) return null;
+  if (!request || request.purpose !== "INVITATION" || request.recoveryBrowserHash || request.recoveryProofs.length || !isAccountRecoveryEligible(request.user, expectedRole) || request.status === "CONSUMED" || request.status === "REJECTED" || request.status === "EXPIRED" || request.expiresAt <= now) return null;
   return { id: request.id, expiresAt: request.expiresAt, purpose: request.purpose };
 }
 
 export async function getAccountRecoveryState(requestId: string, requestKey: string, now = new Date(), expectedRole: AccountRecoveryRole = "USER") {
   if (!isDatabaseId(requestId) || !isCeremonyId(requestKey)) return null;
   const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, emailAddressHash: true, status: true, emailVerifiedAt: true, recoveryProofs: true, recoveryAdminReview: true, recoveryBrowserHash: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, expiresAt: true, purpose: true, user: { select: { emailNormalized: true, email: true, role: true, isActive: true, accountStatus: true } } } });
-  if (!request || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole) || request.expiresAt <= now || request.status === "CONSUMED" || request.status === "REJECTED" || request.status === "EXPIRED") return null;
+  if (!request || request.purpose !== "INVITATION" || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole) || request.expiresAt <= now || request.status === "CONSUMED" || request.status === "REJECTED" || request.status === "EXPIRED") return null;
   return { id: request.id, status: request.status, emailVerified: Boolean(request.emailVerifiedAt), passkeyVerified: Boolean(request.recoveryPasskeyVerifiedAt), totpVerified: Boolean(request.recoveryTotpVerifiedAt), proofs: request.recoveryProofs, adminReview: request.recoveryAdminReview, expiresAt: request.expiresAt, purpose: request.purpose };
 }
 
@@ -1065,8 +1049,8 @@ export async function verifyAccountRecoveryEmail(requestId: string, requestKey: 
       const initial = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { userId: true, user: { select: { role: true } } } });
       if (!initial || initial.user.role !== expectedRole || !await lockActiveRecoveryAccountInTransaction(transaction, initial.userId, expectedRole)) throw new SecurityMutationError();
       const lockedAt = recoveryNow(now);
-      const request = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, userId: true, requestKeyHash: true, recoveryBrowserHash: true, recoveryProofs: true, emailAddressHash: true, emailChallengeHash: true, emailVerifiedAt: true, status: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
-      if (!request || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.status !== "PENDING" || request.emailVerifiedAt || request.expiresAt <= lockedAt || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole)) throw new SecurityMutationError();
+      const request = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, userId: true, requestKeyHash: true, recoveryBrowserHash: true, recoveryProofs: true, emailAddressHash: true, emailChallengeHash: true, emailVerifiedAt: true, status: true, purpose: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
+      if (!request || request.purpose !== "INVITATION" || request.recoveryBrowserHash || request.recoveryProofs.length || !safeEqual(request.requestKeyHash, hashRecoveryRequestKey(requestKey)) || request.status !== "PENDING" || request.emailVerifiedAt || request.expiresAt <= lockedAt || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !isAccountRecoveryEligible(request.user, expectedRole)) throw new SecurityMutationError();
       const accountAttempt = await consumeRateLimitAttemptInTransaction(transaction, `account-recovery-verification-user:${request.userId}`, now);
       const requestAttempt = await consumeRateLimitAttemptInTransaction(transaction, `account-recovery-verification:${request.id}`, now);
       if (!accountAttempt.allowed || !requestAttempt.allowed) return { kind: "REJECTED" as const };
@@ -1100,10 +1084,9 @@ export async function listPendingAccountRecoveries(actor: { id: string; role: st
 
 export function getPendingAccountRecoveryQueueWhere(now: Date, excludeTargetUserId?: string): Prisma.AccountRecoveryRequestWhereInput {
   return { status: "PENDING", OR: [
-    { recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "EMAIL" }, emailVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
-    { recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
+    { purpose: "INVITATION", recoveryProofs: { isEmpty: true }, emailVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "TOTP" }, recoveryTotpVerifiedAt: { not: null } },
+    { purpose: "RECOVERY", recoveryAdminReview: true, recoveryProofs: { has: "PASSKEY" }, recoveryPasskeyVerifiedAt: { not: null } }
   ], expiresAt: { gt: now }, user: { role: { in: ["USER", "ADMIN"] }, isActive: true, accountStatus: "ACTIVE", ...(excludeTargetUserId ? { id: { not: excludeTargetUserId } } : {}) } };
 }
 
@@ -1151,9 +1134,9 @@ export async function approveAccountRecovery(actor: { id: string; role: string }
     await requireSecurityElevationInTransaction(transaction, actor.id, sessionId, "ACCOUNT_STATE_CHANGE", recoveryNow(now));
     const initial = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { userId: true, user: { select: { role: true } } } });
     if (!initial || !isAccountRecoveryRole(initial.user.role) || !await lockActiveRecoveryAccountInTransaction(transaction, initial.userId, initial.user.role) || !await lockAccountRecoveryRequestInTransaction(transaction, requestId)) throw new SecurityMutationError();
-    const request = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, emailAddressHash: true, userId: true, status: true, emailVerifiedAt: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, recoveryTotpBindingHash: true, recoveryTotpUsedStep: true, recoveryPasskeyCredentialId: true, recoveryPasskeyBindingHash: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true } } } });
+    const request = await transaction.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, emailAddressHash: true, userId: true, status: true, purpose: true, emailVerifiedAt: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, recoveryTotpBindingHash: true, recoveryTotpUsedStep: true, recoveryPasskeyCredentialId: true, recoveryPasskeyBindingHash: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true } } } });
     const multiMethod = Boolean(request?.recoveryProofs.length);
-    if (!request || request.status !== "PENDING" || !(multiMethod ? request.recoveryRole === request.user.role && Boolean(request.recoveryBrowserHash) && recoveryReviewReady(request) : !request.recoveryRole && !request.recoveryBrowserHash && Boolean(request.emailVerifiedAt)) || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !canApproveAccountRecovery(actor, { id: request.userId, ...request.user })) throw new SecurityMutationError();
+    if (!request || request.status !== "PENDING" || !(multiMethod ? request.purpose === "RECOVERY" && request.recoveryRole === request.user.role && Boolean(request.recoveryBrowserHash) && recoveryReviewReady(request) : request.purpose === "INVITATION" && !request.recoveryRole && !request.recoveryBrowserHash && Boolean(request.emailVerifiedAt)) || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || !canApproveAccountRecovery(actor, { id: request.userId, ...request.user })) throw new SecurityMutationError();
     if (multiMethod) await requireLiveRecoveryProofsInTransaction(transaction, request);
     else if (await hasProtectedSiblingRecoveryInTransaction(transaction, request.userId, recoveryNow(now), request.id)) throw new SecurityMutationError();
     const actionBase = getRecoveryActionBaseUrl(request.user.role);
@@ -1200,8 +1183,8 @@ export async function approveAccountRecovery(actor: { id: string; role: string }
 export async function consumeApprovedAccountRecovery(requestId: string, requestKey: string, newPassword: string, now: RecoveryClock = liveRecoveryNow, expectedRole: AccountRecoveryRole = "USER", browserToken = ""): Promise<CreatedLoginSession | void> {
   if (!isDatabaseId(requestId) || !isCeremonyId(requestKey) || !isAcceptableRecoveryPassword(expectedRole, newPassword)) throw new SecurityMutationError();
   const requestKeyHash = hashRecoveryRequestKey(requestKey);
-  const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, userId: true, emailAddressHash: true, status: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
-  if (!request || !isAccountRecoveryEligible(request.user, expectedRole) || !safeEqual(request.requestKeyHash, requestKeyHash) || request.status !== "APPROVED" || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email)) throw new SecurityMutationError();
+  const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, userId: true, emailAddressHash: true, status: true, purpose: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryCodeVerifiedAt: true, recoveryCodeId: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
+  if (!request || !isAccountRecoveryEligible(request.user, expectedRole) || !safeEqual(request.requestKeyHash, requestKeyHash) || request.status !== "APPROVED" || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || (!request.recoveryProofs.length && request.purpose !== "INVITATION")) throw new SecurityMutationError();
   if (Boolean(request.recoveryProofs.length) !== Boolean(request.recoveryBrowserHash) ||
     (request.recoveryProofs.length ? request.recoveryRole !== expectedRole || !isRecoveryCapabilityAuthorized(request, requestKey, browserToken) : Boolean(request.recoveryRole))) throw new SecurityMutationError();
   if (request.recoveryProofs.includes("PASSKEY") && (process.env.VIRKI_PASSKEYS_ENABLED !== "true" || (expectedRole === "ADMIN" && process.env.VIRKI_ADMIN_PASSKEYS_ENABLED !== "true"))) throw new SecurityMutationError();
@@ -1233,9 +1216,9 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
     }
     await lockAndExpireSiblingAccountRecoveriesInTransaction(transaction, request.userId, request.id);
     if (!await lockAccountRecoveryRequestInTransaction(transaction, request.id)) throw new SecurityMutationError();
-    const current = await transaction.accountRecoveryRequest.findUnique({ where: { id: request.id }, select: { userId: true, requestKeyHash: true, emailAddressHash: true, status: true, purpose: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, recoveryTotpBindingHash: true, recoveryTotpUsedStep: true, recoveryPasskeyCredentialId: true, recoveryPasskeyBindingHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, recoveryNewEmailChallengeHash: true, recoveryNewEmailExpiresAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true } } } });
+    const current = await transaction.accountRecoveryRequest.findUnique({ where: { id: request.id }, select: { userId: true, requestKeyHash: true, emailAddressHash: true, status: true, purpose: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, recoveryTotpBindingHash: true, recoveryTotpUsedStep: true, recoveryPasskeyCredentialId: true, recoveryPasskeyBindingHash: true, recoveryCodeId: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryCodeVerifiedAt: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, recoveryNewEmailChallengeHash: true, recoveryNewEmailExpiresAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, displayName: true, role: true, isActive: true, accountStatus: true, recoveryEmailChangeDelayHours: true } } } });
     if (!current || current.userId !== request.userId || !safeEqual(current.requestKeyHash, requestKeyHash) || current.emailAddressHash !== hashEmailAddress(current.user.emailNormalized ?? current.user.email) || current.status !== "APPROVED" || current.expiresAt <= recoveryNow(now) || !isAccountRecoveryEligible(current.user, expectedRole)) throw new SecurityMutationError();
-    if (Boolean(current.recoveryProofs.length) !== Boolean(current.recoveryBrowserHash) || (current.recoveryProofs.length ? current.recoveryRole !== expectedRole : Boolean(current.recoveryRole))) throw new SecurityMutationError();
+    if (Boolean(current.recoveryProofs.length) !== Boolean(current.recoveryBrowserHash) || (current.recoveryProofs.length ? current.purpose !== "RECOVERY" || current.recoveryRole !== expectedRole : current.purpose !== "INVITATION" || Boolean(current.recoveryRole))) throw new SecurityMutationError();
     if (current.recoveryProofs.includes("PASSKEY") && (process.env.VIRKI_PASSKEYS_ENABLED !== "true" || (expectedRole === "ADMIN" && process.env.VIRKI_ADMIN_PASSKEYS_ENABLED !== "true"))) throw new SecurityMutationError();
     const replacementRequired = needsRecoveryNewMailbox(current.recoveryProofs);
     if (replacementRequired && (!current.recoveryNewEmail || !current.recoveryNewEmailVerifiedAt ||
@@ -1270,7 +1253,6 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
     if (claimedCount !== 1) throw new SecurityMutationError();
     await transaction.user.update({ where: { id: request.userId }, data: {
       passwordHash: newPasswordHash,
-      ...(replacementRequired ? { email: current.recoveryNewEmail!, emailNormalized: current.recoveryNewEmail!, emailVerifiedAt: consumedAt } : {}),
       // Non-email proofs are independent and must never attest mailbox ownership.
       ...(!replacementRequired && (!current.recoveryProofs.length || current.emailVerifiedAt) ? { emailVerifiedAt: consumedAt } : {}),
       // Both USER and ADMIN normal-password recovery replace login MFA. An
@@ -1280,14 +1262,13 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
       // administrative credential is never changed here.
       secondFactorMethod: "EMAIL" as const
     } });
-    await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-password-changed:${request.id}`, kind: current.purpose === "INVITATION" ? "ACCOUNT_ACTIVATED" : "PASSWORD_CHANGED", recipientEmail: replacementRequired ? current.recoveryNewEmail! : current.user.email, locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "" }, protectedValues: {} } });
+    await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-password-changed:${request.id}`, kind: current.purpose === "INVITATION" ? "ACCOUNT_ACTIVATED" : "PASSWORD_CHANGED", recipientEmail: current.user.email, locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "" }, protectedValues: {} } });
     if (replacementRequired) {
-      // Notify the original inbox of a mailbox takeover without revealing the
-      // replacement address, reset token or any OTP.
-      await enqueueEmailMessageForClient(transaction, {
-        idempotencyKey: `account-recovery-old-mail-notice:${request.id}`,
-        kind: "RECOVERY_EMAIL_REBIND_NOTICE", recipientEmail: current.user.email,
-        locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "" } }
+      await createPendingRecoveryEmailChangeInTransaction(transaction, {
+        userId: request.userId, oldEmail: current.user.email, newEmail: current.recoveryNewEmail!,
+        displayName: current.user.displayName ?? "", role: current.user.role,
+        newEmailVerifiedAt: current.recoveryNewEmailVerifiedAt!, startedAt: consumedAt,
+        delayHours: current.user.recoveryEmailChangeDelayHours
       });
     }
     await transaction.session.updateMany({ where: { userId: request.userId, revokedAt: null }, data: { revokedAt: consumedAt } });
@@ -1309,7 +1290,7 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
     if (current.recoveryProofs.length) {
       // Persist the exact session identity in the consumed request. The SQL
       // consumption clock and this JS session timestamp may differ.
-      const bootstrap = await createSessionInTransaction(transaction, request.userId, consumedAt, ["recovery", ...current.recoveryProofs.map((proof) => proof.toLowerCase())]);
+      const bootstrap = await createSessionInTransaction(transaction, request.userId, consumedAt, ["recovery", ...current.recoveryProofs.map((proof) => proof.toLowerCase()), ...(expectedRole === "ADMIN" ? ["admin-enrollment"] : [])]);
       const bound = await transaction.accountRecoveryRequest.updateMany({
         where: { id: request.id, userId: request.userId, status: "CONSUMED", bootstrapSessionId: null },
         data: { bootstrapSessionId: bootstrap.id }

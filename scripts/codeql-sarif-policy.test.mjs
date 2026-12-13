@@ -72,6 +72,10 @@ const publicHostedFindings = [
   { ruleId: "js/user-controlled-bypass", path: "scripts/integration/loopback-smtp-sink.mjs",
     lineFingerprint: "a7bddb165db5ff66:1", columnFingerprint: "4" }
 ];
+const adminEnrollmentAuditIdHashFinding = {
+  ruleId: "js/insufficient-password-hash", path: "packages/auth/src/audit.ts",
+  lineFingerprint: "accfcd59542c2fc5:1", columnFingerprint: "35"
+};
 const publicReviewedLedger = readFileSync(new URL("../docs/security/codeql-reviewed-public-20261112.md", import.meta.url), "utf8");
 
 // Exact historical main PUSH findings from CodeQL run 44688261830 on SHA
@@ -347,6 +351,28 @@ test("CodeQL policy accepts only the reviewed test-harness findings", () => {
   assert.equal(result.ok, true);
   assert.equal(result.totalResults, 4);
   assert.deepEqual(result.violations, []);
+});
+
+test("CodeQL policy accepts only the reviewed ADMIN audit user-ID hash finding", () => {
+  const result = evaluateCodeqlSarif([codeqlHostedCliDocument([adminEnrollmentAuditIdHashFinding])]);
+  assert.equal(result.ok, true, JSON.stringify(result.violations));
+  assert.equal(result.totalResults, 1);
+  assert.equal(result.acceptedResults, 1);
+  for (const changed of [
+    { ...adminEnrollmentAuditIdHashFinding, ruleId: "js/insufficient-password-hash-unreviewed" },
+    { ...adminEnrollmentAuditIdHashFinding, path: "packages/auth/src/other.ts" },
+    { ...adminEnrollmentAuditIdHashFinding, lineFingerprint: "0accfcd59542c2fc5:1" },
+    { ...adminEnrollmentAuditIdHashFinding, columnFingerprint: "36" }
+  ]) {
+    const rejected = evaluateCodeqlSarif([codeqlHostedCliDocument([changed])]);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.violations[0]?.reason, "unreviewed-finding");
+  }
+  const duplicate = evaluateCodeqlSarif([codeqlHostedCliDocument([
+    adminEnrollmentAuditIdHashFinding, adminEnrollmentAuditIdHashFinding
+  ])]);
+  assert.equal(duplicate.ok, false);
+  assert.equal(duplicate.violations[0]?.reason, "accepted-finding-count-exceeded");
 });
 
 test("CodeQL policy fails closed on an unreviewed finding", () => {

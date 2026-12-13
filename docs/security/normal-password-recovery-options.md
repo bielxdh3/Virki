@@ -15,7 +15,9 @@ The user chooses a method before presenting factors. Each method must be bound i
 | `TOTP_EMAIL` | Current unused TOTP + verified mailbox OTP |
 | `PASSKEY_ADMIN` | User-verified WebAuthn passkey + separate eligible ADMIN approval |
 | `TOTP_ADMIN` | Current unused TOTP + separate eligible ADMIN approval |
-| `EMAIL_ADMIN` | Verified mailbox OTP + separate eligible ADMIN approval |
+| `RECOVERY_CODE` | One unused recovery code issued with the account's TOTP setup |
+
+Email verification plus ADMIN approval is not an eligible recovery method. A mailbox code does not replace a recovery code, TOTP, or passkey.
 
 Optional three-factor confirmation may be offered, but must not be required to obtain the selected two-factor recovery. No combination can be reduced to a single factor by treating the request link/cookie as a substitute for an additional proof.
 

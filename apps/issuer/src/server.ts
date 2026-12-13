@@ -10,7 +10,7 @@ import { createProviderEventAudit } from "./provider-audit";
 import { OIDC_PROVIDER_SECURITY_CONFIGURATION } from "./provider-security-config";
 import { issuerCorsResponsePolicyMiddleware, issuerSensitiveResponseCachePolicyMiddleware, setIssuerSecurityHeaders } from "./http-security";
 import { readIssuer, readSigningJwks } from "./issuer-config";
-import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
+import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthPrevalidationRateLimits, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
@@ -181,6 +181,8 @@ provider.use(async (rawContext, next) => {
     return;
   }
   if (context.path === "/auth") {
+    authorizationRequestStartedAt.set(context, Date.now());
+    if (await rateLimitRequest(context, (address) => selectAuthPrevalidationRateLimits(address, context.path) ?? [])) return;
     if (context.method !== "GET") {
       context.status = 405;
       context.set("Allow", "GET");
@@ -194,7 +196,6 @@ provider.use(async (rawContext, next) => {
       return;
     }
     const sessionCookie = getCookie(context.req.headers.cookie, SESSION_COOKIE_NAME);
-    if (await rateLimitRequest(context, (address) => [selectAuthRateLimits(address, null)[0]])) return;
     const sessionResult = await resolveRateLimitSession(context, sessionCookie);
     if (!sessionResult.ok) return;
     if (await rateLimitRequest(context, (address) => [selectAuthRateLimits(address, sessionResult.session?.id ?? null)[1]])) return;

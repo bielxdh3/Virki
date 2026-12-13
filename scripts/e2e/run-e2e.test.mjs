@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { Agent, createServer, request as httpRequest } from "node:http";
 import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -12,6 +13,30 @@ import { redactBrowserE2ELog } from "./redact-browser-e2e-log.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(scriptDirectory, "../..");
+
+test("OIDC readiness probes provide valid sources for production quota checks", () => {
+  const globalSetupSource = readFileSync(resolve(scriptDirectory, "global-setup.mts"), "utf8");
+  assert.match(globalSetupSource, /const issuerReadinessHeaders = \{\s*"cf-connecting-ip": "127\.0\.0\.1"\s*\}/u);
+  assert.equal((globalSetupSource.match(/headers:\s*issuerReadinessHeaders/gu) ?? []).length, 2,
+    "both discovery and JWKS readiness requests must use the synthetic source address");
+  const productionRuntimeSmokeSource = readFileSync(resolve(repositoryRoot, "scripts/production-runtime-smoke.mjs"), "utf8");
+  assert.match(productionRuntimeSmokeSource,
+    /waitForResponse\(`http:\/\/127\.0\.0\.1:\$\{hubPort\}\/\.well-known\/openid-configuration`,\s*\{\s*host: publicHost,\s*"cf-connecting-ip": "127\.0\.0\.1"/u,
+    "the production runtime smoke must provide a synthetic source to its direct discovery probe");
+  assert.equal(isIP("127.0.0.1"), 4);
+});
+
+test("authenticated browser E2E pins Playwright dependency installation to Ubuntu 24.04", () => {
+  const workflowLines = readFileSync(resolve(repositoryRoot, ".github/workflows/ci.yml"), "utf8").split(/\r?\n/u);
+  const jobStart = workflowLines.indexOf("  authenticated-e2e:");
+  assert.ok(jobStart >= 0, "authenticated browser E2E job must exist");
+  const nextJob = workflowLines.findIndex((line, index) => index > jobStart && /^ {2}\S/u.test(line));
+  const jobSource = workflowLines.slice(jobStart, nextJob < 0 ? undefined : nextJob).join("\n");
+  assert.match(jobSource, /^ {4}runs-on: ubuntu-24\.04$/mu,
+    "Playwright's locked system dependency list must resolve on the pinned Noble runner");
+  assert.match(jobSource, /npx playwright install --with-deps chromium/u,
+    "browser and operating system dependency installation must remain enabled");
+});
 
 test("RED→GREEN: Docker dependency bootstrap disconnects before private DB attachment", () => {
   const launcher = readFileSync(resolve(scriptDirectory, "run-isolated-linux-docker.ps1"), "utf8");

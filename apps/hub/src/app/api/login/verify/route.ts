@@ -52,6 +52,9 @@ export async function POST(request: Request) {
         return NextResponse.redirect(totpUrl, { status: 303 });
       }
       if (!result.session) throw new Error("missing-session");
+      if (result.adminMfaEnrollmentRequired) {
+        return sessionResponse(result.session, baseUrl, null, surface, "email", auditMetadata, "/account/security?adminEnrollment=1");
+      }
       return sessionResponse(result.session, baseUrl, returnTo, surface, "email", auditMetadata);
     }
     if (factor === "totp") {

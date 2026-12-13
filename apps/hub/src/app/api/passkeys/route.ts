@@ -4,6 +4,8 @@ import { recordSecurityDenial, recordSessionCsrfDenial } from "../../../lib/audi
 import { isNativeHubPerimeterEnabled } from "../../../lib/hub-perimeter";
 import { writePreauthDenialAudit } from "../../../lib/preauth-denial-audit";
 import { shouldBoundNativePasskeyDenial } from "../../../lib/native-passkey-denial";
+import { adminMfaReady } from "../../../lib/admin-mfa-state";
+import { isAdminMfaEnrollmentSession } from "../../../lib/admin-policy";
 import { requestHost, getSurface, sameOriginFailureReason } from "../../../lib/surface";
 import { validateSessionCsrfToken, validateSessionCsrfTokenFor } from "../../../lib/session-csrf";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../lib/cloudflare-access";
@@ -86,7 +88,7 @@ export async function POST(request: Request) {
   }
   const auditState: { session: Awaited<ReturnType<typeof getCurrentSession>>; csrfDenied: boolean; preaudited: boolean } =
     { session: null, csrfDenied: false, preaudited: false };
-  async function requireProtectedSessionForRequest() {
+  async function requireProtectedSessionForRequest(allowAdminEnrollment = false) {
     if (adminAction && surface === "hub" && isNativeHubPerimeterEnabled()) {
       const sessionToken = cookieValue(request.headers.get("cookie"), SESSION_COOKIE_NAME);
       // A plausible cookie and a deliberately invalid CSRF token must not
@@ -108,20 +110,26 @@ export async function POST(request: Request) {
       auditState.csrfDenied = true;
       throw new Error("Rejected");
     }
+    const enrollmentSession = adminAction && allowAdminEnrollment && isAdminMfaEnrollmentSession(session.authenticationMethods);
+    if (adminAction && (allowAdminEnrollment ? !enrollmentSession : !await adminMfaReady(session.user.id, session.authenticationMethods))) {
+      await recordSecurityDenial(request.headers, "admin-passkeys-mfa", "mfa", session);
+      throw new Error("Rejected");
+    }
     return session;
   }
   try {
-    if (action === "login-options" || action === "register-options" || action === "admin-register-options" || action === "admin-super-elevation-options") {
+    if (action === "login-options" || action === "admin-login-options" || action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options" || action === "admin-super-elevation-options") {
       const browserToken = createPasskeyBrowserToken();
       let options;
       if (action === "admin-super-elevation-options") {
         const session = await requireProtectedSessionForRequest();
         options = await startSuperSecurityElevationPasskey({ actor: session.user, sessionId: session.id, administrativePassword: property(body, "administrativePassword"), browserToken, host });
-      } else if (action === "register-options" || action === "admin-register-options") {
-        const session = await requireProtectedSessionForRequest();
-        options = await startPasskeyRegistration(session.user.id, session.id, property(body, "password"), browserToken, host, property(body, "totpCode", 6), role);
+      } else if (action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options") {
+        const enrollmentOnly = action === "admin-enroll-register-options";
+        const session = await requireProtectedSessionForRequest(enrollmentOnly);
+        options = await startPasskeyRegistration(session.user.id, session.id, property(body, "password"), browserToken, host, property(body, "totpCode", 6), role, enrollmentOnly);
       } else {
-        options = await startPasskeyAuthentication(browserToken, request.headers.get("cf-connecting-ip")?.trim() ?? "", property(body, "email", 320) || undefined, host, property(body, "password"));
+        options = await startPasskeyAuthentication(browserToken, request.headers.get("cf-connecting-ip")?.trim() ?? "", property(body, "email", 320) || undefined, host, property(body, "password"), role);
       }
       const response = guardedJson({ options });
       response.cookies.set(PASSKEY_BROWSER_COOKIE, browserToken, {
@@ -131,10 +139,10 @@ export async function POST(request: Request) {
       return response;
     }
 
-    if (action === "login-verify") {
+    if (action === "login-verify" || action === "admin-login-verify") {
       const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
       const assertion = body.response as AuthenticationResponseJSON;
-      const session = await finishPasskeyAuthentication(browserToken, assertion, host);
+      const session = await finishPasskeyAuthentication(browserToken, assertion, host, role);
       const response = guardedJson({ success: true });
       response.cookies.set(SESSION_COOKIE_NAME, session.token, getSessionCookieOptions(session.expiresAt));
       discardBrowserCookie(response);
@@ -150,11 +158,12 @@ export async function POST(request: Request) {
       return response;
     }
 
-    if (action === "register-verify" || action === "rename" || action === "revoke" || action === "admin-register-verify" || action === "admin-rename" || action === "admin-revoke") {
-      const session = await requireProtectedSessionForRequest();
-      if (action === "register-verify" || action === "admin-register-verify") {
+    if (action === "register-verify" || action === "rename" || action === "revoke" || action === "admin-register-verify" || action === "admin-enroll-register-verify" || action === "admin-rename" || action === "admin-revoke") {
+      const enrollmentOnly = action === "admin-enroll-register-verify";
+      const session = await requireProtectedSessionForRequest(enrollmentOnly);
+      if (action === "register-verify" || action === "admin-register-verify" || enrollmentOnly) {
         const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
-        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role);
+        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly);
         const response = guardedJson({ success: true });
         discardBrowserCookie(response);
         return response;
@@ -167,9 +176,9 @@ export async function POST(request: Request) {
   } catch {
     const { session: auditedSession, csrfDenied, preaudited } = auditState;
     if (preaudited) return guardedJson({ error: "Authentication rejected or service unavailable" }, 403);
-    const loginAttempt = action === "login-options" || action === "login-verify";
+    const loginAttempt = action === "login-options" || action === "login-verify" || action === "admin-login-options" || action === "admin-login-verify";
     let actorEmailHash: string | undefined;
-    if (action === "login-options") {
+    if (action === "login-options" || action === "admin-login-options") {
       const email = property(body, "email", 320);
       if (email) {
         try { actorEmailHash = hashAuditEmail(normalizeEmail(email)); } catch { /* An unavailable pseudonymization key must not expose the email. */ }

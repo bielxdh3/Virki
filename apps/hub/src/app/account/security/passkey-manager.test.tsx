@@ -7,14 +7,14 @@ import { PasskeyManager } from "./passkey-manager";
 
 const base = { csrfToken: "test-csrf", initialPasskeys: [], requiresTotp: true };
 
-function renderPasskeys(role: "USER" | "ADMIN", nativePerimeter: boolean): string {
+function renderPasskeys(role: "USER" | "ADMIN", nativePerimeter: boolean, adminMfaEnrollmentOnly = false): string {
   // The repository's tsx test runner uses classic JSX, unlike Next's app build.
   // Match the existing security-controls.test.tsx harness without changing UI code.
   const globals = globalThis as typeof globalThis & { React?: typeof React };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "React");
   globals.React = React;
   try {
-    return renderToStaticMarkup(React.createElement(PasskeyManager, { ...base, role, nativePerimeter }));
+    return renderToStaticMarkup(React.createElement(PasskeyManager, { ...base, role, nativePerimeter, requiresTotp: adminMfaEnrollmentOnly ? false : base.requiresTotp, adminMfaEnrollmentOnly }));
   } finally {
     if (previous) Object.defineProperty(globalThis, "React", previous);
     else Reflect.deleteProperty(globalThis, "React");
@@ -41,6 +41,19 @@ test("USER passkey copy is independent of the ADMIN perimeter", () => {
   const user = renderPasskeys("USER", true);
   assert.match(user, /Use passkeys no portal/u);
   assert.doesNotMatch(user, /Cloudflare Access|perímetro externo de rede/u);
+});
+
+test("restricted ADMIN enrollment exposes a passkey setup path without ordinary ADMIN elevation", () => {
+  const html = renderPasskeys("ADMIN", false, true);
+  assert.match(html, /Cadastre uma passkey deste Hub para entrar na conta ADMIN/u);
+  assert.match(html, /Cadastrar passkey para o Hub/u);
+  assert.doesNotMatch(html, /ADMIN_CREDENTIAL_CHANGE|credencial administrativa/u);
+});
+
+test("restricted ADMIN passkey enrollment receives the Hub security CSRF scope", () => {
+  const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+  assert.match(page, /createSessionCsrfToken\("admin-security"\)/u);
+  assert.match(page, /PasskeyManager csrfToken=\{passkeyCsrf\}/u);
 });
 
 test("ADMIN page sends the server-side perimeter decision to passkey copy", () => {

@@ -19,7 +19,7 @@ function createFixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), "virki-integrity-guard-"));
   chmodSync(root, 0o700);
   mkdirSync(path.join(root, "backups"), { mode: 0o700 });
-  const backupName = "virki-20261024-123456-abcdef.dump";
+  const backupName = "virki-20261024-123456-abcdef.dump.enc";
   const backupPath = path.join(root, "backups", backupName);
   const backup = "isolated fake backup used only to exercise checkpoint metadata";
   writeFileSync(backupPath, backup, { mode: 0o600 });
@@ -100,7 +100,7 @@ test("a VERIFIED checkpoint renews an expired backup while preserving original c
   try {
     assert.equal(run(fixture.root, `write_migration_guard PREPARED '${identity}' '${recoveryDigest}' && write_migration_guard VERIFIED '${identity}' '${recoveryDigest}'`).status, 0);
     const initial = readFileSync(fixture.markerPath, "utf8");
-    assert.match(initial, /origin_backup_name=virki-20261024-123456-abcdef\.dump/u);
+    assert.match(initial, /origin_backup_name=virki-20261024-123456-abcdef\.dump\.enc/u);
     const oldMarker = path.join(fixture.root, ".virki-migration-verification");
     const oldVerification = readFileSync(oldMarker, "utf8").replace(/verified_at=.*/u, "verified_at=2026-01-01T00:00:00Z");
     writeFileSync(oldMarker, oldVerification);
@@ -112,7 +112,7 @@ test("a VERIFIED checkpoint renews an expired backup while preserving original c
     // the guarded original remains recoverable for another isolated restore.
     rmSync(oldMarker);
     assert.equal(run(fixture.root, "assert_migration_guard_renewable").status, 0);
-    const renewedName = "virki-20261025-123456-fedcba.dump";
+    const renewedName = "virki-20261025-123456-fedcba.dump.enc";
     const renewedPath = path.join(fixture.root, "backups", renewedName);
     const bytes = "new independently restored disposable backup";
     writeFileSync(renewedPath, bytes, { mode: 0o600 });
@@ -121,8 +121,8 @@ test("a VERIFIED checkpoint renews an expired backup while preserving original c
     assert.equal(run(fixture.root, "rebind_verified_migration_guard").status, 0);
     assert.equal(run(fixture.root, "assert_migration_guard_verified").status, 0);
     const renewed = readFileSync(fixture.markerPath, "utf8");
-    assert.match(renewed, /backup_name=virki-20261025-123456-fedcba\.dump/u);
-    assert.match(renewed, /origin_backup_name=virki-20261024-123456-abcdef\.dump/u);
+    assert.match(renewed, /backup_name=virki-20261025-123456-fedcba\.dump\.enc/u);
+    assert.match(renewed, /origin_backup_name=virki-20261024-123456-abcdef\.dump\.enc/u);
     rmSync(fixture.backupPath);
     assert.notEqual(run(fixture.root, "assert_migration_guard_verified").status, 0, "never lose custody of the original pre-migration backup");
     assert.notEqual(run(fixture.root, "assert_migration_guard_renewable").status, 0);

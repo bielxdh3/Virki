@@ -1,4 +1,4 @@
-import { writeAuditLog, type AuditLogInput } from "@virki/auth/audit";
+import { recordBestEffortAuditDrop, writeAuditLog, type AuditLogInput } from "@virki/auth/audit";
 
 const AUDIT_WAIT_MS = 1_200;
 const MAX_PENDING_AUDITS = 8;
@@ -23,6 +23,7 @@ export function createBoundedAccessDenialAuditWriter(
 
   return async (input) => {
     if (pending >= maxPending) {
+      recordBestEffortAuditDrop();
       const now = Date.now();
       if (now - lastCapacityWarning >= CAPACITY_WARNING_INTERVAL_MS) {
         lastCapacityWarning = now;

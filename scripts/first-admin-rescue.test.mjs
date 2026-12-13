@@ -76,7 +76,7 @@ test("rescue source stays separate from active revision, refuses schema drift an
   assert.match(rescueAction[1], /compose --profile bootstrap run --rm --no-deps --interactive --tty/u);
   assert.match(rescueAction[1], /create_first_admin_rescue_snapshot\s*\n\s*compose --profile bootstrap/u);
   assert.doesNotMatch(rescueAction[1], /activate_source|maintenance_off|cloudflared|migrate|docker volume rm/u);
-  assert.match(script, /compose exec -T postgres pg_restore --list < "\$partial"/u);
+  assert.match(script, /node "\$source_dir\/scripts\/backup-encryption\.mjs" decrypt "\$backup_key_path" "\$partial" \|\s+compose exec -T postgres pg_restore --list/u);
   assert.match(script, /"metadata" IS DISTINCT FROM '\{"source":"sessions-cleanup","deletedCount":0,"deletedRateLimitCount":0\}'::jsonb/u);
   assert.match(script, /WHERE schemaname = 'public' AND tablename NOT IN \('_prisma_migrations', 'AuditLog'\)/u);
 });

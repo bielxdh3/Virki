@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createAuditLogData, formatAuditEmailReference, hashAuditEmail, safePersistedAuditMetadata, sanitizeAuditMetadata, writeAuditLogInTransaction, type AuditMetadata, type AuditLogInput } from "./audit";
+import { prisma } from "@virki/database";
+import { createAuditLogData, formatAuditEmailReference, getBestEffortAuditAccounting, hashAuditEmail, safePersistedAuditMetadata, sanitizeAuditMetadata, writeAuditLog, writeAuditLogInTransaction, writeAuditLogRequired, type AuditMetadata, type AuditLogInput } from "./audit";
 
 test("audit email references use keyed, versioned pseudonyms and preserve legacy display", () => {
   const firstKey = "11".repeat(32);
@@ -202,6 +203,29 @@ test("transactional audit persistence sanitizes metadata and propagates storage 
     }
   } as unknown as Parameters<typeof writeAuditLogInTransaction>[0];
   await assert.rejects(writeAuditLogInTransaction(failedTransaction, input), (error) => error === failure);
+});
+
+test("best-effort persistence counts failures without exposing details and required writes still reject", async () => {
+  const before = getBestEffortAuditAccounting();
+  const originalCreate = prisma.auditLog.create;
+  const originalWarn = console.warn;
+  const warnings: string[] = [];
+  const failure = new Error("private database failure sentinel");
+  const input: AuditLogInput = { eventType: "CSRF_DENIED", result: "DENIED" };
+  prisma.auditLog.create = (async () => { throw failure; }) as unknown as typeof originalCreate;
+  console.warn = (message?: unknown) => { warnings.push(String(message)); };
+  try {
+    await writeAuditLog(input);
+    assert.equal(getBestEffortAuditAccounting().failures, before.failures + 1);
+    assert.deepEqual(warnings, ["Audit log write failed."]);
+    assert.doesNotMatch(warnings.join(" "), /private database failure sentinel/u);
+
+    await assert.rejects(writeAuditLogRequired(input), (error) => error === failure);
+    assert.equal(getBestEffortAuditAccounting().failures, before.failures + 1);
+  } finally {
+    prisma.auditLog.create = originalCreate;
+    console.warn = originalWarn;
+  }
 });
 
 test("redacts the canonical control-normalized value recursively", () => {

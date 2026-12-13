@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import { createWriteStream } from "node:fs";
 import { cp, mkdtemp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient } from "@prisma/client";
 import { describeBackupMigrationFailure } from "./lib/backup-migration-diagnostics.mjs";
+import { decryptEncryptedBackup, encryptBackupStream } from "./backup-encryption.mjs";
 import {
   LocalBackupDocker, assertLocalBackupEnvironment, createBackupOwnerEvidence, finalizeBackupValidationArtifacts,
 } from "./lib/backup-validation-docker.mjs";
@@ -30,6 +33,9 @@ let ownerEvidenceDirectory;
 let sourceClient;
 let restoredClient;
 let validationError;
+let backupKey;
+let dumpBuffer;
+let restoredDump;
 
 try {
   assertLocalBackupEnvironment();
@@ -76,13 +82,25 @@ try {
   const expectedMigrations = await readMigrations(sourceClient);
   assert.ok(expectedMigrations.length > 0);
 
-  const dumpPath = path.join(temporaryDirectory, "virki-validation.dump");
-  const dump = docker.exec(["pg_dump", "-U", databaseUser, "-d", databaseName, "--format=custom", "--no-owner", "--no-privileges"], { binary: true });
-  assert.ok(dump.length > 0);
-  await writeFile(dumpPath, dump, { mode: 0o600 });
+  const dumpPath = path.join(temporaryDirectory, "virki-validation.dump.enc");
+  dumpBuffer = docker.exec(["pg_dump", "-U", databaseUser, "-d", databaseName, "--format=custom", "--no-owner", "--no-privileges"], { binary: true });
+  assert.ok(dumpBuffer.length > 0);
+  backupKey = randomBytes(32);
+  await encryptBackupStream(Readable.from([dumpBuffer]), createWriteStream(dumpPath, { mode: 0o600 }), backupKey);
+  dumpBuffer.fill(0);
+  dumpBuffer = undefined;
 
   docker.exec(["createdb", "-U", databaseUser, restoreDatabaseName]);
-  docker.exec(["pg_restore", "--exit-on-error", "--clean", "--if-exists", "--no-owner", "--no-privileges", "-U", databaseUser, "-d", restoreDatabaseName], { input: dump, binary: true });
+  const restoredDumpChunks = [];
+  const restoreInput = new PassThrough();
+  restoreInput.on("data", (chunk) => restoredDumpChunks.push(chunk));
+  await decryptEncryptedBackup(dumpPath, backupKey, restoreInput);
+  restoredDump = Buffer.concat(restoredDumpChunks);
+  docker.exec(["pg_restore", "--exit-on-error", "--clean", "--if-exists", "--no-owner", "--no-privileges", "-U", databaseUser, "-d", restoreDatabaseName], { input: restoredDump, binary: true });
+  restoredDump.fill(0);
+  restoredDump = undefined;
+  backupKey.fill(0);
+  backupKey = undefined;
 
   await runRoleInitialization(restoreDatabaseName);
   const restoredUrl = buildDatabaseUrl(port, restoreDatabaseName);
@@ -101,6 +119,9 @@ try {
 }
 
 const cleanupErrors = [];
+backupKey?.fill(0);
+dumpBuffer?.fill(0);
+restoredDump?.fill(0);
 try {
   await restoredClient?.$disconnect();
 } catch (error) {

@@ -16,7 +16,7 @@ import { expectedPasskeyRP } from "@virki/auth/passkeys";
 import {
   canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, restoreProvenMultiMethodRecoveryBrowser,
   startMultiMethodRecovery, startRecoveryPasskeyAssertion,
-  startRecoveryNewMailbox, verifyRecoveryNewMailbox, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp
+  startRecoveryNewMailbox, verifyRecoveryNewMailbox, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp, verifyMultiMethodRecoveryCode
 } from "@virki/auth/recovery-methods";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../lib/cloudflare-access";
 import { getSurface, hasSameOrigin, requestHost } from "../../lib/surface";
@@ -331,6 +331,22 @@ export async function verifySelectedRecoveryTotpAction(_state: RecoveryProofActi
       return { status: "verified" };
     } catch {
       await recordSecurityDenial(requestHeaders, "account-recovery-verify", "rejected");
+      return { status: "error" };
+    }
+  });
+}
+
+export async function verifySelectedRecoveryCodeAction(_state: RecoveryProofActionState, formData: FormData): Promise<RecoveryProofActionState> {
+  return withHubAuditRequest(async () => {
+    const { expectedRole, requestHeaders } = await requireRecoveryAccess(formData, "recovery-verify");
+    const requestId = read(formData, "requestId");
+    const browserState = recoveryBrowserState(await cookies(), requestId);
+    if (!browserState) return { status: "error" };
+    try {
+      await verifyMultiMethodRecoveryCode(requestId, browserState.requestKey, browserState.browserToken, read(formData, "code"), expectedRole, () => new Date());
+      return { status: "verified" };
+    } catch {
+      await recordSecurityDenial(requestHeaders, "account-recovery-code-verify", "rejected");
       return { status: "error" };
     }
   });

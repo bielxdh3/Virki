@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
-import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
+import { createTestUser, integrationOptions, seedAdminSessionWithElevation } from "./integration-fixtures";
 import { startMultiMethodRecovery, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import {
-  approveAccountRecovery, createTotpSecret, getAccountRecoveryRequestId,
+  approveAccountRecovery, createTotpSecret, generateNumericCode, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode,
   requestAccountRecovery, requestAdministrativeAccountRecovery, verifyAccountRecoveryEmail
 } from "./security";
 
@@ -32,15 +32,23 @@ function totpCode(secret: string): string {
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
-async function oldMailboxRequest(email: string, role: "USER" | "ADMIN" = "USER") {
-  if (role === "ADMIN") await requestAdministrativeAccountRecovery(email, "pt-BR");
-  else await requestAccountRecovery(email, "pt-BR");
-  const emailMessage = (await queuedEmails(email)).filter(row => row.kind === "ACCOUNT_RECOVERY").at(-1);
-  const requestKey = requestKeyFromActionUrl(emailMessage?.actionUrl);
-  const opened = await getAccountRecoveryRequestId(requestKey, new Date(), role);
-  assert.ok(opened);
-  assert.match(emailMessage?.code ?? "", /^\d{6}$/u);
-  return { id: opened.id, key: requestKey, code: emailMessage!.code! };
+async function oldMailboxRequest(email: string, role: "USER" | "ADMIN" = "USER", emailVerified = false) {
+  const owner = await prisma.user.findUniqueOrThrow({ where: { emailNormalized: email }, select: { id: true, email: true, emailNormalized: true, role: true } });
+  assert.equal(owner.role, role);
+  const requestKey = randomBytes(24).toString("base64url");
+  const code = generateNumericCode();
+  const now = new Date();
+  const request = await prisma.accountRecoveryRequest.create({ data: {
+    userId: owner.id,
+    requestKeyHash: hashRecoveryRequestKey(requestKey),
+    emailAddressHash: hashEmailAddress(owner.emailNormalized ?? owner.email),
+    emailChallengeHash: hashSecurityCode(code),
+    status: "PENDING",
+    purpose: "RECOVERY",
+    ...(emailVerified ? { emailVerifiedAt: now } : {}),
+    expiresAt: new Date(now.getTime() + 30 * 60_000)
+  }, select: { id: true } });
+  return { id: request.id, key: requestKey, code };
 }
 
 async function ageCooldown(requestId: string) {
@@ -109,8 +117,7 @@ test("real PostgreSQL: an already EMAIL-verified legacy cannot win ADMIN approva
   const owner = await createTestUser({ totpSecret: secret, label: "crossflow-approved-legacy" });
   const reviewer = await createTestUser({ role: "ADMIN", label: "crossflow-approval-reviewer" });
   const { sessionId } = await seedAdminSessionWithElevation(reviewer.id, "ACCOUNT_STATE_CHANGE");
-  const legacy = await oldMailboxRequest(owner.email);
-  await verifyAccountRecoveryEmail(legacy.id, legacy.key, legacy.code);
+  const legacy = await oldMailboxRequest(owner.email, "USER", true);
   await ageCooldown(legacy.id);
   const strong = await totpRecovery(owner.email, "USER");
   await verifyMultiMethodRecoveryTotp(strong.requestId, strong.requestKey, strong.browserToken, totpCode(secret), "USER");
@@ -123,7 +130,7 @@ test("real PostgreSQL: an already EMAIL-verified legacy cannot win ADMIN approva
   assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } })).status, "EXPIRED");
 });
 
-test("real PostgreSQL: concurrent legacy mailbox and owner TOTP proof cannot both win", integrationOptions, async () => {
+test("real PostgreSQL: an unverified legacy mailbox cannot race an owner TOTP proof", integrationOptions, async () => {
   for (let attempt = 0; attempt < 3; attempt++) {
     const secret = createTotpSecret();
     const owner = await createTestUser({ totpSecret: secret, label: "crossflow-physical-race" });
@@ -135,25 +142,15 @@ test("real PostgreSQL: concurrent legacy mailbox and owner TOTP proof cannot bot
       verifyAccountRecoveryEmail(legacy.id, legacy.key, legacy.code),
       verifyMultiMethodRecoveryTotp(strong.requestId, strong.requestKey, strong.browserToken, totpCode(secret), "USER")
     ]);
-    assert.ok(legacyResult.status === "fulfilled" || strongResult.status === "fulfilled",
-      "one of the competing account-locked proofs must complete");
-    assert.ok(legacyResult.status === "rejected" || strongResult.status === "rejected",
-      "serialized account lock must prevent both rival proofs from succeeding");
+    assert.equal(legacyResult.status, "rejected", "legacy recovery email verification is retired");
+    assert.equal(strongResult.status, "fulfilled", "independent owner TOTP remains usable");
     const [oldRow, strongRow] = await Promise.all([
       prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: legacy.id } }),
       prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: strong.requestId } })
     ]);
-    if (strongResult.status === "fulfilled") {
-      assert.equal(oldRow.emailVerifiedAt, null);
-      assert.equal(strongRow.status, "PENDING");
-      assert.ok(strongRow.recoveryTotpVerifiedAt);
-    } else if (legacyResult.status === "fulfilled") {
-      assert.equal(strongRow.status, "EXPIRED", "only a strong recovery with no verified factor may lose");
-      assert.equal(strongRow.recoveryTotpVerifiedAt, null);
-      assert.ok(oldRow.emailVerifiedAt);
-    } else {
-      assert.equal(strongRow.status, "PENDING");
-      assert.equal(oldRow.emailVerifiedAt, null);
-    }
+    assert.equal(oldRow.emailVerifiedAt, null);
+    assert.equal(oldRow.status, "PENDING");
+    assert.equal(strongRow.status, "PENDING");
+    assert.ok(strongRow.recoveryTotpVerifiedAt);
   }
 });

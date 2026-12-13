@@ -32,3 +32,21 @@ test("indeterminate recovery validation preserves one-sided or paired cookies wi
     "unconsented restarts cannot overwrite a lone legacy key or a modern bearer pair");
   assert.match(action, /if \(hasExistingRecoveryCookies && !replaceConfirmed\) \{/u);
 });
+
+test("public recovery-open meters the trusted ingress source before looking up a legacy link", () => {
+  const route = readFileSync(new URL("./open/route.ts", import.meta.url), "utf8");
+  const policy = readFileSync(new URL("./recovery-access.ts", import.meta.url), "utf8");
+  const quota = route.indexOf("allowRecoveryOpenFromTrustedSource");
+  const lookup = route.indexOf("getAccountRecoveryRequestId(requestKey");
+  assert.ok(quota >= 0 && quota < lookup, "the source quota must run before recovery-key lookup");
+  assert.match(route, /surface === "portal"/u, "only the public USER Portal route adds this quota");
+  assert.match(policy, /requestHeaders\.get\("cf-connecting-ip"\)/u, "the limiter uses the trusted ingress source header");
+  assert.doesNotMatch(`${route}\n${policy}`, /x-forwarded-for|x-real-ip/u, "client-supplied forwarding headers are not quota keys");
+  assert.match(route, /destination\.searchParams\.set\("error", "1"\)/u,
+    "quota denial stays indistinguishable from an invalid recovery link");
+  assert.match(route, /setRecoveryCandidateCookie/u, "GET may only record the non-authorizing candidate");
+  assert.doesNotMatch(route, /setRecoveryCookie\(|consumeApprovedAccountRecovery/u,
+    "GET never adopts or consumes the recovery bearer");
+  assert.match(policy, /isTrustedClientAddress\(address\)/u);
+  assert.match(policy, /RECOVERY_OPEN_SOURCE_LIMIT = 30/u);
+});

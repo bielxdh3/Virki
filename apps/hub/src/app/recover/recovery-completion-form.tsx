@@ -22,6 +22,7 @@ export function RecoveryCompletionForm({ csrf, csrfFieldName, requestId, expecte
     if (submitting.current) return;
     submitting.current = true;
     setPending(true);
+    let completed = false;
     try {
       if (!navigator.locks?.request) {
         setState({ status: "browser-error" });
@@ -33,14 +34,18 @@ export function RecoveryCompletionForm({ csrf, csrfFieldName, requestId, expecte
         // so a delayed completion cannot erase a newer recovery pair.
         const result = await completeRecoveryAction(initialState, formData);
         if (result.status === "completed") {
-          // Navigate from this pending action continuation after the response
-          // has installed the session cookie and cleared recovery cookies.
           setState(result);
-          window.location.replace(expectedRole === "ADMIN" ? "/admin/accounts" : "/account/security?recovered=password");
+          completed = true;
           return;
         }
         setState(result);
       });
+      if (completed) {
+        // Release the cross-tab cookie mutation lock before navigating. A new
+        // document must not strand sibling recovery forms behind this action.
+        // The server action response has already installed/cleared cookies.
+        window.location.replace(expectedRole === "ADMIN" ? "/admin/accounts" : "/account/security?recovered=password");
+      }
     } finally {
       submitting.current = false;
       setPending(false);

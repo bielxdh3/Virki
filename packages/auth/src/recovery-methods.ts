@@ -9,17 +9,18 @@ import { isSingleMailboxAddress } from "./email-address";
 import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, lockRateLimitIdentifierInTransaction, writeAuditLogInTransaction } from "./index";
 import {
   type AccountRecoveryRole, decryptTotpSecret, generateNumericCode, getApprovedAccountRecoveryExpiry,
-  getRecoveryActionBaseUrl, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode,
+  getRecoveryActionBaseUrl, hashEmailAddress, hashRecoveryCode, hashRecoveryRequestKey, hashSecurityCode,
+  isValidRecoveryCodeInput, normalizeRecoveryCodeInput,
   isAccountRecoveryEligible, lockActiveRecoveryAccountInTransaction, verifySecurityCode, verifyTotpCode
 } from "./security";
 import { expectedPasskeyRP, hashPasskeyChallenge, passkeysEnabledForRequest, readClientChallenge } from "./passkeys";
 
-export type RecoveryProof = "EMAIL" | "PASSKEY" | "TOTP";
+export type RecoveryProof = "EMAIL" | "PASSKEY" | "TOTP" | "RECOVERY_CODE";
 export type RecoveryPolicy = { proofs: RecoveryProof[]; adminReview: boolean };
 export type RecoveryBrowserState = { requestId: string; requestKey: string; browserToken: string };
-type ProofState = { emailVerifiedAt: Date | null; recoveryPasskeyVerifiedAt: Date | null; recoveryTotpVerifiedAt: Date | null; reviewedByUserId: string | null };
+type ProofState = { emailVerifiedAt: Date | null; recoveryPasskeyVerifiedAt: Date | null; recoveryTotpVerifiedAt: Date | null; recoveryCodeVerifiedAt?: Date | null; reviewedByUserId: string | null };
 
-const PROOFS: readonly RecoveryProof[] = ["EMAIL", "PASSKEY", "TOTP"];
+const PROOFS: readonly RecoveryProof[] = ["EMAIL", "PASSKEY", "TOTP", "RECOVERY_CODE"];
 const TTL_MS = 30 * 60_000;
 const PASSKEY_TTL_MS = 5 * 60_000;
 const FAILURE = new Error("Security mutation rejected.");
@@ -33,7 +34,10 @@ export function normalizeRecoveryPolicy(candidate: { proofs?: unknown; adminRevi
   // The public contract exposes exactly the three independent pairs, or one
   // factor with a different eligible ADMIN. Reject undocumented combinations
   // even when an HTTP caller bypasses the UI method selector.
-  if (proofs.length !== (candidate.adminReview ? 1 : 2)) return null;
+  const recoveryCodeOnly = proofs.length === 1 && proofs[0] === "RECOVERY_CODE" && candidate.adminReview === false;
+  const oneStrongFactorWithAdminReview = proofs.length === 1 && candidate.adminReview === true &&
+    (proofs[0] === "TOTP" || proofs[0] === "PASSKEY");
+  if (!recoveryCodeOnly && !oneStrongFactorWithAdminReview && (proofs.length !== 2 || candidate.adminReview !== false)) return null;
   return { proofs: [...proofs].sort(), adminReview: candidate.adminReview };
 }
 
@@ -54,7 +58,7 @@ export function isRecoveryProofSatisfied(proofs: readonly string[], adminReview:
   if (!proofs.every((proof) =>
     proof === "EMAIL" ? Boolean(state.emailVerifiedAt) :
     proof === "PASSKEY" ? Boolean(state.recoveryPasskeyVerifiedAt) :
-    Boolean(state.recoveryTotpVerifiedAt))) return false;
+    proof === "TOTP" ? Boolean(state.recoveryTotpVerifiedAt) : Boolean(state.recoveryCodeVerifiedAt))) return false;
   return !adminReview || Boolean(state.reviewedByUserId);
 }
 
@@ -90,9 +94,10 @@ function verifyCapability(request: { recoveryBrowserHash: string | null; request
   return isRequestKey(key) && isBrowserToken(token) && matchesHash(hashRecoveryRequestKey(key), request.requestKeyHash) && matchesHash(browserHash(token), request.recoveryBrowserHash);
 }
 function verifiedFactor(row: ProofState, proof: RecoveryProof): boolean {
-  return proof === "EMAIL" ? Boolean(row.emailVerifiedAt) : proof === "TOTP" ? Boolean(row.recoveryTotpVerifiedAt) : Boolean(row.recoveryPasskeyVerifiedAt);
+  return proof === "EMAIL" ? Boolean(row.emailVerifiedAt) : proof === "TOTP" ? Boolean(row.recoveryTotpVerifiedAt) :
+    proof === "RECOVERY_CODE" ? Boolean(row.recoveryCodeVerifiedAt) : Boolean(row.recoveryPasskeyVerifiedAt);
 }
-type RequestRow = { id: string; userId: string; recoveryProofs: string[]; recoveryRole: string | null; recoveryAdminReview: boolean; status: string; purpose: string; expiresAt: Date; recoveryBrowserHash: string | null; requestKeyHash: string; emailAddressHash: string; emailVerifiedAt: Date | null; recoveryTotpVerifiedAt: Date | null; recoveryPasskeyVerifiedAt: Date | null; reviewedByUserId: string | null; user: { email: string; emailNormalized: string | null; role: string; isActive: boolean; accountStatus: string } };
+type RequestRow = { id: string; userId: string; recoveryProofs: string[]; recoveryRole: string | null; recoveryAdminReview: boolean; status: string; purpose: string; expiresAt: Date; recoveryBrowserHash: string | null; requestKeyHash: string; emailAddressHash: string; emailVerifiedAt: Date | null; recoveryTotpVerifiedAt: Date | null; recoveryPasskeyVerifiedAt: Date | null; recoveryCodeVerifiedAt?: Date | null; recoveryCodeId?: string | null; reviewedByUserId: string | null; user: { email: string; emailNormalized: string | null; role: string; isActive: boolean; accountStatus: string } };
 export function needsRecoveryNewMailbox(proofs: readonly string[]): boolean {
   return proofs.length > 0 && !proofs.includes("EMAIL");
 }
@@ -107,6 +112,7 @@ const recoverySelect = {
   id: true, userId: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, status: true, purpose: true,
   expiresAt: true, recoveryBrowserHash: true, requestKeyHash: true, emailAddressHash: true,
   emailVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryPasskeyVerifiedAt: true,
+  recoveryCodeVerifiedAt: true, recoveryCodeId: true,
   reviewedByUserId: true, recoveryNewEmail: true, recoveryNewEmailChallengeHash: true,
   recoveryNewEmailExpiresAt: true, recoveryNewEmailVerifiedAt: true,
   user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } }
@@ -159,12 +165,13 @@ async function hasLivePendingRecoveryProof(
 ): Promise<boolean> {
   const candidates = await tx.accountRecoveryRequest.findMany({ where: {
     userId, status: "PENDING", expiresAt: { gt: now },
-    OR: [{ recoveryPasskeyVerifiedAt: { not: null } }, { recoveryTotpVerifiedAt: { not: null } }]
+    OR: [{ recoveryPasskeyVerifiedAt: { not: null } }, { recoveryTotpVerifiedAt: { not: null } }, { recoveryCodeVerifiedAt: { not: null } }]
   }, select: {
     purpose: true, recoveryRole: true, recoveryBrowserHash: true, emailAddressHash: true,
     recoveryProofs: true, recoveryAdminReview: true, recoveryPasskeyVerifiedAt: true,
     recoveryPasskeyCredentialId: true, recoveryPasskeyBindingHash: true,
-    recoveryTotpVerifiedAt: true, recoveryTotpUsedStep: true, recoveryTotpBindingHash: true
+    recoveryTotpVerifiedAt: true, recoveryTotpUsedStep: true, recoveryTotpBindingHash: true,
+    recoveryCodeVerifiedAt: true, recoveryCodeId: true
   }, take: 65 });
   // More than sixty-four active partials is outside the normal 60-second
   // per-account start budget. Treat anomalous volume as protected, not absent.
@@ -175,21 +182,25 @@ async function hasLivePendingRecoveryProof(
     Boolean(normalizeRecoveryPolicy({ proofs: row.recoveryProofs, adminReview: row.recoveryAdminReview })));
   if (!eligible.length) return false;
   const needsTotp = eligible.some(row => row.recoveryProofs.includes("TOTP") && row.recoveryTotpVerifiedAt);
+  const recoveryCodeIds = [...new Set(eligible.filter(row => row.recoveryProofs.includes("RECOVERY_CODE") && row.recoveryCodeVerifiedAt && row.recoveryCodeId).map(row => row.recoveryCodeId!))];
   const credentialIds = [...new Set(eligible.filter(row =>
     row.recoveryProofs.includes("PASSKEY") && row.recoveryPasskeyVerifiedAt && row.recoveryPasskeyCredentialId
   ).map(row => row.recoveryPasskeyCredentialId!))];
-  const [totp, credentials] = await Promise.all([
+  const [totp, credentials, usedRecoveryCodes] = await Promise.all([
     needsTotp ? tx.totpFactor.findUnique({ where: { userId }, select: {
       id: true, secretCiphertext: true, keyVersion: true, confirmedAt: true, lastUsedStep: true, status: true
     } }) : Promise.resolve(null),
     credentialIds.length ? tx.passkeyCredential.findMany({ where: {
       id: { in: credentialIds }, userId, revokedAt: null
-    }, select: { id: true, userId: true, credentialId: true, rpID: true, publicKey: true } }) : Promise.resolve([])
+    }, select: { id: true, userId: true, credentialId: true, rpID: true, publicKey: true } }) : Promise.resolve([]),
+    recoveryCodeIds.length ? tx.recoveryCode.findMany({ where: { id: { in: recoveryCodeIds }, userId, usedAt: { not: null } }, select: { id: true } }) : Promise.resolve([])
   ]);
   const liveTotpBinding = totp?.status === "ACTIVE" && totp.confirmedAt &&
     secondFactorMethod === "TOTP" ? recoveryTotpBinding(totp) : null;
   const byId = new Map(credentials.map(credential => [credential.id, credential]));
+  const usedRecoveryCodeSet = new Set(usedRecoveryCodes.map(code => code.id));
   return eligible.some(row => {
+    if (row.recoveryProofs.includes("RECOVERY_CODE") && row.recoveryCodeVerifiedAt && row.recoveryCodeId && usedRecoveryCodeSet.has(row.recoveryCodeId)) return true;
     if (row.recoveryProofs.includes("TOTP") && row.recoveryTotpVerifiedAt && totp &&
         liveTotpBinding && row.recoveryTotpUsedStep !== null && totp.lastUsedStep !== null &&
         totp.lastUsedStep >= row.recoveryTotpUsedStep &&
@@ -249,17 +260,23 @@ async function createMultiMethodRecovery(
       ]);
       if (factor?.status !== "ACTIVE" || !factor.confirmedAt || owner?.secondFactorMethod !== "TOTP") return null;
     }
+    if (policy.proofs.includes("RECOVERY_CODE") && await tx.recoveryCode.count({ where: { userId: account.id, usedAt: null } }) < 1) return null;
     if (policy.adminReview && await tx.user.count({ where: { role: "ADMIN", isActive: true, accountStatus: "ACTIVE", id: { not: account.id } } }) < 1) return null;
     // Limit repeated anonymous requests without letting a compromised former
     // mailbox monopolize the account. EMAIL alone is not an independent owner
     // proof: it cannot veto a new PASSKEY/TOTP or ADMIN-reviewed recovery.
     const latest = await tx.accountRecoveryRequest.findFirst({ where: { userId: account.id }, select: { createdAt: true }, orderBy: { createdAt: "desc" } });
     if (latest && latest.createdAt.getTime() + 60_000 > lockedAt.getTime()) return null;
-    // Preserve every completed approval, including owner invitations and
-    // independently reviewed EMAIL recoveries. For unfinished strong proofs,
-    // check that the original factor still exists and matches its binding.
+    // Preserve invitations and completed proof-bearing recoveries. Retired
+    // empty-proof email links are neither authorization nor a veto against a
+    // new independent owner proof. For unfinished strong proofs, check that
+    // the original factor still exists and matches its binding.
     const approved = await tx.accountRecoveryRequest.findFirst({ where: {
-      userId: account.id, status: "APPROVED", expiresAt: { gt: lockedAt }
+      userId: account.id, status: "APPROVED", expiresAt: { gt: lockedAt },
+      OR: [
+        { purpose: "INVITATION" },
+        { purpose: "RECOVERY", recoveryProofs: { isEmpty: false } }
+      ]
     }, select: { id: true } });
     if (approved || await hasLivePendingRecoveryProof(
       tx, account.id, expectedRole, hashEmailAddress(currentOwner.emailNormalized ?? currentOwner.email),
@@ -350,6 +367,43 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
   }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
     // A concurrent factor rotation can invalidate this serializable snapshot;
     // expose the same generic denial used for other stale recovery proofs.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") throw FAILURE;
+    throw error;
+  });
+}
+
+export async function verifyMultiMethodRecoveryCode(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
+  if (!isRequestId(requestId) || !isRequestKey(key) || !isBrowserToken(browserToken) || !isValidRecoveryCodeInput(code)) throw FAILURE;
+  const preflight = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
+  if (!validPending(preflight, expectedRole, key, browserToken, recoveryNow(now)) ||
+      !preflight!.recoveryProofs.includes("RECOVERY_CODE") || preflight!.recoveryCodeVerifiedAt) throw FAILURE;
+  const permitted = await prisma.$transaction(async (tx) => {
+    const account = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-code-user:${preflight!.userId}`, now);
+    const request = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-code:${requestId}`, now);
+    return account.allowed && request.allowed;
+  });
+  if (!permitted) throw FAILURE;
+  await prisma.$transaction(async (tx) => {
+    const initial = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { userId: true } });
+    if (!initial || !await lockActiveRecoveryAccountInTransaction(tx, initial.userId, expectedRole)) throw FAILURE;
+    const row = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
+    const verifiedAt = recoveryNow(now);
+    if (!validPending(row, expectedRole, key, browserToken, verifiedAt) ||
+        !row!.recoveryProofs.includes("RECOVERY_CODE") || row!.recoveryCodeVerifiedAt) throw FAILURE;
+    const recoveryCode = await tx.recoveryCode.findFirst({ where: {
+      userId: row!.userId, codeHash: hashRecoveryCode(normalizeRecoveryCodeInput(code)), usedAt: null
+    }, select: { id: true } });
+    if (!recoveryCode) throw FAILURE;
+    const consumed = await tx.recoveryCode.updateMany({ where: { id: recoveryCode.id, userId: row!.userId, usedAt: null }, data: { usedAt: verifiedAt } });
+    if (consumed.count !== 1) throw FAILURE;
+    const changed = await tx.accountRecoveryRequest.updateMany({ where: {
+      id: requestId, status: "PENDING", recoveryCodeVerifiedAt: null, expiresAt: { gt: verifiedAt }
+    }, data: { recoveryCodeVerifiedAt: verifiedAt, recoveryCodeId: recoveryCode.id } });
+    if (changed.count !== 1) throw FAILURE;
+    await writeAuditLogInTransaction(tx, { eventType: "ACCOUNT_RECOVERY_CODE_VERIFIED", result: "SUCCESS", resource: "identity.recovery", metadata: { requestRef: hashAuditIdentifier(requestId) } });
+    await afterProof(tx, requestId, verifiedAt);
+    if (row!.expiresAt <= recoveryNow(now)) throw FAILURE;
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2034") throw FAILURE;
     throw error;
   });
@@ -453,7 +507,7 @@ export function recoveryReviewReady(row: { recoveryProofs: string[]; recoveryAdm
 
 export async function requireLiveRecoveryProofsInTransaction(
   tx: Prisma.TransactionClient,
-  row: { userId: string; recoveryRole?: string | null; recoveryProofs: string[]; recoveryTotpBindingHash: string | null; recoveryTotpUsedStep: number | null; recoveryPasskeyCredentialId: string | null; recoveryPasskeyBindingHash: string | null }
+  row: { userId: string; recoveryRole?: string | null; recoveryProofs: string[]; recoveryTotpBindingHash: string | null; recoveryTotpUsedStep: number | null; recoveryPasskeyCredentialId: string | null; recoveryPasskeyBindingHash: string | null; recoveryCodeId?: string | null }
 ): Promise<void> {
   if (row.recoveryProofs.includes("TOTP")) {
     const [factor, owner] = await Promise.all([
@@ -469,6 +523,9 @@ export async function requireLiveRecoveryProofsInTransaction(
     const credential = await tx.passkeyCredential.findFirst({ where: { id: row.recoveryPasskeyCredentialId, userId: row.userId, revokedAt: null }, select: { id: true, userId: true, credentialId: true, rpID: true, publicKey: true } });
     if (!credential || (row.recoveryRole && !credentialRPMatchesRole(credential.rpID, row.recoveryRole as AccountRecoveryRole)) ||
       !matchesHash(recoveryPasskeyBinding(credential), row.recoveryPasskeyBindingHash)) throw FAILURE;
+  }
+  if (row.recoveryProofs.includes("RECOVERY_CODE")) {
+    if (!row.recoveryCodeId || !await tx.recoveryCode.findFirst({ where: { id: row.recoveryCodeId, userId: row.userId, usedAt: { not: null } }, select: { id: true } })) throw FAILURE;
   }
 }
 
@@ -697,6 +754,7 @@ export async function getMultiMethodRecoveryState(
     status: row.expiresAt > now ? row.status : "EXPIRED" as const,
     proofs: policy.proofs, adminReview: policy.adminReview,
     emailVerified: Boolean(row.emailVerifiedAt), passkeyVerified: Boolean(row.recoveryPasskeyVerifiedAt), totpVerified: Boolean(row.recoveryTotpVerifiedAt),
+    recoveryCodeVerified: Boolean(row.recoveryCodeVerifiedAt),
     newMailboxRequired: needsRecoveryNewMailbox(row.recoveryProofs),
     newMailboxChallengeSent: Boolean(row.recoveryNewEmail && row.recoveryNewEmailExpiresAt && row.recoveryNewEmailExpiresAt > now),
     newMailboxVerified: Boolean(row.recoveryNewEmailVerifiedAt)

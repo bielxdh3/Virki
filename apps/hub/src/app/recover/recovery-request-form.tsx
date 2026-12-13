@@ -8,6 +8,7 @@ export type { RecoveryRequestMethod } from "./recovery-method-selection";
 type RecoveryMethodOption = { value: RecoveryRequestMethod; title: string; description: string };
 
 const independentMethods: readonly RecoveryMethodOption[] = [
+  { value: "RECOVERY_CODE", title: "C\u00f3digo de recuperaci\u00f3n / Recovery code", description: "Use a saved recovery code / Use um c\u00f3digo guardado ao configurar o autenticador." },
   { value: "PASSKEY_EMAIL", title: "Passkey + e-mail", description: "Confirme a sua chave de acesso e o e-mail cadastrado." },
   { value: "TOTP_EMAIL", title: "Autenticador + e-mail", description: "Confirme o código do aplicativo autenticador e o e-mail cadastrado." },
   { value: "PASSKEY_TOTP", title: "Passkey + autenticador", description: "Confirme a sua chave de acesso e o código do aplicativo autenticador." }
@@ -16,7 +17,6 @@ const independentMethods: readonly RecoveryMethodOption[] = [
 const assistedMethods: readonly RecoveryMethodOption[] = [
   { value: "PASSKEY_ADMIN", title: "Passkey + outro administrador", description: "Confirme a sua chave de acesso; outro administrador ativo deverá aprovar." },
   { value: "TOTP_ADMIN", title: "Autenticador + outro administrador", description: "Confirme o código do aplicativo; outro administrador ativo deverá aprovar." },
-  { value: "EMAIL_ADMIN", title: "E-mail + outro administrador", description: "Confirme o e-mail cadastrado; outro administrador ativo deverá aprovar." }
 ];
 
 export function truncateRecoveryComment(value: string): string {
@@ -45,6 +45,9 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
   useEffect(() => { setHydrated(true); }, []);
   const isAssisted = assisted.some(({ value }) => value === method);
   const canSubmit = independent.some(({ value }) => value === method) || isAssisted;
+  const independentLegend = independent.some(({ value }) => value === "RECOVERY_CODE")
+    ? "Confirmar com um ou dois fatores"
+    : "Confirmar com dois fatores";
 
   async function resumeWithBrowserLock(formData: FormData): Promise<void> {
     if (!navigator.locks?.request) {
@@ -105,7 +108,7 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
     <label>E-mail da conta<input type="email" name="email" autoComplete="email" maxLength={320} required /></label>
     <p className="muted">Escolha como deseja confirmar sua identidade. As opções disponíveis não indicam quais fatores estão cadastrados em uma conta.</p>
     {independent.length > 0 ? <fieldset>
-      <legend>Confirmar com dois fatores</legend>
+      <legend>{independentLegend}</legend>
       {independent.map((option) => <RecoveryMethodChoice key={option.value} option={option} selected={method === option.value} disabled={!hydrated} onSelect={() => { setMethod(option.value); setComment(""); }} />)}
     </fieldset> : null}
     {assisted.length > 0 ? <fieldset>

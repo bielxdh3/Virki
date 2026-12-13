@@ -1,4 +1,4 @@
-import { writeAuditLog, type AuditLogInput } from "@virki/auth/audit";
+import { recordBestEffortAuditDrop, writeAuditLog, type AuditLogInput } from "@virki/auth/audit";
 import { createBoundedAccessDenialAuditWriter } from "./access-denial-audit";
 
 const AUDIT_WINDOW_MS = 60_000;
@@ -36,6 +36,7 @@ export function createBoundedPreauthDenialAuditWriter(
       warned = false;
     }
     if (accepted >= maxEvents) {
+      recordBestEffortAuditDrop();
       if (!warned) {
         warned = true;
         warn("Hub pre-auth security denial audit rate ceiling reached; denial remains enforced.");

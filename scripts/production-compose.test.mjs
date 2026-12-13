@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -38,8 +38,10 @@ function serviceNetworks(compose, service) {
 
 function renderMigrationNetworks(withRestoreOverride) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "virki-compose-network-"));
-  const basePath = path.join(directory, "base.yml");
+  const infrastructureDirectory = path.join(directory, "infra");
+  const basePath = path.join(infrastructureDirectory, "base.yml");
   const environmentPath = path.join(directory, ".env");
+  const oidcDataPath = path.join(directory, ".env.oidc-data");
   const overridePath = path.join(directory, "restore.yml");
   const base = [
     "services:",
@@ -53,12 +55,14 @@ function renderMigrationNetworks(withRestoreOverride) {
     "    driver: bridge",
     "",
   ].join("\n");
+  mkdirSync(infrastructureDirectory, { recursive: true });
   writeFileSync(basePath, base);
   writeFileSync(environmentPath, [
     "VIRKI_MIGRATOR_IMAGE=virki-migrator:test",
     "MIGRATION_DATABASE_URL=postgresql://postgres/virki",
     "",
   ].join("\n"));
+  writeFileSync(oidcDataPath, "VIRKI_TEST_OIDC_DATA_SENTINEL=synthetic-test-only\n");
 
   const args = ["compose", "--profile", "migration", "--env-file", environmentPath, "-f", basePath];
   if (withRestoreOverride) {
@@ -106,6 +110,8 @@ test("restore migration override isolates migrate while normal migration uses th
   const normal = renderMigrationNetworks(false);
   const restored = renderMigrationNetworks(true);
 
+  assert.equal(normal.services.migrate.environment.VIRKI_TEST_OIDC_DATA_SENTINEL, "synthetic-test-only",
+    "migrate receives the OIDC data environment needed for authenticated selector backfill");
   assert.deepEqual(Object.keys(normal.services.migrate.networks).sort(), ["default"]);
   assert.deepEqual(Object.keys(restored.services.migrate.networks).sort(), ["restore"]);
   assert.deepEqual(Object.keys(normal.services.postgres.networks).sort(), ["default"]);
@@ -465,9 +471,8 @@ test("the actual OCI runtime smoke exercises native ADMIN login, recovery, denia
     "the native OCI probe must render the actual password-login form");
   assert.match(source, /nativeLogin\.body\.includes\(csrfField\)/u,
     "the native OCI login form must carry a CSRF field");
-  // The runtime image fixture deliberately contains no PostgreSQL. Bare
-  // /recover queries the active ADMIN count; the no-cookie legacy-link view
-  // exercises the actual recovery page without requiring an absent database.
+  // The runtime fixture has no seeded ADMIN records. Exercise the no-cookie
+  // legacy-link form without making the runtime check depend on account data.
   assert.match(source, /assertStatus\(`http:\/\/127\.0\.0\.1:\$\{nativeHubPort\}\/recover\?request=oci-smoke`, 200/u);
   assert.doesNotMatch(source, /assertStatus\(`http:\/\/127\.0\.0\.1:\$\{nativeHubPort\}\/recover`, 200/u);
   assert.match(source, /nativeRecovery\.body\.includes\("Recuperar acesso administrativo"\)/u,
@@ -486,6 +491,28 @@ test("the actual OCI runtime smoke exercises native ADMIN login, recovery, denia
   assert.match(source, /isCanonicalNativeAdminRedirect\(nativeAdmin\.headers\.location, `https:\/\/\$\{hubHost\}`, adminPath\)/u);
   assert.match(source, /"cf-access-jwt-assertion": "forged"/u,
     "the native OCI image must ignore an untrusted Access assertion rather than requiring it");
+});
+
+test("production runtime smoke migrates an owned disposable database before starting the source-limited OIDC image", () => {
+  const source = readFileSync(path.join(repositoryRoot, "scripts", "production-runtime-smoke.mjs"), "utf8");
+  assert.match(source, /database: `virki-runtime-db-\$\{suffix\}`/u);
+  assert.match(source, /migrator: `virki-runtime-migrator-\$\{suffix\}`/u);
+  const database = source.indexOf('session.mutate("create-runtime-database"');
+  const migrations = source.indexOf('session.mutate("run-runtime-migrations"');
+  const issuer = source.indexOf('session.mutate("create-issuer"');
+  assert.ok(database >= 0 && migrations > database && issuer > migrations,
+    "the owned PostgreSQL fixture must be initialized and migrated before production app containers start");
+  assert.match(source, /await waitForDatabase\(\)/u);
+  assert.match(source, /MIGRATION_DATABASE_URL/u);
+  assert.match(source, /DATABASE_URL=\$\{runtimeDatabaseUrl\}/u,
+    "the production OIDC source limiter must use the migrated disposable runtime role");
+  const issuerStart = source.indexOf('session.mutate("create-issuer"');
+  const hubStart = source.indexOf('session.mutate("create-hub"', issuerStart);
+  assert.ok(issuerStart >= 0 && hubStart > issuerStart, "the production issuer smoke container must be identifiable");
+  const issuerRun = source.slice(issuerStart, hubStart);
+  assert.ok(issuerRun.includes('"--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`'),
+    "production issuer smoke must receive its own ephemeral rate-limit hashing key");
+  assert.doesNotMatch(source, /DATABASE_URL=postgresql:\/\/virki_app:local-validation-only@database:5432\/virki/u);
 });
 
 test("production-image public 200/404 smoke actually fetches the CSS assets it attests", () => {

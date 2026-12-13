@@ -4,7 +4,8 @@ import { forbidden, redirect } from "next/navigation";
 import { getCurrentSession } from "./auth";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "./cloudflare-access";
 import { getSurface, trustedReturnTo, TRUSTED_REQUEST_PATH_HEADER } from "./surface";
-import { isAdminPageRequestAllowed, isAdminRole } from "./admin-policy";
+import { isAdminMfaEnrollmentSession, isAdminPageRequestAllowed, isAdminRole } from "./admin-policy";
+import { adminMfaReady } from "./admin-mfa-state";
 import { HUB_RENDER_PROVENANCE_HEADER, verifyHubRenderProof } from "./hub-render-provenance";
 import { SESSION_COOKIE_NAME } from "@virki/auth/constants";
 import { cookies } from "next/headers";
@@ -32,5 +33,8 @@ export const requireAdminPage = cache(async (): Promise<AdminSession> => {
     redirect(`/login?returnTo=${encodeURIComponent(returnTo)}`);
   }
   if (!isAdminRole(session.user.role)) { await recordSecurityDenial(requestHeaders, "admin-page", "role", session); forbidden(); }
+  if (!await adminMfaReady(session.user.id, session.authenticationMethods) || isAdminMfaEnrollmentSession(session.authenticationMethods)) {
+    redirect("/account/security?adminEnrollment=1");
+  }
   return session;
 });

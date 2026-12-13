@@ -5,23 +5,19 @@ import { prisma, PrismaClient } from "@virki/database";
 import { provisionInvitedUserAccount } from "./account-invitation";
 import { hashAuditIdentifier } from "./audit";
 import { decryptEmailPayload, renderEmailMessage } from "./email";
-import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation } from "./integration-fixtures";
-import { startMultiMethodRecovery, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
+import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
+import { getMultiMethodRecoveryState, startMultiMethodRecovery, startRecoveryNewMailbox, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox } from "./recovery-methods";
 import {
   approveAccountRecovery,
   consumeApprovedAccountRecovery,
   createTotpSecret,
   encryptTotpSecret,
   generateRecoveryCode,
-  getAccountRecoveryRequestId,
-  getAccountRecoveryState,
   hashRecoveryCode,
   requestAccountRecovery,
-  requestAdministrativeAccountRecovery,
   RECOVERY_REQUEST_COOLDOWN_MS,
   SecurityMutationError,
-  verifyRecoveryCode,
-  verifyAccountRecoveryEmail
+  verifyRecoveryCode
 } from "./security";
 import { hashPassword, lockRateLimitIdentifierInTransaction, verifyPassword } from "./index";
 
@@ -51,14 +47,16 @@ function totpAt(secret: string, at: Date): string {
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
-async function openLatestRecovery(email: string, now: Date, role: "USER" | "ADMIN" = "USER") {
-  const emails = (await queuedEmails(email)).filter((message) => message.kind === "ACCOUNT_RECOVERY");
-  const latest = emails.at(-1);
-  const requestKey = requestKeyFromActionUrl(latest?.actionUrl);
-  const opened = await getAccountRecoveryRequestId(requestKey, now, role);
-  assert.ok(opened, "the newest emailed recovery link opens");
-  assert.equal((await getAccountRecoveryState(opened.id, requestKey, now, role))?.purpose, "RECOVERY");
-  return { requestId: opened.id, requestKey, code: latest?.code };
+async function startEmailTotpRecovery(email: string, role: "USER" | "ADMIN", secret: string, now: Date) {
+  const policy = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const request = await startMultiMethodRecovery(email, role, policy, "pt-BR", now, uniqueTrustedSource());
+  const message = (await queuedEmails(email)).filter((entry) => entry.kind === "ACCOUNT_RECOVERY").at(-1);
+  assert.match(message?.code ?? "", /^\d{6}$/u);
+  await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, message!.code!, role, now);
+  await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(secret, now), role, now);
+  const state = await getMultiMethodRecoveryState(request.requestId, request.requestKey, request.browserToken, role, policy, now);
+  assert.equal(state.status, "APPROVED");
+  return request;
 }
 
 async function countRecoveryAudit(eventType: string, userId: string): Promise<number> {
@@ -89,81 +87,81 @@ function uniqueTrustedSource(): string {
 }
 
 test("an anonymous request cannot expire a verified recovery awaiting approval", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "recovery-owner" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "recovery-owner" });
   const admin = await createTestUser({ role: "ADMIN", label: "recovery-admin" });
   const start = new Date();
   const { sessionId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", start);
-  await requestAccountRecovery(owner.email, "pt-BR", start);
-  const legit = await openLatestRecovery(owner.email, start);
-  await verifyAccountRecoveryEmail(legit.requestId, legit.requestKey, legit.code ?? "", start);
+  const policy = { proofs: ["TOTP" as const], adminReview: true };
+  const legit = await startMultiMethodRecovery(owner.email, "USER", policy, "pt-BR", start, uniqueTrustedSource());
+  await verifyMultiMethodRecoveryTotp(legit.requestId, legit.requestKey, legit.browserToken, totpAt(secret, start), "USER", start);
 
   const attackerTime = new Date(start.getTime() + RECOVERY_REQUEST_COOLDOWN_MS + 1_000);
   await requestAccountRecovery(owner.email, "pt-BR", attackerTime);
 
-  const state = await getAccountRecoveryState(legit.requestId, legit.requestKey, attackerTime);
-  assert.equal(state?.status, "PENDING");
-  assert.equal(state?.emailVerified, true);
+  const state = await getMultiMethodRecoveryState(legit.requestId, legit.requestKey, legit.browserToken, "USER", policy, attackerTime);
+  assert.equal(state.status, "PENDING");
+  assert.equal(state.totpVerified, true);
   await approveAccountRecovery({ id: admin.id, role: "ADMIN" }, sessionId, legit.requestId, attackerTime);
 });
 
 test("an anonymous request after approval cannot expire the approved recovery", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "recovery-approved" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "recovery-approved" });
   const passkey = await prisma.passkeyCredential.create({ data: {
     userId: owner.id, credentialId: `synthetic-${randomUUID()}`, publicKey: Buffer.from("synthetic-public-key"),
     name: "Old device", backupEligible: false, backupState: false
   }, select: { id: true } });
-  await prisma.totpFactor.create({ data: { userId: owner.id, secretCiphertext: "synthetic-encrypted-secret", keyVersion: 1, status: "ACTIVE" } });
+  await prisma.totpFactor.update({ where: { userId: owner.id }, data: { status: "ACTIVE" } });
   const oldCode = generateRecoveryCode();
   await prisma.recoveryCode.create({ data: { userId: owner.id, codeHash: hashRecoveryCode(oldCode) } });
   await prisma.user.update({ where: { id: owner.id }, data: { secondFactorMethod: "TOTP" } });
-  const admin = await createTestUser({ role: "ADMIN", label: "recovery-approver" });
   const start = new Date();
-  const { sessionId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", start);
-  await requestAccountRecovery(owner.email, "pt-BR", start);
-  const legit = await openLatestRecovery(owner.email, start);
-  await verifyAccountRecoveryEmail(legit.requestId, legit.requestKey, legit.code ?? "", start);
-  await approveAccountRecovery({ id: admin.id, role: "ADMIN" }, sessionId, legit.requestId, start);
-  const approved = await openLatestRecovery(owner.email, start);
-  assert.equal(approved.requestId, legit.requestId);
+  const approved = await startEmailTotpRecovery(owner.email, "USER", secret, start);
 
   const attackerTime = new Date(start.getTime() + RECOVERY_REQUEST_COOLDOWN_MS + 1_000);
   await requestAccountRecovery(owner.email, "pt-BR", attackerTime);
 
   const newPassword = "integration-new-password-1";
-  await consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, newPassword, attackerTime);
+  await consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, newPassword, attackerTime, "USER", approved.browserToken);
   const stored = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { passwordHash: true } });
   assert.equal(await verifyPassword(stored.passwordHash ?? "", newPassword), true);
   assert.equal((await prisma.passkeyCredential.findUniqueOrThrow({ where: { id: passkey.id }, select: { revokedAt: true } })).revokedAt?.getTime(), attackerTime.getTime());
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id }, select: { status: true } })).status, "REVOKED");
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } })).secondFactorMethod, "EMAIL");
   assert.equal(await prisma.recoveryCode.count({ where: { userId: owner.id } }), 0);
-  await assert.rejects(consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "integration-replayed-password", attackerTime));
+  await assert.rejects(consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "integration-replayed-password", attackerTime, "USER", approved.browserToken));
 });
 
 test("ADMIN normal-account recovery revokes login TOTP while preserving its distinct administrative credential", integrationOptions, async () => {
-  const owner = await createTestUser({ role: "ADMIN", label: "admin-normal-recovery-mfa" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ role: "ADMIN", totpSecret: secret, label: "admin-normal-recovery-mfa" });
   const reviewer = await createTestUser({ role: "ADMIN", label: "admin-normal-recovery-reviewer" });
   const now = new Date();
   const { sessionId } = await seedAdminSessionWithElevation(reviewer.id, "ACCOUNT_STATE_CHANGE", now);
   await prisma.administrativeCredential.create({ data: {
     userId: owner.id, passwordHash: await hashPassword("independent-admin-credential-1"), status: "ACTIVE"
   } });
-  await prisma.totpFactor.create({ data: { userId: owner.id, secretCiphertext: "admin-synthetic-secret", keyVersion: 1, status: "ACTIVE" } });
   const retainedCodeHash = hashRecoveryCode(generateRecoveryCode());
   await prisma.recoveryCode.create({ data: { userId: owner.id, codeHash: retainedCodeHash } });
-  await prisma.user.update({ where: { id: owner.id }, data: { secondFactorMethod: "TOTP" } });
-
-  await requestAdministrativeAccountRecovery(owner.email, "pt-BR", now);
-  const pending = await openLatestRecovery(owner.email, now, "ADMIN");
-  await verifyAccountRecoveryEmail(pending.requestId, pending.requestKey, pending.code ?? "", now, "ADMIN");
-  await approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, pending.requestId, now);
-  const approved = await openLatestRecovery(owner.email, now, "ADMIN");
-  await consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "new-normal-admin-password-2", now, "ADMIN");
+  const approved = await startMultiMethodRecovery(owner.email, "ADMIN", { proofs: ["TOTP"], adminReview: true }, "pt-BR", now, uniqueTrustedSource());
+  await verifyMultiMethodRecoveryTotp(approved.requestId, approved.requestKey, approved.browserToken, totpAt(secret, now), "ADMIN", now);
+  await approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, approved.requestId, now);
+  const replacement = uniqueEmail("admin-recovery-new-mailbox");
+  await startRecoveryNewMailbox(approved.requestId, approved.requestKey, approved.browserToken, "ADMIN", replacement);
+  const mailboxCode = (await queuedEmails(replacement)).filter((entry) => entry.kind === "RECOVERY_EMAIL_REBIND").at(-1)?.code;
+  assert.match(mailboxCode ?? "", /^\d{6}$/u);
+  await verifyRecoveryNewMailbox(approved.requestId, approved.requestKey, approved.browserToken, "ADMIN", mailboxCode!);
+  await consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "new-normal-admin-password-2", now, "ADMIN", approved.browserToken);
 
   assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } })).secondFactorMethod, "EMAIL");
   assert.equal((await prisma.totpFactor.findUniqueOrThrow({ where: { userId: owner.id }, select: { status: true } })).status, "REVOKED");
   assert.equal(await prisma.recoveryCode.count({ where: { userId: owner.id, codeHash: retainedCodeHash } }), 0);
   assert.equal(await prisma.administrativeCredential.count({ where: { userId: owner.id, status: "ACTIVE" } }), 1);
+  const pendingEmailChange = await prisma.recoveryEmailChange.findFirst({ where: { userId: owner.id, cancelledAt: null, finalizedAt: null } });
+  assert.equal(pendingEmailChange?.newEmail, replacement);
+  assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { emailNormalized: true } })).emailNormalized, owner.email,
+    "verified replacement stays pending during the configured cancellation hold");
 });
 
 test("real PostgreSQL: recovery TOTP is rechecked against the factor after a User-lock wait", integrationOptions, async () => {
@@ -237,35 +235,11 @@ test("concurrent anonymous recovery requests cannot race past a live invitation"
   const { userId } = await provisionInvitedUserAccount({ id: admin.id }, sessionId, { email, displayName: "Convidado" }, createdAt);
 
   const afterCooldown = new Date(createdAt.getTime() + RECOVERY_REQUEST_COOLDOWN_MS + 1_000);
-  let locked!: () => void;
-  let release!: () => void;
-  const ready = new Promise<void>((resolve) => { locked = resolve; });
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  let blockerPid = 0;
-  const ownerLock = prisma.$transaction(async (transaction) => {
-    [{ pid: blockerPid }] = await transaction.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-    await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
-    locked();
-    await gate;
-  }, { timeout: 10_000 });
-  await ready;
-
-  const recoveries = Promise.allSettled([
+  const outcomes = await Promise.allSettled([
     requestAccountRecovery(email, "pt-BR", afterCooldown),
     requestAccountRecovery(email, "pt-BR", afterCooldown)
   ]);
-  let barrierError: unknown;
-  try {
-    await waitForBlockedPostgresQuery(blockerPid, 'FROM "User"');
-  } catch (error) {
-    barrierError = error;
-  } finally {
-    release();
-  }
-  await ownerLock;
-  const outcomes = await recoveries;
-  if (barrierError) throw barrierError;
-  assert.ok(outcomes.every((result) => result.status === "fulfilled" || result.reason instanceof SecurityMutationError));
+  assert.ok(outcomes.every((result) => result.status === "fulfilled"), "retired empty-proof requests keep the generic silent response");
 
   const requests = await prisma.accountRecoveryRequest.findMany({ where: { userId }, select: { status: true, purpose: true } });
   assert.deepEqual(requests, [{ status: "APPROVED", purpose: "INVITATION" }]);
@@ -341,13 +315,14 @@ test("security proof quota deliberately charges valid and invalid code attempts"
 
 
 test("a revoked elevation prevents recovery approval when revocation commits first", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "recovery-revoked-owner" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "recovery-revoked-owner" });
   const admin = await createTestUser({ role: "ADMIN", label: "recovery-revoked-admin" });
   const now = new Date();
   const { sessionId, elevationId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", now);
-  await requestAccountRecovery(owner.email, "pt-BR", now);
-  const pending = await openLatestRecovery(owner.email, now);
-  await verifyAccountRecoveryEmail(pending.requestId, pending.requestKey, pending.code ?? "", now);
+  const policy = { proofs: ["TOTP" as const], adminReview: true };
+  const pending = await startMultiMethodRecovery(owner.email, "USER", policy, "pt-BR", now, uniqueTrustedSource());
+  await verifyMultiMethodRecoveryTotp(pending.requestId, pending.requestKey, pending.browserToken, totpAt(secret, now), "USER", now);
   const before = await prisma.emailOutboxMessage.count({ where: { recipientEmail: owner.email, kind: "ACCOUNT_RECOVERY" } });
   let locked!: () => void;
   let release!: () => void;
@@ -376,15 +351,10 @@ test("a revoked elevation prevents recovery approval when revocation commits fir
 });
 
 test("concurrent recovery completion changes the credential once and records one success", integrationOptions, async () => {
-  const owner = await createTestUser({ label: "recovery-single-use" });
-  const admin = await createTestUser({ role: "ADMIN", label: "recovery-single-use-admin" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ totpSecret: secret, label: "recovery-single-use" });
   const now = new Date();
-  const { sessionId } = await seedAdminSessionWithElevation(admin.id, "ACCOUNT_STATE_CHANGE", now);
-  await requestAccountRecovery(owner.email, "pt-BR", now);
-  const pending = await openLatestRecovery(owner.email, now);
-  await verifyAccountRecoveryEmail(pending.requestId, pending.requestKey, pending.code ?? "", now);
-  await approveAccountRecovery({ id: admin.id, role: "ADMIN" }, sessionId, pending.requestId, now);
-  const approved = await openLatestRecovery(owner.email, now);
+  const approved = await startEmailTotpRecovery(owner.email, "USER", secret, now);
   let locked!: () => void;
   let release!: () => void;
   const ready = new Promise<void>((resolve) => { locked = resolve; });
@@ -398,8 +368,8 @@ test("concurrent recovery completion changes the credential once and records one
   });
   await ready;
   const completionResults = Promise.allSettled([
-    consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "first-concurrent-recovery-password", now),
-    consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "second-concurrent-recovery-password", now)
+    consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "first-concurrent-recovery-password", now, "USER", approved.browserToken),
+    consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "second-concurrent-recovery-password", now, "USER", approved.browserToken)
   ]);
   try {
     await waitForBlockedPostgresQuery(blockerPid, 'FROM "User"');
@@ -422,21 +392,16 @@ test("concurrent recovery completion changes the credential once and records one
   assert.equal(renderEmailMessage("PASSWORD_CHANGED", "pt-BR", {
     ...decryptEmailPayload(notice.payload), recipientEmail: owner.email
   }).subject, "Senha alterada");
-  await assert.rejects(consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "third-concurrent-recovery-password", now));
+  await assert.rejects(consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, "third-concurrent-recovery-password", now, "USER", approved.browserToken));
 });
 
 test("normal ADMIN recovery rejects a credential committed while it waits for the account lock", integrationOptions, async () => {
-  const owner = await createTestUser({ role: "ADMIN", label: "recovery-race-owner" });
-  const approver = await createTestUser({ role: "ADMIN", label: "recovery-race-approver" });
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ role: "ADMIN", totpSecret: secret, label: "recovery-race-owner" });
   const now = new Date();
-  const { sessionId } = await seedAdminSessionWithElevation(approver.id, "ACCOUNT_STATE_CHANGE", now);
   const initialHash = await hashPassword("initial-distinct-admin-password-1");
   await prisma.administrativeCredential.create({ data: { userId: owner.id, passwordHash: initialHash, status: "ACTIVE" } });
-  await requestAdministrativeAccountRecovery(owner.email, "pt-BR", now);
-  const pending = await openLatestRecovery(owner.email, now, "ADMIN");
-  await verifyAccountRecoveryEmail(pending.requestId, pending.requestKey, pending.code ?? "", now, "ADMIN");
-  await approveAccountRecovery({ id: approver.id, role: "ADMIN" }, sessionId, pending.requestId, now);
-  const approved = await openLatestRecovery(owner.email, now, "ADMIN");
+  const approved = await startEmailTotpRecovery(owner.email, "ADMIN", secret, now);
   const candidate = "shared-after-admin-rotation-1";
   const candidateHash = await hashPassword(candidate);
   let blockerPid = 0;
@@ -452,7 +417,7 @@ test("normal ADMIN recovery rejects a credential committed while it waits for th
     await gate;
   }, { timeout: 10000 });
   await ready;
-  const completion = consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, candidate, now, "ADMIN").then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+  const completion = consumeApprovedAccountRecovery(approved.requestId, approved.requestKey, candidate, now, "ADMIN", approved.browserToken).then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
   try {
     await waitForBlockedPostgresQuery(blockerPid, 'FROM "User"');
   } finally {
@@ -492,7 +457,7 @@ test("portal recovery abuse does not spend the hub address or source budget", in
   assert.equal(await rateLimitAttempts(`recovery-source:ADMIN:${source}`), 1);
   assert.equal(await rateLimitAttempts(`account-recovery-address:USER:${admin.email.toLowerCase()}`), 5);
   assert.equal(await rateLimitAttempts(`account-recovery-address:ADMIN:${admin.email.toLowerCase()}`), 1);
-  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: admin.id } }), 1);
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: admin.id } }), 0);
 });
 
 test("recovery source quota serializes competing accounts and separates sources", integrationOptions, async () => {
@@ -534,13 +499,13 @@ test("recovery source quota serializes competing accounts and separates sources"
   assert.equal(sourceBucket.attempts, 30);
   const firstRequests = await prisma.accountRecoveryRequest.count({ where: { userId: first.id } });
   const secondRequests = await prisma.accountRecoveryRequest.count({ where: { userId: second.id } });
-  assert.equal(firstRequests + secondRequests, 1);
-  assert.equal(await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", first.id) + await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", second.id), 1);
+  assert.equal(firstRequests + secondRequests, 0, "empty-proof legacy requests never persist a recovery");
+  assert.equal(await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", first.id) + await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", second.id), 0);
 
   await requestAccountRecovery(third.email, "pt-BR", now, otherSource);
   const otherHash = createRateLimitIdentifierHash(`recovery-source:USER:${otherSource}`);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: otherHash }, select: { attempts: true } })).attempts, 1);
-  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: third.id } }), 1);
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: third.id } }), 0);
 });
 
 test("recovery source quota denies silently and resets at the exact window boundary", integrationOptions, async () => {
@@ -562,7 +527,7 @@ test("recovery source quota denies silently and resets at the exact window bound
   const resetBucket = await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash }, select: { attempts: true, windowStartedAt: true } });
   assert.equal(resetBucket.attempts, 1);
   assert.equal(resetBucket.windowStartedAt.getTime(), resetAt.getTime());
-  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: owner.id } }), 1);
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: owner.id } }), 0);
 });
 
 test("unknown and known recovery addresses use the same silent response contract", integrationOptions, async () => {
@@ -572,6 +537,6 @@ test("unknown and known recovery addresses use the same silent response contract
   await assert.doesNotReject(requestAccountRecovery("missing-recovery-account@integration.invalid", "pt-BR", now, source));
   await assert.doesNotReject(requestAccountRecovery(owner.email, "pt-BR", now, uniqueTrustedSource()));
   assert.equal(await prisma.emailOutboxMessage.count({ where: { recipientEmail: "missing-recovery-account@integration.invalid", kind: "ACCOUNT_RECOVERY" } }), 0);
-  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: owner.id } }), 1);
-  assert.equal(await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", owner.id), 1);
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: owner.id } }), 0);
+  assert.equal(await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", owner.id), 0);
 });

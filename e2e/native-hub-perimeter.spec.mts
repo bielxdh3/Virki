@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { PrismaClient } from "@virki/database";
+import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety helper is JavaScript without a declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -13,7 +14,7 @@ const hubUrl = "https://hub.localhost:3001";
 const portalUrl = "https://portal.localhost:3001";
 const sessionCookieName = getSessionCookieName({ NODE_ENV: "development" });
 
-type Actor = { id: string; email: string; password: string; deviceToken: string };
+type Actor = { id: string; email: string; password: string; deviceToken: string; totpSecret?: string };
 type Fixture = { user: Actor; recoveryReviewer: Actor };
 
 let fixture: Fixture;
@@ -114,7 +115,7 @@ test("NATIVE HUB: legitimate USER credentials and authenticated Portal USER cann
     await page.goto(`${portalUrl}/login`);
     await enterPassword(page, fixture.user);
     if (new URL(page.url()).pathname === "/login/verify") {
-      await completeEmailMfa(page, fixture.user);
+      await completeMfa(page, fixture.user);
     }
     await expect(page.getByRole("heading", { level: 1, name: "Projetos" })).toBeVisible();
     const portalCookie = (await context.cookies(portalUrl)).find((cookie) => cookie.name === sessionCookieName);
@@ -137,9 +138,9 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
     await page.goto(`${hubUrl}/admin/accounts`);
     await expect(page).toHaveURL(`${hubUrl}/login?returnTo=%2Fadmin%2Faccounts`);
     await enterPassword(page, fixture.recoveryReviewer);
-    await expect(page).toHaveURL((url) => url.origin === hubUrl && url.pathname === "/login/verify" && url.searchParams.get("factor") === "email");
+    await expect(page).toHaveURL((url) => url.origin === hubUrl && url.pathname === "/login/verify" && url.searchParams.get("factor") === "totp");
     expect((await context.cookies(hubUrl)).some((cookie) => cookie.name === sessionCookieName)).toBe(false);
-    await completeEmailMfa(page, fixture.recoveryReviewer);
+    await completeMfa(page, fixture.recoveryReviewer);
     await expect(page).toHaveURL(`${hubUrl}/admin/accounts`);
     await expect(page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toBeVisible();
     expect((await context.cookies(hubUrl)).some((cookie) => cookie.name === sessionCookieName)).toBe(true);
@@ -243,19 +244,30 @@ async function enterPassword(page: Page, account: Actor): Promise<void> {
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
 }
 
-async function completeEmailMfa(page: Page, account: Actor): Promise<void> {
+async function completeMfa(page: Page, account: Actor): Promise<void> {
   const url = new URL(page.url());
   const ceremony = url.searchParams.get("ceremony");
-  if (!ceremony || url.searchParams.get("factor") !== "email") {
-    throw new Error("Genuine emailed second-factor ceremony was not started.");
+  const factorChoice = url.searchParams.get("factor");
+  if (!ceremony || (factorChoice !== "email" && factorChoice !== "totp")) {
+    throw new Error("Genuine second-factor ceremony was not started.");
   }
-  const item = await database.emailOutboxMessage.findFirst({
-    where: { recipientEmail: account.email, idempotencyKey: `security-ceremony:${ceremony}`,
-      kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] } },
-    select: { payload: true }
-  });
-  if (!item) throw new Error("Genuine MFA message missing from the disposable PostgreSQL outbox.");
-  const code = decryptEmailPayload(item.payload).code;
+  let code: string;
+  if (factorChoice === "totp") {
+    if (!account.totpSecret) throw new Error("ADMIN fixture is missing its active TOTP secret.");
+    const storedFactor = await database.totpFactor.findUniqueOrThrow({
+      where: { userId: account.id }, select: { status: true, lastUsedStep: true }
+    });
+    expect(storedFactor.status).toBe("ACTIVE");
+    code = await freshTotpCode(account.totpSecret, storedFactor.lastUsedStep);
+  } else {
+    const item = await database.emailOutboxMessage.findFirst({
+      where: { recipientEmail: account.email, idempotencyKey: `security-ceremony:${ceremony}`,
+        kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] } },
+      select: { payload: true }
+    });
+    if (!item) throw new Error("Genuine MFA message missing from the disposable PostgreSQL outbox.");
+    code = decryptEmailPayload(item.payload).code!;
+  }
   expect(code).toMatch(/^\d{6}$/u);
   await page.getByLabel("Código", { exact: true }).fill(code!);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
@@ -270,5 +282,5 @@ function isFixture(value: unknown): value is Fixture {
     return actor && typeof actor === "object" && ["id", "email", "password", "deviceToken"].every((field) =>
       typeof (actor as Record<string, unknown>)[field] === "string" &&
       Boolean((actor as Record<string, string>)[field]));
-  });
+  }) && typeof (record.recoveryReviewer as Record<string, unknown> | undefined)?.totpSecret === "string";
 }

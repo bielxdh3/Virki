@@ -9,6 +9,7 @@ import * as auth from "./index";
 import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
 import { createSessionCsrfTokenFor } from "../../../apps/hub/src/lib/session-csrf";
+import { createTotpSecret } from "./security";
 
 Object.assign(globalThis, { AsyncLocalStorage, React });
 after(() => prisma.$disconnect());
@@ -17,8 +18,8 @@ type RevokeOthers = (userId: string, currentSessionId: string) => Promise<number
 const revokeOthers = (auth as Record<string, unknown>).revokeOtherAccountSessions as RevokeOthers;
 const expiry = () => new Date(Date.now() + 86_400_000);
 
-async function addSession(userId: string, token = randomBytes(32).toString("base64url")) {
-  const session = await prisma.session.create({ data: { userId, tokenHash: auth.hashSessionToken(token), expiresAt: expiry() } });
+async function addSession(userId: string, token = randomBytes(32).toString("base64url"), authenticationMethods: string[] = []) {
+  const session = await prisma.session.create({ data: { userId, tokenHash: auth.hashSessionToken(token), authenticationMethods, expiresAt: expiry() } });
   return { session, token };
 }
 
@@ -156,13 +157,13 @@ test("ADMIN revokeOtherSessionsAction preserves the current session, revokes onl
   process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false"; // test-only: no external Access service
   try {
   const { revokeOtherSessionsAction } = await import("../../../apps/hub/src/app/admin/security/actions");
-  const admin = await createTestUser({ role: "ADMIN", label: "admin-bulk-regression" });
-  const differentAdmin = await createTestUser({ role: "ADMIN", label: "other-admin-bulk-regression" });
+  const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-bulk-regression" });
+  const differentAdmin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "other-admin-bulk-regression" });
   const user = await createTestUser({ role: "USER", label: "user-bulk-regression" });
-  const current = await addSession(admin.id);
+  const current = await addSession(admin.id, undefined, ["pwd", "otp", "mfa"]);
   const otherFirst = await addSession(admin.id);
   const otherSecond = await addSession(admin.id);
-  const differentAdminSession = await addSession(differentAdmin.id);
+  const differentAdminSession = await addSession(differentAdmin.id, undefined, ["pwd", "otp", "mfa"]);
   const userSession = await addSession(user.id);
   const form = new FormData();
   form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(current.token, "admin-security"));

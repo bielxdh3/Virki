@@ -6,7 +6,8 @@ import { cookies, headers } from "next/headers";
 import { getCurrentSession } from "./auth";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "./cloudflare-access";
 import { getSurface, hasSameOrigin } from "./surface";
-import { isAdminRequestAllowed, isAdminRole, isHubAdminMutationSurface } from "./admin-policy";
+import { isAdminMfaEnrollmentSession, isAdminRequestAllowed, isAdminRole, isHubAdminMutationSurface } from "./admin-policy";
+import { adminMfaReady } from "./admin-mfa-state";
 import { recordSecurityDenial, recordSessionCsrfDenial } from "./audit-denial";
 import { readActionFormRawString, readActionFormString } from "./action-input-limits";
 
@@ -24,6 +25,10 @@ export async function requireAdminMutation(formData: FormData, source: string): 
   if (typeof csrf !== "string" || !validateSessionCsrfTokenFor(sessionToken, csrf, getAdminCsrfScope(source))) { await recordSessionCsrfDenial(requestHeaders, source, sessionToken); forbidden(); }
   const session = await getCurrentSession();
   if (!session || !isAdminRole(session.user.role)) { await recordSecurityDenial(requestHeaders, source, "role", session); forbidden(); }
+  if (!await adminMfaReady(session.user.id, session.authenticationMethods) || isAdminMfaEnrollmentSession(session.authenticationMethods)) {
+    await recordSecurityDenial(requestHeaders, source, "mfa", session);
+    forbidden();
+  }
   return session as AdminSession;
 }
 

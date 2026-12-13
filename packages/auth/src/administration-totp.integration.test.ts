@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
 import { AdministrativePasswordReuseError, AdministrationMutationError, hasActiveSecurityElevation, recoverAdministrativeCredentialWithTotp, regenerateAdministrativeRecoveryCodes, requireSecurityElevationInTransaction, revokeSecurityElevation, startSecurityElevation, startSuperSecurityElevation, verifySecurityElevation } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
-import { hashPassword, verifyPassword } from "./index";
+import { hashPassword, hashSessionToken, verifyPassword } from "./index";
 import { createTotpSecret, encryptTotpSecret, getLoginCeremonyFailureStage, hashRecoveryCode, startLoginCeremony, verifyLoginEmailCode, verifyLoginTotpCode } from "./security";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { boundedRaceWait, holdAdminUserRow, isExpectedRecoveryRaceRejection } from "./admin-credential-recovery-race-fixture";
@@ -175,9 +175,12 @@ test("TOTP recovery rotates only the administrative password, invalidates artifa
   assert.ok(loginCode);
   const emailStep = await verifyLoginEmailCode(login.ceremonyId, loginCode, login.deviceToken, new Date(), "ADMIN");
   assert.equal(emailStep.requiresTotp, true);
+  assert.equal(Boolean(emailStep.adminMfaEnrollmentRequired), false, "an ADMIN with active TOTP must complete that factor before receiving a session");
   const futureStepAt = new Date(Date.now() + 60_000);
   const renewed = await verifyLoginTotpCode(login.ceremonyId, totpAt(admin.secret, futureStepAt), login.deviceToken, futureStepAt, "ADMIN");
   assert.ok(renewed.token);
+  const totpSession = await prisma.session.findUniqueOrThrow({ where: { tokenHash: hashSessionToken(renewed.token) } });
+  assert.deepEqual(totpSession.authenticationMethods, ["pwd", "otp", "mfa"], "the authenticated ADMIN session records its completed TOTP proof");
   await assert.rejects(recover(admin), AdministrationMutationError, "the same TOTP step is single use across the login and ADMIN flows");
   assert.equal((await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: admin.userId } })).keyVersion, 2);
 

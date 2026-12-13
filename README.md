@@ -90,13 +90,14 @@ Virki runs on native Linux with Docker Compose and Cloudflare Tunnel. CI builds 
 | Command | Purpose |
 | --- | --- |
 | `npm run preflight:prod` | Verify deployment prerequisites |
-| `npm run backup:prod` | Validate backup and restore |
+| `npm run backup:prod` | Create an encrypted backup and validate its authenticated restore / Criar um backup criptografado e validar sua restauração autenticada |
 | `npm run deploy:prod` | Run the guarded deployment workflow |
 | `npm run health:prod` | Verify service health |
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Encrypted backups and restore / Backups criptografados e restauração](docs/backup-encryption.md)
 - [Security](docs/security.md)
 - [OIDC integration](docs/sso-integration.md)
 - [Deployment](docs/deployment.md)

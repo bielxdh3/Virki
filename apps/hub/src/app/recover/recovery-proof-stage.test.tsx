@@ -16,6 +16,7 @@ function render(requiredProofs: RecoveryProof[], verifiedProofs: RecoveryProof[]
       requiredProofs={requiredProofs} verifiedProofs={verifiedProofs}
       needsAdminReview={needsAdminReview} adminReviewed={adminReviewed}
       verifyEmailAction={verify} verifyTotpAction={verify}
+      verifyRecoveryCodeAction={verify}
       startPasskeyAction={startPasskey} verifyPasskeyAction={async () => ({ status: "error" })}
     />);
   } finally {
@@ -40,6 +41,44 @@ test("PASSKEY + TOTP request offers both proofs without an email verification de
   assert.match(html, /Aplicativo autenticador/u);
   assert.match(html, /confirme primeiro o e-mail ou o autenticador/u, "legacy non-discoverable keys require the other verified factor first");
   assert.doesNotMatch(html, /E-mail cadastrado/u);
+});
+
+test("RECOVERY_CODE requirement renders a request-bound, constrained code form", () => {
+  const html = render(["RECOVERY_CODE"], []);
+  assert.match(html, /name="csrfToken" value="csrf-value"/u);
+  assert.match(html, /name="requestId" value="request-value"/u);
+  assert.match(html, /<input[^>]*pattern="[^"]*18,32[^"]*"[^>]*name="code"/u);
+  assert.match(html, /maxLength="32"/u);
+  const codeInput = html.match(/<input[^>]*name="code"[^>]*>/u)?.[0];
+  const pattern = codeInput?.match(/pattern="([^"]+)"/u)?.[1];
+  assert.ok(pattern);
+  let validator: RegExp | undefined;
+  assert.doesNotThrow(() => { validator = new RegExp(`^(?:${pattern})$`, "v"); },
+    "the HTML pattern must compile under the Unicode Sets flag used by browsers");
+  assert.equal(validator?.test("A1B2C3D4E5F6071829"), true, "an issued recovery code must pass client validation");
+  assert.equal(validator?.test("A1B2-C3D4-E5F6-0718-29"), true, "display separators must remain accepted");
+  assert.equal(validator?.test("A1B2 C3D4 E5F6 0718 29"), true, "display whitespace must remain accepted");
+  assert.equal(validator?.test("A1B2" + String.fromCharCode(92) + "C3D4E5F6071829"), false,
+    "backslashes must not become valid code characters");
+  assert.equal(validator?.test("G1B2C3D4E5F6071829"), false, "non-hex characters must fail client validation");
+  assert.match(html, /aria-label="Recovery code \/ Código de recuperação"/u);
+});
+
+test("recovery-code validation errors keep an announced, correctly encoded message", async () => {
+  const module = await import("./recovery-proof-stage");
+  const ErrorMessage = Reflect.get(module, "RecoveryCodeProofErrorMessage") as React.ComponentType | undefined;
+  assert.equal(typeof ErrorMessage, "function", "the recovery-code alert must be a renderable component");
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  Object.defineProperty(globalThis, "React", { configurable: true, value: React });
+  try {
+    const html = renderToStaticMarkup(React.createElement(ErrorMessage!));
+    assert.match(html, /role="alert"/u);
+    assert.match(html, /Não foi possível validar o código\./u);
+    assert.doesNotMatch(html, /CÃ|NÃ/u);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "React", descriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
 });
 
 test("PASSKEY + independent ADMIN review does not promise legacy-key fallback before the reviewer", () => {

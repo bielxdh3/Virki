@@ -683,7 +683,7 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
     });
 
     await suite.test("recovery accepts one current verified backup and rejects every other backup entry", () => {
-      const backupName = "virki-20261010-120000-abcdef.dump";
+      const backupName = "virki-20261010-120000-abcdef.dump.enc";
       const target = partialRecoveryFixture("recovery-verified-backup", ({ root, backups }) => {
         writeFileSync(path.join(backups, backupName), "", { mode: 0o600 });
         writeFileSync(path.join(root, ".virki-migration-verification"), [
@@ -1099,13 +1099,14 @@ test("restore clone and migration runner use an isolated password-protected inte
   assert.equal((cloneCleanup.match(/docker volume rm\b/gu) ?? []).length, 1);
   assert.doesNotMatch(cloneCleanup, /\bcompose[^\n]*\bdown\b|docker volume prune|docker system prune|prisma db push|powershell/iu);
   assert.doesNotMatch(cloneCleanup, /\|\| true/u);
-  assert.match(backup, /docker exec --interactive --user postgres "\$container" pg_restore[^\n]*< "\$partial_backup_path" >\/dev\/null/u);
+  assert.match(backup, /node "\$source_dir\/scripts\/backup-encryption\.mjs" decrypt "\$backup_key_path" "\$partial_backup_path" \|[\s\S]*?docker exec --interactive --user postgres "\$container" pg_restore[^\n]*>\/dev\/null/u);
+  assert.doesNotMatch(backup, /pg_restore[^\n]*< "\$partial_backup_path"/u);
   assert.doesNotMatch(backup, /docker cp/u);
   const cleanupHandler = serverScript.slice(serverScript.indexOf("cleanup_failed_backup_verification() {"), serverScript.indexOf("\ncreate_verified_backup() {"));
   assert.match(cleanupHandler, /cleanup_clone "\$isolation_id" "\$override"[\s\S]*?verify_clone_cleanup "\$isolation_id" "\$override"[\s\S]*?rm -f -- "\$partial_backup_path" "\$verification_tmp"[\s\S]*?if \[\[ "\$backup_verified" != true \]\]; then[\s\S]*?rm -f -- "\$backup_path" "\$verification_path"/u);
   assert.doesNotMatch(cleanupHandler, /\|\| true/u);
   const trap = backup.indexOf("trap 'cleanup_failed_backup_verification");
-  const dump = backup.indexOf('> "$partial_backup_path"');
+  const dump = backup.indexOf('node "$source_dir/scripts/backup-encryption.mjs" encrypt "$backup_key_path" > "$partial_backup_path"');
   assert.ok(trap >= 0 && dump > trap);
   assert.match(backup, /trap 'cleanup_failed_backup_verification "\$\?" "\$isolation_id" "\$override" "\$backup_path" "\$partial_backup_path" "\$verification_tmp" "\$backup_verified" "\$verification_path"' EXIT/u);
   const cleanup = backup.indexOf('cleanup_clone "$isolation_id" "$override"', backup.indexOf("before_recovery"));

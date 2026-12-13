@@ -6,7 +6,8 @@ import { authenticateUser, verifyPassword } from "./index";
 import { createTestUser, integrationOptions, queuedEmails, requestKeyFromActionUrl, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
 import { hashAuditEmail } from "./audit";
 import { decryptEmailPayload, renderEmailMessage } from "./email";
-import { consumeApprovedAccountRecovery, getAccountRecoveryRequestId, RECOVERY_REQUEST_COOLDOWN_MS, requestAccountRecovery } from "./security";
+import { consumeApprovedAccountRecovery, createTotpSecret, encryptTotpSecret, getAccountRecoveryRequestId, RECOVERY_REQUEST_COOLDOWN_MS, requestAccountRecovery } from "./security";
+import { startMultiMethodRecovery } from "./recovery-methods";
 
 after(() => prisma.$disconnect());
 
@@ -100,6 +101,8 @@ test("a live approved invitation blocks anonymous recovery after the request coo
   assert.ok(opened);
 
   const afterCooldown = new Date(invited.now.getTime() + RECOVERY_REQUEST_COOLDOWN_MS + 1_000);
+  // Empty-proof legacy recovery is retired. A pending invitation remains the
+  // only usable capability until onboarding is completed.
   await requestAccountRecovery(invited.email, "pt-BR", afterCooldown);
 
   const requests = await prisma.accountRecoveryRequest.findMany({ where: { userId: invited.userId }, orderBy: { createdAt: "asc" }, select: { status: true, purpose: true, emailVerifiedAt: true } });
@@ -114,13 +117,19 @@ test("a live approved invitation blocks anonymous recovery after the request coo
 test("an expired invitation no longer blocks a new recovery request", integrationOptions, async () => {
   const invited = await invite("invite-recovery-expired");
   const late = new Date(invited.now.getTime() + ACCOUNT_INVITATION_TTL_MS + 1_000);
-  await requestAccountRecovery(invited.email, "pt-BR", late);
+  const secret = createTotpSecret();
+  await prisma.totpFactor.create({ data: {
+    userId: invited.userId, secretCiphertext: encryptTotpSecret(secret), keyVersion: 1, status: "ACTIVE", confirmedAt: late
+  } });
+  await prisma.user.update({ where: { id: invited.userId }, data: { secondFactorMethod: "TOTP" } });
+  const recovery = await startMultiMethodRecovery(invited.email, "USER", { proofs: ["EMAIL", "TOTP"], adminReview: false }, "pt-BR", late);
 
   const requests = await prisma.accountRecoveryRequest.findMany({ where: { userId: invited.userId }, orderBy: { createdAt: "asc" }, select: { id: true, status: true, purpose: true, expiresAt: true } });
   assert.equal(requests.length, 2);
   assert.equal(requests[0]?.purpose, "INVITATION");
   assert.equal(requests[0]?.status, "APPROVED");
   assert.ok(requests[0]!.expiresAt <= late);
+  assert.equal(requests[1]?.id, recovery.requestId);
   assert.equal(requests[1]?.purpose, "RECOVERY");
   assert.equal(requests[1]?.status, "PENDING");
   assert.equal(await getAccountRecoveryRequestId(invited.requestKey, late), null);
@@ -137,16 +146,19 @@ test("a client-supplied purpose query cannot change invitation or recovery purpo
   const openedInvitation = await getAccountRecoveryRequestId(invitationKey, invited.now);
   assert.equal(openedInvitation?.purpose, "INVITATION");
 
-  const recoveryUser = await createTestUser({ label: "recovery-purpose-spoof" });
+  const secret = createTotpSecret();
+  const recoveryUser = await createTestUser({ totpSecret: secret, label: "recovery-purpose-spoof" });
   const now = new Date();
-  await requestAccountRecovery(recoveryUser.email, "pt-BR", now);
+  const recovery = await startMultiMethodRecovery(recoveryUser.email, "USER", { proofs: ["EMAIL", "TOTP"], adminReview: false }, "pt-BR", now);
   const recoveryMessage = (await queuedEmails(recoveryUser.email)).find((entry) => entry.kind === "ACCOUNT_RECOVERY");
   assert.ok(recoveryMessage?.actionUrl);
   const spoofedRecoveryUrl = new URL(recoveryMessage.actionUrl);
   spoofedRecoveryUrl.searchParams.set("purpose", "INVITATION");
-  const recoveryKey = requestKeyFromActionUrl(spoofedRecoveryUrl.toString());
-  const openedRecovery = await getAccountRecoveryRequestId(recoveryKey, now);
-  assert.equal(openedRecovery?.purpose, "RECOVERY");
+  assert.equal(spoofedRecoveryUrl.searchParams.has("request"), false, "browser-bound recovery does not expose a capability in email");
+  const persistedRecovery = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: recovery.requestId }, select: { purpose: true, recoveryRole: true, recoveryProofs: true } });
+  assert.equal(persistedRecovery.purpose, "RECOVERY");
+  assert.equal(persistedRecovery.recoveryRole, "USER");
+  assert.deepEqual(persistedRecovery.recoveryProofs, ["EMAIL", "TOTP"]);
 });
 
 test("a revoked elevation prevents invitation writes when revocation commits first", integrationOptions, async () => {

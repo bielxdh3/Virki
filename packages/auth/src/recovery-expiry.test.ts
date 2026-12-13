@@ -18,7 +18,7 @@ test("approval refuses an expiry reached while waiting for its account lock", as
   let casCalls = 0;
   let casSql = "";
   const request = {
-    id: requestId, requestKeyHash: digest(requestKey), emailAddressHash: hashEmailAddress(email), userId: ownerId,
+    id: requestId, requestKeyHash: digest(requestKey), emailAddressHash: hashEmailAddress(email), userId: ownerId, purpose: "INVITATION",
     status: "PENDING", recoveryProofs: [], recoveryRole: null, recoveryAdminReview: true, recoveryBrowserHash: null,
     emailVerifiedAt: base, expiresAt: new Date(base.getTime() + 60_000), user
   };
@@ -77,7 +77,7 @@ test("completion rechecks after Argon2/locks and makes production CAS conditiona
   let ownerLocks = 0;
   const browserToken = "B".repeat(43);
   const request = {
-    id: requestId, requestKeyHash: digest(requestKey), emailAddressHash: hashEmailAddress(email), userId: ownerId,
+    id: requestId, requestKeyHash: digest(requestKey), emailAddressHash: hashEmailAddress(email), userId: ownerId, purpose: "INVITATION",
     status: "APPROVED", recoveryProofs: [] as string[], recoveryRole: null as string | null,
     recoveryAdminReview: true, recoveryBrowserHash: null as string | null,
     reviewedByUserId: null as string | null,
@@ -131,6 +131,7 @@ test("completion rechecks after Argon2/locks and makes production CAS conditiona
 
   // A reviewer removed before this transaction must fail before taking the owner lock.
   request.recoveryProofs = ["EMAIL"];
+  request.purpose = "RECOVERY";
   request.recoveryRole = "USER";
   request.recoveryBrowserHash = digest("Virki recovery browser v1:" + browserToken);
   request.reviewedByUserId = reviewerId;

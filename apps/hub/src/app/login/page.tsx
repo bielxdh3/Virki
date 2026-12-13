@@ -10,7 +10,7 @@ import { PasswordField } from "../password-field";
 
 export const dynamic = "force-dynamic";
 
-export default async function LoginPage({ searchParams }: { searchParams?: Promise<{ error?: string; invited?: string; reauth?: string; recovered?: string; returnTo?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams?: Promise<{ error?: string; invited?: string; reauth?: string; recovered?: string; returnTo?: string; adminMfa?: string }> }) {
   const requestHeaders = await headers();
   const surface = getSurface(requestHeaders);
   if (surface === "unknown") forbidden();
@@ -20,6 +20,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
   const reauth = params?.reauth === "1";
   if (session && ((surface === "hub" && session.user.role !== "ADMIN") || (surface === "portal" && session.user.role !== "USER"))) forbidden();
   const returnTo = safeReturnTo(params?.returnTo, surface, session?.user.role);
+  const loginRole = surface === "hub" ? "ADMIN" : "USER";
   if (session && !reauth) redirect(returnTo ?? (session.user.role === "ADMIN" ? "/admin/accounts" : "/"));
   const csrfToken = createCsrfToken({ scope: "login" });
 
@@ -31,6 +32,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
         {reauth ? <p>Entre novamente para continuar com a confirmação de segurança solicitada pelo projeto.</p> : null}
         {params?.recovered ? <p className="form-success" role="status">A senha foi atualizada. Entre com sua nova senha.</p> : null}
         {params?.invited ? <p className="form-success" role="status">Conta ativada. Entre com sua senha para continuar.</p> : null}
+        {surface === "hub" && params?.adminMfa === "ready" ? <p className="form-success" role="status">A verificação do e-mail e o fator ADMIN estão configurados. Entre com TOTP ou passkey para acessar o Hub.</p> : null}
         <form className="form-stack" action="/api/login" method="post">
           <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrfToken} />
           <input type="hidden" name="returnTo" value={returnTo ?? ""} />
@@ -43,7 +45,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
           {params?.error ? <p className="form-error" role="alert">E-mail ou senha inválidos.</p> : null}
           <button className="button-primary" type="submit">Entrar</button>
         </form>
-        {passkeysEnabledForRequest(surface, requestHost(requestHeaders)) ? <PasskeyLogin returnTo={returnTo ?? "/"} /> : null}
+        {passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, loginRole) ? <PasskeyLogin role={loginRole} returnTo={returnTo ?? "/"} /> : null}
         <a className="subtle-link" href="/recover">Recuperar conta</a>
       </section>
     </main>

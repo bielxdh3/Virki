@@ -1,11 +1,11 @@
-export type RecoveryProof = "EMAIL" | "TOTP" | "PASSKEY";
+export type RecoveryProof = "EMAIL" | "TOTP" | "PASSKEY" | "RECOVERY_CODE";
 export type RecoveryRequestMethod =
   | "PASSKEY_TOTP"
   | "PASSKEY_EMAIL"
   | "TOTP_EMAIL"
+  | "RECOVERY_CODE"
   | "PASSKEY_ADMIN"
-  | "TOTP_ADMIN"
-  | "EMAIL_ADMIN";
+  | "TOTP_ADMIN";
 
 // React can omit a separate checkbox field when encoding the FormData
 // argument of a nested Client -> Server Action call. The method field itself
@@ -29,9 +29,9 @@ const POLICIES: Record<RecoveryRequestMethod, RecoveryPolicy> = {
   PASSKEY_EMAIL: { proofs: ["PASSKEY", "EMAIL"], adminReview: false },
   TOTP_EMAIL: { proofs: ["TOTP", "EMAIL"], adminReview: false },
   PASSKEY_TOTP: { proofs: ["PASSKEY", "TOTP"], adminReview: false },
+  RECOVERY_CODE: { proofs: ["RECOVERY_CODE"], adminReview: false },
   PASSKEY_ADMIN: { proofs: ["PASSKEY"], adminReview: true },
-  TOTP_ADMIN: { proofs: ["TOTP"], adminReview: true },
-  EMAIL_ADMIN: { proofs: ["EMAIL"], adminReview: true }
+  TOTP_ADMIN: { proofs: ["TOTP"], adminReview: true }
 };
 
 export function recoveryPolicyFromMethod(value: unknown): RecoveryPolicy | null {

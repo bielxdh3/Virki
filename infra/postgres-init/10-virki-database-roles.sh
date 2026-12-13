@@ -101,7 +101,7 @@ BEGIN
         '_prisma_migrations', 'AccountRecoveryRequest', 'AdministrativeCredential',
         'AdministrativeRecoveryCode', 'AuditLog', 'DeviceChallenge', 'EmailDeliveryAttempt',
         'EmailOutboxMessage', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge',
-        'PasskeyCredential', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailRebind',
+        'PasskeyCredential', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailChange', 'RecoveryEmailRebind',
         'SanitizedAuditReference', 'SecurityElevation', 'Session',
         'TotpFactor', 'TrustedDevice', 'User', 'UserProjectGrant'
       )

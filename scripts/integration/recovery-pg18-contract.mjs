@@ -103,7 +103,8 @@ export const RECOVERY_PG18_SUITES = Object.freeze([
     databasePrefix: "virki_w2_assisted_",
     file: "packages/auth/src/recovery-assisted.integration.test.ts",
     names: Object.freeze([
-      "PG18 EMAIL_ADMIN: verified old inbox plus elevated other ADMIN resets USER without replacement mailbox",
+      "PG18 EMAIL_ADMIN: email-only assisted recovery is rejected by the fixed policy",
+      "PG18 RECOVERY_CODE: one-time code independently approves recovery without old-mailbox proof",
       "PG18 TOTP_ADMIN: revoked reviewer cannot consume even after verified replacement inbox",
       "PG18 TOTP_ADMIN: USER reset succeeds only after independent review and new mailbox ownership proof",
       "PG18 PASSKEY_ADMIN: signed hub RP assertion, no self-review, independent elevated ADMIN and pre-reset mailbox safety"
@@ -139,4 +140,30 @@ export function requireExactRecoveryPg18Tap(output, suite) {
     throw new Error(`PG18 recovery ${suite.kind} must execute exactly ${expected} named PASS, zero SKIP/FAIL/TODO.`);
   }
   return expected;
+}
+
+export function summarizeRecoveryPg18Failure(output, suite) {
+  if (typeof output !== "string" || !RECOVERY_PG18_SUITES.includes(suite)) {
+    throw new Error("Unrecognized PG18 recovery failure evidence.");
+  }
+  const lines = output.split(/\r?\n/u);
+  const failed = [];
+  for (let index = 0; index < lines.length; index++) {
+    const match = /^not ok ([1-9]\d*) - (.+)$/u.exec(lines[index]);
+    if (!match) continue;
+    const testNumber = Number(match[1]);
+    const expectedName = suite.names[testNumber - 1];
+    const name = expectedName === match[2] ? expectedName : `test ${testNumber}`;
+    let end = index + 1;
+    while (end < lines.length && !/^not ok [1-9]\d* - /u.test(lines[end]) && lines[end] !== "  ...") end++;
+    const block = lines.slice(index, end).join("\n");
+    const filename = suite.file.split("/").at(-1).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const locations = [...block.matchAll(new RegExp(`${filename}:(\\d+):\\d+`, "gu"))]
+      .map((item) => `${suite.file.split("/").at(-1)}:${item[1]}`);
+    const location = [...new Set(locations)].slice(0, 2).join(", ");
+    failed.push(`${name}${location ? ` at ${location}` : ""}`);
+    index = end - 1;
+  }
+  if (failed.length === 0) return `Private PG18 ${suite.kind} did not produce a passing TAP contract.`;
+  return `Private PG18 ${suite.kind} integration failed: ${failed.join("; ")}.`;
 }

@@ -48,7 +48,7 @@ function isNativeHubPreauthDenialSource(requestHeaders: Pick<Headers, "get">, so
   return sourceIsPreauth && getSurface(requestHeaders) === "hub" && isNativeHubPerimeterEnabled();
 }
 
-export async function recordSecurityDenial(requestHeaders: Pick<Headers, "get">, source: string, reason: "csrf" | "role" | "rejected" | "unavailable", session?: AuthenticatedSession | null): Promise<void> {
+export async function recordSecurityDenial(requestHeaders: Pick<Headers, "get">, source: string, reason: "csrf" | "role" | "rejected" | "unavailable" | "mfa", session?: AuthenticatedSession | null): Promise<void> {
   const eventType: AuditLogInput["eventType"] = reason === "csrf" ? "CSRF_DENIED" : reason === "role" ? "AUTHORIZATION_DENIED" : "SECURITY_PROOF_REJECTED";
   const bestEffortAudit =
     session?.user.role === "ADMIN" || !isNativeHubPreauthDenialSource(requestHeaders, source)

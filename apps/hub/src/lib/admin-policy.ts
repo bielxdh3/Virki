@@ -23,3 +23,27 @@ export function isHubAdminMutationSurface(surface: Surface): surface is "hub" {
 export function isAdminRole(role: string | null | undefined): boolean {
   return role === "ADMIN";
 }
+
+export function isAdminMfaReady(state: { emailVerified: boolean; totpActive: boolean; passkeyActive: boolean }): boolean {
+  return state.emailVerified && (state.totpActive || state.passkeyActive);
+}
+
+export function isAdminMfaEnrollmentSession(authenticationMethods: readonly string[]): boolean {
+  return authenticationMethods.includes("admin-enrollment");
+}
+
+export function isAdminMfaBootstrapAllowed(
+  state: { emailVerified: boolean; totpActive: boolean; passkeyActive: boolean },
+  authenticationMethods: readonly string[]
+): boolean {
+  return isAdminMfaEnrollmentSession(authenticationMethods) && state.emailVerified && !state.totpActive && !state.passkeyActive;
+}
+
+export function isAdminMfaProofSatisfied(
+  state: { totpActive: boolean; passkeyActive: boolean },
+  authenticationMethods: readonly string[]
+): boolean {
+  return !isAdminMfaEnrollmentSession(authenticationMethods) &&
+    ((state.totpActive && authenticationMethods.includes("mfa")) ||
+      (state.passkeyActive && authenticationMethods.includes("webauthn")));
+}
