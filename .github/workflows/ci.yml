@@ -603,6 +603,7 @@ jobs:
       - name: Production runtime smoke
         env:
           VIRKI_RUNTIME_IMAGE: virki-production-ci:${{ github.sha }}
+          VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: ${{ matrix.arch }}
           VIRKI_BUILD_REVISION: ${{ github.sha }}
         run: node scripts/production-runtime-smoke.mjs
