@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { deleteExpiredAuthenticationRecords, expireActiveSecurityElevations, type ExpiredAuthenticationRecordCounts } from "./cleanup-expired-auth-records";
 import { enqueueEmailMessageForClient, type EmailLocale } from "./email";
 import { decryptTotpSecret, generateRecoveryCode, generateNumericCode, hashRecoveryCode, hashRecoveryRequestKey, hashSecurityCode, revokeUserAuthenticationProofsInTransaction, revokeUserOidcArtifactsInTransaction, verifySecurityCode, verifyTotpCode } from "./security";
 import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, hashAuditSessionReference, hashPassword, verifyPassword, writeAuditLogInTransaction, type AuditLogInput } from "./index";
@@ -502,8 +503,11 @@ export async function revokeSecurityElevation(actor: { id: string; role: string 
 }
 
 export async function expireSecurityElevations(now = new Date()): Promise<number> {
-  const result = await prisma.securityElevation.updateMany({ where: { status: "ACTIVE", manualUntilRevoked: false, expiresAt: { lte: now } }, data: { status: "EXPIRED" } });
-  return result.count;
+  return expireActiveSecurityElevations(prisma, now);
+}
+
+export async function cleanupExpiredAuthenticationRecords(now = new Date()): Promise<ExpiredAuthenticationRecordCounts> {
+  return prisma.$transaction((transaction) => deleteExpiredAuthenticationRecords(transaction, now));
 }
 
 export async function changeAdministrativePassword(actor: { id: string; role: string }, sessionId: string, newPassword: string, now = new Date()): Promise<void> {
