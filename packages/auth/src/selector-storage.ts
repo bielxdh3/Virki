@@ -15,6 +15,8 @@ export class LoginCeremonySelectorError extends Error {
 }
 
 export function hashRecoveryRequestKey(requestKey: string): string {
+  // Persisted lookup digest for high-entropy opaque selectors, never passwords.
+  // Keep the exact digest stable so existing selector rows remain addressable.
   return createHash("sha256").update(requestKey, "utf8").digest("hex");
 }
 

@@ -15,6 +15,8 @@ test("login ceremony selectors are hashed for equality and encrypted when the or
   const selectorHash = hashRecoveryRequestKey(ceremonyId);
   const ciphertext = encryptLoginCeremonySelector(ceremonyId, selectorHash, env);
 
+  assert.equal(selectorHash, "73337f479fe170d73e53e247f3052e4243cc9c2a0ffa621853d9385c619efb77",
+    "persisted login ceremony selectors keep their original SHA-256 lookup digest");
   assert.match(selectorHash, /^[a-f0-9]{64}$/u);
   assert.notEqual(selectorHash, ceremonyId);
   assert.match(ciphertext, /^v1\./u);

@@ -74,7 +74,7 @@ async function newPage(browser: Browser, role: Role): Promise<{ context: Browser
   }
 }
 
-async function passwordToTotp(page: Page, owner: Owner, role: Role): Promise<string> {
+async function startTotpLoginChallenge(page: Page, owner: Owner, role: Role): Promise<string> {
   const origin = role === "ADMIN" ? hub : portal;
   await page.goto(`${origin}/login`);
   await page.getByLabel("E-mail", { exact: true }).fill(owner.email);
@@ -150,7 +150,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     contexts.push(first.context);
     expect((await first.context.cookies(origin)).some((cookie) => cookie.name === sessionCookie)).toBe(false);
     expect((await first.context.cookies(origin)).some((cookie) => cookie.name === deviceCookie)).toBe(false);
-    const ceremony = await passwordToTotp(first.page, owner, role);
+    const ceremony = await startTotpLoginChallenge(first.page, owner, role);
     const browserDevice = (await first.context.cookies(origin)).find((cookie) => cookie.name === deviceCookie);
     expect(browserDevice, "the actual HTTPS password challenge must issue a device cookie").toBeDefined();
     expect(browserDevice).toMatchObject({ domain: new URL(origin).hostname, httpOnly: true, path: "/" });
@@ -254,7 +254,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     // A spent code must also fail a *new* ceremony on another new device.
     const replay = await newPage(browser, role);
     contexts.push(replay.context);
-    const replayCeremony = await passwordToTotp(replay.page, owner, role);
+    const replayCeremony = await startTotpLoginChallenge(replay.page, owner, role);
     expect(replayCeremony).not.toBe(ceremony);
     await replay.page.getByRole("button", { name: "Entrar com um código reserva" }).click();
     await expect(replay.page).toHaveURL((url) => url.pathname === "/login/verify" &&
