@@ -1,15 +1,41 @@
 #define _GNU_SOURCE
 #include "native-owner-authority-protocol.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int __attribute__((unused)) virki_test_openat(int dirfd, const char *path, int flags, ...);
+#define openat virki_test_openat
 #include "buildkit-context-abi.h"
+#undef openat
 
 #include <assert.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
-#include <unistd.h>
+
+static bool replace_directory_during_walk;
+static char race_directory_path[256];
+static char moved_directory_path[256];
+static char outside_directory_path[256];
+
+static void replace_test_directory(void) {
+  if (rename(race_directory_path, moved_directory_path) != 0
+      || symlink(outside_directory_path, race_directory_path) != 0) {
+    abort();
+  }
+  replace_directory_during_walk = false;
+}
+
+static int virki_test_openat(int dirfd, const char *path, int flags, ...) {
+  int fd = openat(dirfd, path, flags);
+  if (fd >= 0 && replace_directory_during_walk && strcmp(path, "a") == 0) {
+    replace_test_directory();
+  }
+  return fd;
+}
 
 void randombytes(unsigned char *ptr, unsigned long long length);
 void randombytes(unsigned char *ptr, unsigned long long length) {
@@ -186,6 +212,48 @@ static void test_truncated_symlink_target_rejected(void) {
   printf("PASS: test_truncated_symlink_target_rejected\n");
 }
 
+static void test_parent_directory_swap_during_walk_is_rejected(void) {
+  char root_template[] = "/tmp/virki-abi-race-root-XXXXXX";
+  char outside_template[] = "/tmp/virki-abi-race-outside-XXXXXX";
+  char *root = mkdtemp(root_template);
+  char *outside = mkdtemp(outside_template);
+  assert(root != NULL && outside != NULL);
+
+  char original_dir[256], moved_dir[256], original_file[256], moved_file[256], outside_file[256];
+  snprintf(original_dir, sizeof(original_dir), "%s/a", root);
+  snprintf(moved_dir, sizeof(moved_dir), "%s/a-held", root);
+  snprintf(original_file, sizeof(original_file), "%s/a/inside", root);
+  snprintf(moved_file, sizeof(moved_file), "%s/a-held/inside", root);
+  snprintf(outside_file, sizeof(outside_file), "%s/outside", outside);
+  assert(mkdir(original_dir, 0755) == 0);
+
+  int fd = open(original_file, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  assert(fd >= 0);
+  assert(write(fd, "inside", 6) == 6);
+  close(fd);
+  fd = open(outside_file, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  assert(fd >= 0);
+  assert(write(fd, "outside-content", 15) == 15);
+  close(fd);
+
+  snprintf(race_directory_path, sizeof(race_directory_path), "%s", original_dir);
+  snprintf(moved_directory_path, sizeof(moved_directory_path), "%s", moved_dir);
+  snprintf(outside_directory_path, sizeof(outside_directory_path), "%s", outside);
+  replace_directory_during_walk = true;
+  virki_buildkit_local_context_observation_t obs;
+  bool accepted = virki_observe_local_context_v2(root, "source", &obs);
+  assert(!replace_directory_during_walk);
+
+  assert(unlink(original_dir) == 0);
+  assert(unlink(moved_file) == 0);
+  assert(rmdir(moved_dir) == 0);
+  assert(unlink(outside_file) == 0);
+  assert(rmdir(outside) == 0);
+  assert(rmdir(root) == 0);
+  assert(!accepted);
+  printf("PASS: test_parent_directory_swap_during_walk_is_rejected\n");
+}
+
 static void test_truncated_rel_path_rejected(void) {
   char tmpl[] = "/tmp/virki-abi-path-XXXXXX";
   char *root = mkdtemp(tmpl);
@@ -240,6 +308,7 @@ int main(void) {
   test_protocol_frame_sizes_and_alignment();
   test_nested_depth_first_traversal_matches_go();
   test_truncated_symlink_target_rejected();
+  test_parent_directory_swap_during_walk_is_rejected();
   test_truncated_rel_path_rejected();
   printf("=== All Owner Authority Unit Tests PASSED ===\n");
   return 0;
