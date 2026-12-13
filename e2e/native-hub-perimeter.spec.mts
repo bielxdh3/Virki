@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
+import { hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
@@ -212,14 +213,14 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
     await expect(confirmRecovery).toBeVisible();
     const requestKey = await confirmRecovery.locator("xpath=ancestor::form").locator('input[name="requestKey"]').inputValue();
     expect(requestKey.length).toBeGreaterThan(10);
-    const issued = await database.securityElevation.findUniqueOrThrow({ where: { requestKey } });
+    const issued = await database.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } });
     expect(issued).toMatchObject({ userId: fixture.recoveryReviewer.id, status: "PENDING", scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" });
     expect(await database.securityElevation.count({
       where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" }
     })).toBe(ceremonyBefore + 1);
     expect(await database.emailOutboxMessage.count({
       where: { recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION",
-        idempotencyKey: `admin-elevation:${requestKey}` }
+        idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}` }
     })).toBe(1);
     const adminCredentialAfter = await database.administrativeCredential.findUniqueOrThrow({
       where: { userId: fixture.recoveryReviewer.id }, select: { keyVersion: true, passwordHash: true }
@@ -261,7 +262,7 @@ async function completeMfa(page: Page, account: Actor): Promise<void> {
     code = await freshTotpCode(account.totpSecret, storedFactor.lastUsedStep);
   } else {
     const item = await database.emailOutboxMessage.findFirst({
-      where: { recipientEmail: account.email, idempotencyKey: `security-ceremony:${ceremony}`,
+      where: { recipientEmail: account.email, idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremony)}`,
         kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] } },
       select: { payload: true }
     });

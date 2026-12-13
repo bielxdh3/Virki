@@ -277,7 +277,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
       data: {
         userId: fixture.admin.id,
         sessionId,
-        requestKey: randomBytes(24).toString("base64url"),
+        requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
         protocolVersion: 1,
         credentialKeyVersion: credential.keyVersion,
         scope: "ACCOUNT_STATE_CHANGE",
@@ -515,7 +515,7 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     await page.waitForURL((url) => url.pathname === "/login/verify" && url.searchParams.get("ceremony") === ceremonyId);
     const verificationMessage = await database.emailOutboxMessage.findFirst({
       where: {
-        idempotencyKey: "security-ceremony:" + ceremonyId,
+        idempotencyKey: "security-ceremony:" + hashRecoveryRequestKey(ceremonyId),
         recipientEmail: fixture.user.email,
         kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
       },

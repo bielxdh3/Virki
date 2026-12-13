@@ -936,7 +936,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       code = await freshTotpCode(totp.secret, factor.lastUsedStep);
     } else {
       const emailProof = await database.emailOutboxMessage.findFirst({ where: {
-        recipientEmail: email, idempotencyKey: `security-ceremony:${ceremony}`,
+        recipientEmail: email, idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremony)}`,
         kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
       }, select: { payload: true } });
       expect(emailProof, "real login must issue an email MFA challenge").not.toBeNull();
@@ -1128,7 +1128,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const elevationKey = await verify.locator('input[name="requestKey"]').inputValue();
     const elevationMessage = await database.emailOutboxMessage.findFirst({ where: {
       recipientEmail: reviewer.email, kind: "ADMIN_EMAIL_VERIFICATION",
-      idempotencyKey: `admin-elevation:${elevationKey}`
+      idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(elevationKey)}`
     }, select: { payload: true } });
     expect(elevationMessage, "separate Hub reviewer must complete a real scoped OTP elevation").not.toBeNull();
     const elevationCode = decryptEmailPayload(elevationMessage!.payload).code;

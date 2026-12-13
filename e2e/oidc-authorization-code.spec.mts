@@ -7,6 +7,7 @@ import { TLSSocket } from "node:tls";
 import { getDeviceCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { hashOidcIdentifier } from "@virki/auth/oidc-secrets";
+import { hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
@@ -139,12 +140,23 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       return url;
     };
 
+    const readExpectedPairwiseSubjectHash = async (accountId: string, clientId: string): Promise<string> => {
+      const connection = await prisma.projectConnection.findUnique({ where: { clientId }, select: { id: true } });
+      if (!connection) throw new Error("OIDC E2E project connection is unavailable.");
+      const mapping = await prisma.oidcPairwiseSubject.findUnique({
+        where: { userId_connectionId: { userId: accountId, connectionId: connection.id } },
+        select: { subjectHash: true }
+      });
+      if (!mapping) throw new Error("OIDC E2E persisted pairwise subject is unavailable.");
+      return mapping.subjectHash;
+    };
+
     const exchangeAndVerify = async (input: {
       authorizationCode: string;
       verifier: string;
       requestNonce: string;
       clientId?: string;
-      expectedSubject: string;
+      accountId: string;
       expectedEmail: string;
       expectedAcr: string;
       requestStartedAtMs?: number;
@@ -194,8 +206,11 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       )).toBe(true);
 
       const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+      const expectedSubjectHash = await readExpectedPairwiseSubjectHash(input.accountId, expectedClientId);
+      if (typeof claims.sub !== "string") throw new Error("OIDC ID token subject is invalid.");
       expect(claims.iss).toBe(portalUrl);
-      expect(claims.sub).toBe(input.expectedSubject);
+      expect(claims.sub).not.toBe(input.accountId);
+      expect(hashOidcIdentifier(claims.sub)).toBe(expectedSubjectHash);
       expect(audience).toContain(expectedClientId);
       expect(claims.nonce).toBe(input.requestNonce);
       expect(typeof claims.exp === "number" && claims.exp > Math.floor(Date.now() / 1_000)).toBe(true);
@@ -222,7 +237,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       });
       expect(userinfoResponse.status).toBe(200);
       const userinfo = parseJsonObject(userinfoResponse.body, "OIDC UserInfo response is invalid.");
-      expect(userinfo.sub).toBe(input.expectedSubject);
+      expect(userinfo.sub).toBe(claims.sub);
       expect(userinfo.email).toBe(input.expectedEmail);
       expect(userinfo.email_verified).toBe(true);
       return { tokenForm, clientAuthorization, accessToken, claims, userinfo };
@@ -234,7 +249,6 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       clientId?: string;
       expectedAcr: string;
       extraParameters?: Record<string, string>;
-      expectedSubject?: string;
       expectedEmail?: string;
       requiresMfa?: boolean;
       forceLogin?: boolean;
@@ -259,7 +273,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
         verifier,
         requestNonce,
         clientId: input.clientId,
-        expectedSubject: input.expectedSubject ?? input.account.id,
+        accountId: input.account.id,
         expectedEmail: input.expectedEmail ?? input.account.email,
         expectedAcr: input.expectedAcr,
         requestStartedAtMs,
@@ -315,7 +329,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       authorizationCode,
       verifier: codeVerifier,
       requestNonce: nonce,
-      expectedSubject: fixture.user.id,
+      accountId: fixture.user.id,
       expectedEmail: fixture.user.email,
       expectedAcr: "urn:virki:loa:1",
       requestStartedAtMs: Date.now() - 30_000
@@ -370,20 +384,22 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     const wrongVerifierBody = parseJsonObject(wrongVerifierResponse.body, "OIDC PKCE rejection response is invalid.");
     expect(wrongVerifierBody.error === "invalid_grant").toBe(true);
 
-    await runAuthorizationFlow({
+    const promptLoginToken = await runAuthorizationFlow({
       page,
       account: fixture.user,
       expectedAcr: "urn:virki:loa:2",
       requiresMfa: true,
       extraParameters: { prompt: "login" }
     });
-    await runAuthorizationFlow({
+    expect(promptLoginToken.claims.sub).toBe(initialToken.claims.sub);
+    const maxAgeToken = await runAuthorizationFlow({
       page,
       account: fixture.user,
       expectedAcr: "urn:virki:loa:2",
       requiresMfa: true,
       extraParameters: { max_age: "0" }
     });
+    expect(maxAgeToken.claims.sub).toBe(initialToken.claims.sub);
 
     await context.addCookies([{
       name: deviceCookieName,
@@ -397,13 +413,12 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       page,
       account: fixture.accountSwitchUser,
       expectedAcr: "urn:virki:loa:2",
-      expectedSubject: fixture.accountSwitchUser.id,
       expectedEmail: fixture.accountSwitchUser.email,
       requiresMfa: true,
       extraParameters: { prompt: "login" }
     });
-    expect(switchedAccountToken.claims.sub).not.toBe(fixture.user.id);
-    expect(switchedAccountToken.userinfo.sub).not.toBe(fixture.user.id);
+    expect(switchedAccountToken.claims.sub).not.toBe(initialToken.claims.sub);
+    expect(switchedAccountToken.userinfo.sub).not.toBe(initialToken.claims.sub);
 
     weakerSessionContext = await browser.newContext();
     await weakerSessionContext.addCookies([{
@@ -433,7 +448,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       authorizationCode: voluntaryCode,
       verifier: weakerVerifier,
       requestNonce: weakerNonce,
-      expectedSubject: fixture.user.id,
+      accountId: fixture.user.id,
       expectedEmail: fixture.user.email,
       expectedAcr: "urn:virki:loa:1",
       requestStartedAtMs: weakerRequestStartedAtMs
@@ -511,7 +526,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const requestKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
     const challengeMessage = await prisma.emailOutboxMessage.findFirst({
-      where: { idempotencyKey: `admin-elevation:${requestKey}`, recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" },
+      where: { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}`, recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" },
       select: { payload: true }
     });
     if (!challengeMessage) throw new Error("E2E reviewer elevation challenge is unavailable.");
@@ -558,7 +573,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
       expectedAcr: "urn:virki:loa:1",
       extraParameters: { client_id: lifecycleConnection.clientId }
     });
-    expect(grantedToken.claims.sub).toBe(fixture.user.id);
+    expect(grantedToken.claims.sub).not.toBe(initialToken.claims.sub);
 
     const revokeForm = adminPage.locator(`form:has(input[name="grantId"][value="${granted.id}"])`);
     await expect(revokeForm).toBeVisible();
@@ -865,7 +880,7 @@ async function completePortalEmailVerification(
   await page.waitForURL((url) => url.pathname === "/login/verify" && url.searchParams.get("ceremony") === ceremonyId, { timeout: 15_000 });
   const message = await prisma.emailOutboxMessage.findFirst({
     where: {
-      idempotencyKey: `security-ceremony:${ceremonyId}`,
+      idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremonyId)}`,
       recipientEmail: account.email,
       kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
     },
