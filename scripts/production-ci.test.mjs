@@ -496,6 +496,46 @@ test("PR runtime smoke builds and supplies the exact-revision migrator fixture",
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
 });
 
+test("main production runtime smoke receives the migrator image built for its exact revision", () => {
+  const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
+  const build = publisher.indexOf("name: Build production and migrator images");
+  const smoke = publisher.indexOf("name: Production runtime smoke");
+  assert.ok(build >= 0 && smoke > build,
+    "the main production job must build both images before the runtime smoke");
+  const smokeStep = publisher.slice(smoke).split("\n      - name:")[0];
+  assert.match(smokeStep, /VIRKI_RUNTIME_IMAGE: virki-production-ci:\$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_BUILD_ARCH: \$\{\{ matrix\.arch \}\}/u);
+  assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /^ {8}run: node scripts\/production-runtime-smoke\.mjs$/mu);
+  const revision = "0123456789abcdef0123456789abcdef01234567";
+  const runSmoke = (step) => {
+    const envBlock = step.match(/^ {8}env:\r?\n([\s\S]*?)^ {8}run:/mu)?.[1] ?? "";
+    const configured = Object.fromEntries([...envBlock.matchAll(/^ {10}([A-Z_]+): (.+)$/gmu)]
+      .map((match) => [match[1], match[2]
+        .replaceAll("${{ github.sha }}", revision)
+        .replaceAll("${{ matrix.arch }}", "arm64")]));
+    const childEnv = { ...process.env, ...configured, VIRKI_BUILD_ARCH: "arm64",
+      VIRKI_BUILD_REVISION: revision, GITHUB_ACTIONS: "false" };
+    if (!Object.hasOwn(configured, "VIRKI_MIGRATOR_IMAGE")) delete childEnv.VIRKI_MIGRATOR_IMAGE;
+    return spawnSync(process.execPath, [path.join(repositoryRoot,
+      "scripts", "production-runtime-smoke.mjs")], { cwd: repositoryRoot, env: childEnv, encoding: "utf8" });
+  };
+
+  const configuredSmoke = runSmoke(smokeStep);
+  assert.equal(configuredSmoke.status, 1);
+  assert.match(configuredSmoke.stderr, /Disposable Docker session refused:/u,
+    "the actual smoke must pass its exact-image guard before the local runner safety refusal");
+  assert.doesNotMatch(configuredSmoke.stderr, /requires the exact-revision migrator image/u);
+
+  const withoutMigrator = smokeStep.replace(
+    /^ {10}VIRKI_MIGRATOR_IMAGE:.*\r?\n/mu, "");
+  const brokenSmoke = runSmoke(withoutMigrator);
+  assert.equal(brokenSmoke.status, 1);
+  assert.match(brokenSmoke.stderr, /Runtime smoke requires the exact-revision migrator image\./u,
+    "omitting the main-job image must reproduce the failed hosted smoke precondition");
+});
+
 test("main-push image attestations bind both published digests to the exact hosted workflow", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   assert.ok(publicationNeedsAreSafe(workflow));
