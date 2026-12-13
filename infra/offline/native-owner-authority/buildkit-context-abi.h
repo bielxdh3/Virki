@@ -313,8 +313,16 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
       e->type = VIRKI_ABI_REG;
       e->size = (uint64_t)st.st_size;
 
-      int fd = open(full, O_RDONLY | O_CLOEXEC);
+      int fd = open(full, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
       if (fd < 0) {
+        free_entry_names(names, name_count);
+        return false;
+      }
+      struct stat opened;
+      if (fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) ||
+          opened.st_dev != st.st_dev || opened.st_ino != st.st_ino ||
+          opened.st_mode != st.st_mode || opened.st_size != st.st_size) {
+        close(fd);
         free_entry_names(names, name_count);
         return false;
       }
@@ -325,8 +333,16 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
       while ((n = read(fd, buf, sizeof(buf))) > 0) {
         virki_abi_sha256_update(&fctx, buf, (size_t)n);
       }
+      struct stat after;
+      bool unchanged = fstat(fd, &after) == 0 &&
+          after.st_dev == opened.st_dev && after.st_ino == opened.st_ino &&
+          after.st_mode == opened.st_mode && after.st_size == opened.st_size &&
+          after.st_mtim.tv_sec == opened.st_mtim.tv_sec &&
+          after.st_mtim.tv_nsec == opened.st_mtim.tv_nsec &&
+          after.st_ctim.tv_sec == opened.st_ctim.tv_sec &&
+          after.st_ctim.tv_nsec == opened.st_ctim.tv_nsec;
       close(fd);
-      if (n < 0) {
+      if (n < 0 || !unchanged) {
         free_entry_names(names, name_count);
         return false;
       }

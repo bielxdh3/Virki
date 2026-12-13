@@ -416,10 +416,10 @@ async function seed(options: { userId?: string; totpSecret?: string; origin?: st
 }
 
 async function establishPasswordAcrConsent(fixture: { userId: string; clientId: string }, client: ReturnType<typeof browser>) {
-  const passwordOnly = await createSession(fixture.userId);
-  const authenticatedMethods = (await getSessionByToken(passwordOnly.token))?.authenticationMethods;
+  const singleFactorSession = await createSession(fixture.userId);
+  const authenticatedMethods = (await getSessionByToken(singleFactorSession.token))?.authenticationMethods;
   assert.deepEqual(authenticatedMethods, ["pwd"]);
-  client.setSession(passwordOnly.token);
+  client.setSession(singleFactorSession.token);
 
   const request = {
     acr_values: "urn:virki:loa:1 urn:virki:loa:2",
@@ -445,7 +445,7 @@ async function establishPasswordAcrConsent(fixture: { userId: string; clientId: 
     clientIdHash: hashOidcIdentifier(fixture.clientId)
   } });
   assert.equal(grantCount, 1, "the provider must retain consent for the same account and client");
-  return { passwordOnly, authenticatedMethods, request };
+  return { singleFactorSession, authenticatedMethods, request };
 }
 
 async function startConsentWithPreviousGrant(fixture: { userId: string; clientId: string }) {
@@ -720,10 +720,10 @@ test("actual provider returns the achieved ACR after prompt-login for voluntary 
 test("actual provider enforces essential MFA ACR before reusing a password session and consent", integrationOptions, async () => {
   const fixture = await seed();
   const client = browser();
-  const passwordOnly = await createSession(fixture.userId);
-  const authenticatedMethods = (await getSessionByToken(passwordOnly.token))?.authenticationMethods;
+  const singleFactorSession = await createSession(fixture.userId);
+  const authenticatedMethods = (await getSessionByToken(singleFactorSession.token))?.authenticationMethods;
   assert.deepEqual(authenticatedMethods, ["pwd"]);
-  client.setSession(passwordOnly.token);
+  client.setSession(singleFactorSession.token);
 
   const consentedRequest = {
     acr_values: "urn:virki:loa:1 urn:virki:loa:2",
@@ -960,9 +960,9 @@ test("actual provider does not downgrade an essential ACR2 request on an existin
   assert.equal(login.pathname, "/login", "an unsatisfied essential ACR may request a stronger authentication ceremony");
   assert.equal(login.searchParams.get("reauth"), "1");
 
-  const passwordOnly = await createSession(fixture.userId);
-  assert.deepEqual((await getSessionByToken(passwordOnly.token))?.authenticationMethods, ["pwd"]);
-  client.setSession(passwordOnly.token);
+  const singleFactorSession = await createSession(fixture.userId);
+  assert.deepEqual((await getSessionByToken(singleFactorSession.token))?.authenticationMethods, ["pwd"]);
+  client.setSession(singleFactorSession.token);
   const result = await client.follow(new URL(login.searchParams.get("returnTo")!, origin).href);
   assert.equal(result.pathname, "/callback");
   assert.equal(result.searchParams.get("error"), "access_denied", "a fresh password-only session still cannot satisfy essential ACR2");

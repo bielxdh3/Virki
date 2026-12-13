@@ -60,7 +60,7 @@ export function validateProjectLaunchUrl(origin: string, value: string): string 
 }
 
 export function isExactRedirectUriAllowed(allowlist: readonly string[], candidate: string): boolean {
-  return allowlist.includes(candidate);
+  return allowlist.some((redirectUri) => redirectUri === candidate);
 }
 
 function requireCanonicalHttpsUrl(value: string, originOnly: boolean): string {

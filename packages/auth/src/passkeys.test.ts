@@ -253,8 +253,8 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
   const email = "rotated-verifier@integration.invalid";
   const oldPassword = "previous-password-verified-by-argon2";
   const newPassword = "unrelated-replacement-password";
-  const originalHash = await hashPassword(oldPassword);
-  const rotatedHash = await hashPassword(newPassword);
+  const originalHash = "$argon2id$v=19$m=65536,t=3,p=1$dmlya2ktdGVzdC1zYWx0LTAwMQ$uGKgtIg2zofX//5kRG09Xay1VBo11mEMISzDOqZnBjA";
+  const rotatedHash = "$argon2id$v=19$m=65536,t=3,p=1$dmlya2ktdGVzdC1zYWx0LTAwMg$j6bZ0W5WrLhNUbjwPUgdULlCV25JcQxtHRFl+XTmLkQ";
   const actor = { id: "rotating-user", email, displayName: "Rotation", role: "USER" as const, isActive: true, accountStatus: "ACTIVE" as const };
   let userReads = 0;
   let credentialReads = 0;

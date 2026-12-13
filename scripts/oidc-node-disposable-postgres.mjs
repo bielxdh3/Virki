@@ -213,8 +213,8 @@ try {
     }
   });
   if (test.error || test.status !== 0) throw new Error("OIDC PostgreSQL integration test failed.");
-} catch (error) {
-  console.error(error instanceof Error ? error.message : "Disposable PostgreSQL runner failed.");
+} catch {
+  console.error("Disposable PostgreSQL runner failed; diagnostic details withheld.");
   process.exitCode = 1;
 } finally {
   cleanup();

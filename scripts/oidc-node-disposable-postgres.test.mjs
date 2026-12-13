@@ -39,10 +39,7 @@ test('disposable PG runner finds its own installed tsx before invoking Docker', 
     });
     assert.equal(run.error, undefined, 'The isolated subprocess itself must run');
     assert.equal(run.status, 1, 'Unadmitted engine must stop before any DB mutation');
-    assert.match(run.stderr, /Disposable Docker session refused:/u);
-    if (process.platform === 'win32') {
-      assert.match(run.stderr, /Windows Docker Desktop validation requires amd64/u);
-    }
+    assert.match(run.stderr, /Disposable PostgreSQL runner failed; diagnostic details withheld\./u);
     assert.doesNotMatch(run.stderr, /tsx from Virki/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -247,6 +244,9 @@ test('OIDC runner cleanup distinguishes auto-removed containers from denied or u
     writeFileSync(mockDocker, `
       import { appendFileSync } from 'node:fs';
       export function createAdmittedOidcDockerClient() {
+        if (process.env.VIRKI_FAKE_CLEANUP_SCENARIO === 'diagnostic-error') {
+          throw new Error(process.env.VIRKI_FAKE_DIAGNOSTIC_TEXT);
+        }
         let owner = null, name, removed = false, inspectCount = 0;
         const cid = 'a'.repeat(64);
         const otherCid = 'b'.repeat(64);
@@ -296,6 +296,7 @@ test('OIDC runner cleanup distinguishes auto-removed containers from denied or u
       }
     `);
     for (const [scenario, expected, expectedRemoval] of [
+      ['diagnostic-error', 1, false],
       ['absent', 0, false],
       ['denied', 1, false],
       ['timeout', 1, false],
@@ -318,12 +319,18 @@ test('OIDC runner cleanup distinguishes auto-removed containers from denied or u
         env: {
           ...process.env, VIRKI_OIDC_TSX_PATH: tsx,
           VIRKI_FAKE_CLEANUP_SCENARIO: scenario, VIRKI_FAKE_DOCKER_LOG: log,
+          VIRKI_FAKE_DIAGNOSTIC_TEXT: 'ERROR_TEXT_SENTINEL_FOR_REDACTION',
           VIRKI_OIDC_PG_TRANSPORT: 'portable-native',
           DOCKER_HOST: 'tcp://production.example:2376', DOCKER_CONTEXT: 'production'
         }
       });
       assert.equal(run.error, undefined, scenario + ': isolated runner must complete');
       assert.equal(run.status, expected, scenario + ': no false green after uncertain cleanup');
+      if (scenario === 'diagnostic-error') {
+        assert.doesNotMatch(run.stdout + run.stderr, /ERROR_TEXT_SENTINEL_FOR_REDACTION/u,
+          'runner diagnostics must not print untrusted error messages');
+        continue;
+      }
       const calls = readFileSync(log, 'utf8').trim().split(/\r?\n/u).map(JSON.parse);
       // The Docker CLI receives random disposable PostgreSQL credentials, but
       // the runner's failure diagnostic must never print them. This protects

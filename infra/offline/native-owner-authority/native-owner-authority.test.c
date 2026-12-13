@@ -130,14 +130,14 @@ static void test_nested_depth_first_traversal_matches_go(void) {
   int fd = open(file_ax, O_WRONLY | O_CREAT | O_EXCL, 0644);
   assert(fd >= 0);
   assert(write(fd, data_x, sizeof(data_x) - 1) == (ssize_t)(sizeof(data_x) - 1));
+  assert(fchmod(fd, 0644) == 0);
   close(fd);
-  assert(chmod(file_ax, 0644) == 0);
 
   fd = open(file_ab, O_WRONLY | O_CREAT | O_EXCL, 0644);
   assert(fd >= 0);
   assert(write(fd, data_ab, sizeof(data_ab) - 1) == (ssize_t)(sizeof(data_ab) - 1));
+  assert(fchmod(fd, 0644) == 0);
   close(fd);
-  assert(chmod(file_ab, 0644) == 0);
 
   virki_buildkit_local_context_observation_t obs;
   assert(virki_observe_local_context_v2(root, "source", &obs));
