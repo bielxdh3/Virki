@@ -5,7 +5,6 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { parseRecoveryStartMethod, recoveryMethodFromPolicy, recoveryPolicyFromMethod, RECOVERY_RESTART_METHOD_SUFFIX } from "./recovery-method-selection";
 import { RecoveryRequestForm, truncateRecoveryComment, type RecoveryRequestMethod } from "./recovery-request-form";
-import { RecoveryCompletionForm } from "./recovery-completion-form";
 
 function renderForm(availableMethods: RecoveryRequestMethod[], hasOtherActiveAdmin: boolean, initialMethod?: RecoveryRequestMethod, hasExistingBrowserRecovery = false): string {
   const original = Object.getOwnPropertyDescriptor(globalThis, "React");
@@ -27,7 +26,8 @@ function renderForm(availableMethods: RecoveryRequestMethod[], hasOtherActiveAdm
   }
 }
 
-function renderCompletionForm(): string {
+async function renderCompletionForm(): Promise<string> {
+  const { RecoveryCompletionForm } = await import("./recovery-completion-form");
   const original = Object.getOwnPropertyDescriptor(globalThis, "React");
   Object.defineProperty(globalThis, "React", { configurable: true, value: React });
   try {
@@ -53,6 +53,15 @@ test("normal password recovery offers all supported independent factor pairs wit
   assert.match(html, /name="email"/u);
   assert.doesNotMatch(html, /_ADMIN|name="comment"/u);
   assert.match(html, /disabled=""/u, "the submit button requires an explicit method choice");
+});
+
+test("recovery method group name includes one-factor recovery codes", () => {
+  const html = renderForm(["RECOVERY_CODE", "PASSKEY_EMAIL"], false);
+  const group = html.match(/<fieldset>[\s\S]*?<\/fieldset>/u)?.[0] ?? "";
+
+  // A fieldset's legend supplies the accessible name for its native radio group.
+  assert.match(group, /<legend>Confirmar com um ou dois fatores<\/legend>/u);
+  assert.match(group, /<input type="radio"[^>]*name="method"[^>]*value="RECOVERY_CODE"/u);
 });
 
 test("ADMIN-assisted recovery requires an independent factor and never offers email-only approval", () => {
@@ -132,8 +141,8 @@ test("recovery method choices use stylesheet classes instead of CSP-blocked inli
   assert.doesNotMatch(html, /\sstyle=/u);
 });
 
-test("recovery completion waits for hydration and shares the cross-tab cookie mutation lock", () => {
-  const html = renderCompletionForm();
+test("recovery completion waits for hydration and shares the cross-tab cookie mutation lock", async () => {
+  const html = await renderCompletionForm();
   assert.match(html, /name="csrfToken" value="csrf-test"/u);
   assert.match(html, /name="requestId" value="recovery-request"/u);
   const submit = html.match(/<button\b[^>]*type="submit"[^>]*>/u)?.[0];
