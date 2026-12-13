@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createWriteStream } from "node:fs";
 import { cp, mkdtemp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -202,6 +202,7 @@ async function seedRepresentativeData() {
   await sourceClient.trustedDevice.create({
     data: {
       id: "backup-device",
+      deviceKeyHash: "backup-device-key-hash",
       userId: user.id,
       deviceIdHash: "backup-device-hash",
       status: "TRUSTED",
@@ -209,11 +210,13 @@ async function seedRepresentativeData() {
       strongVerifiedAt: new Date(),
     },
   });
+  const ceremonyId = "backup-device-challenge-ceremony";
   await sourceClient.deviceChallenge.create({
     data: {
       id: "backup-device-challenge",
       userId: user.id,
-      ceremonyId: "backup-device-challenge-ceremony",
+      ceremonyIdHash: createHash("sha256").update(ceremonyId, "utf8").digest("hex"),
+      ceremonyIdCiphertext: "encrypted-backup-device-challenge-ceremony",
       deviceIdHash: "backup-device-challenge-device-hash",
       emailAddressHash: "backup-device-challenge-email-hash",
       codeHash: "backup-device-challenge-code-hash",

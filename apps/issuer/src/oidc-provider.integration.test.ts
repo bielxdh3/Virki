@@ -6,13 +6,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { createTestUser, integrationOptions } from "../../../packages/auth/src/integration-fixtures";
-import { encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
+import { decryptOidcPayload, encryptOidcClientSecret, encryptOidcPayload, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
 import { revokeUserOidcArtifactsInTransaction } from "@virki/auth/security";
 import { prisma } from "@virki/database";
 import Provider from "oidc-provider";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS } from "./authorization-policy";
 import { OIDC_PROVIDER_SECURITY_CONFIGURATION } from "./provider-security-config";
+import { createPairwiseIdentifier, PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION, type PairwiseSubjectDatabase } from "./pairwise-subject";
 import { issuerCorsResponsePolicyMiddleware } from "./http-security";
 
 let server: Server;
@@ -22,6 +23,7 @@ const redirectUri = "https://project.integration.invalid/callback";
 const clientSecret = randomBytes(24).toString("base64url");
 const verifier = randomBytes(32).toString("base64url");
 const challenge = createHash("sha256").update(verifier).digest("base64url");
+const clientSubjectTypeOverrides = new Map<string, "public" | "pairwise">();
 
 before(async () => {
   if (integrationOptions.skip) return;
@@ -31,7 +33,19 @@ before(async () => {
   const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
   provider = new Provider(origin, {
     ...OIDC_DISCOVERY_CONFIGURATION,
-    adapter: (model) => new PrismaOidcAdapter(model),
+    subjectTypes: ["public", "pairwise"],
+    adapter: (model) => {
+      const adapter = new PrismaOidcAdapter(model);
+      if (model !== "Client") return adapter;
+      return {
+        find: async (clientId: string) => {
+          const client = await adapter.find(clientId);
+          const subjectType = clientSubjectTypeOverrides.get(clientId);
+          return client && subjectType ? { ...client, subject_type: subjectType } : client;
+        }
+      } as never;
+    },
+    pairwiseIdentifier: createPairwiseIdentifier(prisma as unknown as PairwiseSubjectDatabase),
     clientBasedCORS: OIDC_PROVIDER_SECURITY_CONFIGURATION.clientBasedCORS,
     clients: [],
     clientDefaults: { grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "client_secret_basic", id_token_signed_response_alg: "ES256" },
@@ -82,7 +96,7 @@ async function exchange(clientId: string, code: string, codeVerifier: string | n
     headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}` },
     body
   });
-  const json = (await response.json()) as { access_token?: string; error?: string };
+  const json = (await response.json()) as { access_token?: string; id_token?: string; error?: string };
   return { status: response.status, json };
 }
 
@@ -90,6 +104,15 @@ const userinfo = (accessToken: string, requestOrigin?: string) => fetch(`${origi
   headers: { authorization: `Bearer ${accessToken}`, ...(requestOrigin ? { Origin: requestOrigin } : {}) }
 });
 const purge = (userId: string) => prisma.$transaction((transaction) => revokeUserOidcArtifactsInTransaction(transaction, userId));
+
+async function restorePreTransitionAccessTokenPayload(accessToken: string) {
+  const where = { model_idHash: { model: "AccessToken", idHash: hashOidcIdentifier(accessToken) } };
+  const artifact = await prisma.oidcArtifact.findUnique({ where, select: { payloadCiphertext: true } });
+  assert.ok(artifact, "the issued access token is persisted before the transition");
+  const payload = JSON.parse(decryptOidcPayload(artifact.payloadCiphertext)) as { extra?: Record<string, unknown> };
+  if (payload.extra) delete payload.extra[PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION];
+  await prisma.oidcArtifact.update({ where, data: { payloadCiphertext: encryptOidcPayload(JSON.stringify(payload)) } });
+}
 
 test("production-equivalent discovery advertises only authorization_code and code", integrationOptions, async () => {
   const response = await fetch(`${origin}/.well-known/openid-configuration`);
@@ -133,7 +156,9 @@ test("positive control: registered client CORS allows only its redirect origin a
   assert.equal(me.status, 200);
   assert.equal(me.headers.get("access-control-allow-origin"), allowedOrigin);
   assert.equal(me.headers.get("access-control-allow-credentials"), null);
-  assert.equal(((await me.json()) as { sub: string }).sub, seeded.userId);
+  const userInfo = await me.json() as { sub?: string };
+  assert.ok(userInfo.sub);
+  assert.notEqual(userInfo.sub, seeded.userId, "pairwise clients must not receive the internal account ID");
 
   const attackerOrigin = "https://attacker.example";
   const denied = await userinfo(result.json.access_token, attackerOrigin);
@@ -153,6 +178,53 @@ test("positive control: registered client CORS allows only its redirect origin a
   assert.equal(invalid.status, 401);
   assert.equal(invalid.headers.get("access-control-allow-origin"), null);
   assert.equal(invalid.headers.get("access-control-allow-credentials"), null);
+});
+
+test("UserInfo preserves the signed subject for a valid token issued before the pairwise transition", integrationOptions, async () => {
+  const seeded = await seed();
+  clientSubjectTypeOverrides.set(seeded.clientId, "public");
+  try {
+    const { code } = await issueCode(seeded);
+    const legacyPair = await exchange(seeded.clientId, code);
+    assert.equal(legacyPair.status, 200);
+    assert.ok(legacyPair.json.access_token);
+    assert.ok(legacyPair.json.id_token);
+    const legacyClient = await provider.Client.find(seeded.clientId);
+    assert.ok(legacyClient);
+    const { payload: legacyClaims } = await provider.IdToken.validate(legacyPair.json.id_token, legacyClient) as { payload: { sub?: string } };
+    assert.equal(legacyClaims.sub, seeded.userId, "the pre-transition ID Token carries the public subject");
+
+    clientSubjectTypeOverrides.delete(seeded.clientId);
+    // The encrypted row shape reflects an Access Token persisted before this adapter added the pairwise-version marker.
+    await restorePreTransitionAccessTokenPayload(legacyPair.json.access_token);
+    const legacyUserInfo = await userinfo(legacyPair.json.access_token);
+    assert.equal(legacyUserInfo.status, 200);
+    assert.equal((await legacyUserInfo.json() as { sub?: string }).sub, legacyClaims.sub,
+      "a still-valid pre-transition access token must keep UserInfo bound to its signed ID Token subject");
+    await prisma.oidcArtifact.update({
+      where: { model_idHash: { model: "AccessToken", idHash: hashOidcIdentifier(legacyPair.json.access_token) } },
+      data: { expiresAt: new Date(Date.now() - 1_000) }
+    });
+    assert.equal((await userinfo(legacyPair.json.access_token)).status, 401,
+      "legacy subject compatibility must end when the stored access token expires");
+
+    const { code: freshCode } = await issueCode(seeded);
+    const freshPair = await exchange(seeded.clientId, freshCode);
+    assert.equal(freshPair.status, 200);
+    assert.ok(freshPair.json.access_token);
+    assert.ok(freshPair.json.id_token);
+    const freshClient = await provider.Client.find(seeded.clientId);
+    assert.ok(freshClient);
+    const { payload: freshClaims } = await provider.IdToken.validate(freshPair.json.id_token, freshClient) as { payload: { sub?: string } };
+    assert.ok(freshClaims.sub);
+    assert.notEqual(freshClaims.sub, seeded.userId, "fresh pairwise ID Tokens must not expose the internal account ID");
+    const freshUserInfo = await userinfo(freshPair.json.access_token);
+    assert.equal(freshUserInfo.status, 200);
+    assert.equal((await freshUserInfo.json() as { sub?: string }).sub, freshClaims.sub,
+      "fresh pairwise UserInfo must match the new ID Token subject");
+  } finally {
+    clientSubjectTypeOverrides.delete(seeded.clientId);
+  }
 });
 
 test("a redirect removed after authorization-code issuance cannot redeem the older code", integrationOptions, async () => {

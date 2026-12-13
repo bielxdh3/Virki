@@ -123,6 +123,7 @@ model User {
   sessions                 Session[]
   auditLogs                AuditLog[]
   projectGrants            UserProjectGrant[]
+  oidcPairwiseSubjects     OidcPairwiseSubject[]
   connectionsCreated       ProjectConnection[] @relation("ConnectionCreator")
   totpFactor               TotpFactor?
   recoveryCodes            RecoveryCode[]
@@ -231,6 +232,7 @@ model ProjectConnection {
   updatedAt            DateTime           @updatedAt
   createdBy            User?              @relation("ConnectionCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
   grants               UserProjectGrant[]
+  oidcPairwiseSubjects OidcPairwiseSubject[]
 
   @@index([enabled])
 }
@@ -248,6 +250,22 @@ model UserProjectGrant {
   @@unique([userId, connectionId])
   @@index([connectionId, revokedAt])
   @@index([userId, revokedAt])
+}
+
+model OidcPairwiseSubject {
+  id                String            @id @default(cuid())
+  userId            String
+  connectionId      String
+  subjectHash       String
+  subjectCiphertext String
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  user              User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connection        ProjectConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, connectionId])
+  @@unique([connectionId, subjectHash])
+  @@index([userId])
 }
 
 model OidcArtifact {
@@ -379,7 +397,8 @@ model RecoveryCode {
 model DeviceChallenge {
   id                String               @id @default(cuid())
   userId            String
-  ceremonyId        String               @unique
+  ceremonyIdHash    String               @unique
+  ceremonyIdCiphertext String
   deviceIdHash      String
   emailAddressHash  String
   codeHash          String
@@ -398,7 +417,7 @@ model DeviceChallenge {
 
 model TrustedDevice {
   id                String              @id @default(cuid())
-  deviceKey         String              @unique @default(cuid())
+  deviceKeyHash     String              @unique
   userId            String
   deviceIdHash      String
   label             String?
@@ -524,7 +543,7 @@ model AdministrativeRecoveryCode {
 
 model SecurityElevation {
   id                 String                  @id @default(cuid())
-  requestKey         String                  @unique
+  requestKeyHash     String                  @unique
   userId             String
   sessionId          String
   protocolVersion    Int

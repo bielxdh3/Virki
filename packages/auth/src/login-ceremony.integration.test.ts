@@ -15,6 +15,7 @@ import {
   generateRecoveryCode,
   getLoginCeremonyFailureStage,
   hashDeviceToken,
+  hashRecoveryRequestKey,
   hashRecoveryCode,
   LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT,
   LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT,
@@ -253,8 +254,7 @@ test("HTTP REGISTERED login preserves a password-only session for a remembered U
   const user = await createTestUser({ totpSecret: createTotpSecret(), label: "registered-remembered-user" });
   const now = new Date();
   const cookie = generateDeviceToken();
-  await prisma.trustedDevice.create({ data: {
-    userId: user.id, deviceIdHash: hashDeviceToken(cookie),
+  await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(cookie),
     strongVerifiedAt: new Date(now.getTime() - MINUTE),
     rememberedUntil: new Date(now.getTime() + DAY)
   } });
@@ -273,8 +273,7 @@ test("real PostgreSQL account lock crossing USER remembered-grant expiry require
   const beforeLock = new Date();
   const rememberedUntil = new Date(beforeLock.getTime() + 1_800);
   const cookie = generateDeviceToken();
-  await prisma.trustedDevice.create({ data: {
-    userId: user.id, deviceIdHash: hashDeviceToken(cookie),
+  await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(cookie),
     strongVerifiedAt: new Date(beforeLock.getTime() - MINUTE), rememberedUntil
   } });
   const blocker = startAccountLockHolder(user.id);
@@ -301,8 +300,7 @@ test("HTTP REGISTERED login still requires MFA for forced USER, ADMIN, and untru
   const totpSecret = createTotpSecret();
   const user = await createTestUser({ totpSecret, label: "registered-forced-user" });
   const cookie = generateDeviceToken();
-  await prisma.trustedDevice.create({ data: {
-    userId: user.id, deviceIdHash: hashDeviceToken(cookie),
+  await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(cookie),
     strongVerifiedAt: new Date(now.getTime() - MINUTE),
     rememberedUntil: new Date(now.getTime() + DAY)
   } });
@@ -329,8 +327,7 @@ test("HTTP REGISTERED login still requires MFA for forced USER, ADMIN, and untru
 
   const admin = await createTestUser({ role: "ADMIN", totpSecret, label: "registered-remembered-admin" });
   const adminCookie = generateDeviceToken();
-  await prisma.trustedDevice.create({ data: {
-    userId: admin.id, deviceIdHash: hashDeviceToken(adminCookie),
+  await prisma.trustedDevice.create({ data: { userId: admin.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(adminCookie),
     strongVerifiedAt: new Date(now.getTime() - MINUTE),
     rememberedUntil: new Date(now.getTime() + DAY)
   } });
@@ -439,7 +436,7 @@ test("an untrusted browser reuses its issued ceremony for 60 seconds and replace
   const afterWindow = ceremonyOf(await startLoginCeremony(user.id, withinWindow.deviceToken, "pt-BR", new Date(base.getTime() + 61_000), false, undefined, address));
   assert.equal(afterWindow.deviceToken, first.deviceToken, "a persisted untrusted-device cookie remains stable while its challenge is active");
   assert.notEqual(afterWindow.ceremonyId, first.ceremonyId, "the 60-second reuse limit still starts a fresh challenge");
-  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: first.ceremonyId } })).status, "REVOKED", "a fresh challenge revokes the older pending challenge for this device");
+  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(first.ceremonyId) } })).status, "REVOKED", "a fresh challenge revokes the older pending challenge for this device");
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, status: "PENDING" } }), 1);
   assert.equal(await countLoginMails(user.email), 2);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: sourceId } })).attempts, 2);
@@ -458,16 +455,16 @@ test("a revoked trusted-device cookie cannot reuse its old login challenge", int
   const pending = ceremonyOf(await startLoginCeremony(user.id, initial.deviceToken, "pt-BR", new Date(base.getTime() + 10_000), true));
   const trustedDevice = await prisma.trustedDevice.findUniqueOrThrow({
     where: { userId_deviceIdHash: { userId: user.id, deviceIdHash: hashDeviceToken(initial.deviceToken) } },
-    select: { deviceKey: true }
+    select: { id: true }
   });
 
-  await revokeTrustedDevice(user.id, trustedDevice.deviceKey);
+  await revokeTrustedDevice(user.id, { id: trustedDevice.id });
 
   const replacement = ceremonyOf(await startLoginCeremony(user.id, initial.deviceToken, "pt-BR", new Date(base.getTime() + 11_000), true));
   assert.notEqual(replacement.deviceToken, initial.deviceToken, "a revoked device token is replaced rather than treated as a reusable untrusted cookie");
   assert.equal(replacement.newDevice, true);
   assert.notEqual(replacement.ceremonyId, pending.ceremonyId);
-  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: pending.ceremonyId } })).status, "REVOKED");
+  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(pending.ceremonyId) } })).status, "REVOKED");
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({
     where: { userId_deviceIdHash: { userId: user.id, deviceIdHash: hashDeviceToken(initial.deviceToken) } },
     select: { status: true, revokedAt: true, rememberedUntil: true, strongVerifiedAt: true }
@@ -480,7 +477,7 @@ test("a trusted-device revoke racing a blocked login start cannot leave a challe
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "login-revoke-start-race" });
   const deviceToken = randomBytes(32).toString("base64url");
-  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) }, select: { deviceKey: true } });
+  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) }, select: { id: true } });
   const now = new Date();
   const holder = startAccountLockHolder(user.id);
   let starting: Promise<{ ok: true; value: LoginCeremonyStart } | { ok: false; error: unknown }> | null = null;
@@ -493,7 +490,7 @@ test("a trusted-device revoke racing a blocked login start cannot leave a challe
     starting = startLoginCeremony(user.id, deviceToken, "pt-BR", now, true, "USER")
       .then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error }));
     await waitForBlockedPostgresQuery(holder.pid(), "FOR UPDATE", 1, deadline);
-    revoking = revokeTrustedDevice(user.id, device.deviceKey)
+    revoking = revokeTrustedDevice(user.id, { id: device.id })
       .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
     await waitForLoginAndRevokeBlockedOnAccount(holder.pid(), deadline);
   } catch (error) {
@@ -512,7 +509,7 @@ test("a trusted-device revoke racing a blocked login start cannot leave a challe
   assert.equal(revokeOutcome.ok, true);
   if (!outcome.ok) assert.ok(outcome.error instanceof SecurityMutationError);
 
-  const revoked = await prisma.trustedDevice.findUniqueOrThrow({ where: { deviceKey: device.deviceKey }, select: { status: true } });
+  const revoked = await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id }, select: { status: true } });
   assert.equal(revoked.status, "REVOKED");
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken), status: { in: ["PENDING", "VERIFIED"] }, consumedAt: null } }), 0);
   // The login transaction entered the PostgreSQL queue first, so returning
@@ -525,8 +522,8 @@ test("a PostgreSQL revoke-first lock queue never returns an obsolete trusted-dev
   const user = await createTestUser({ totpSecret: createTotpSecret(), label: "login-revoke-first-order" });
   const deviceToken = randomBytes(32).toString("base64url");
   const device = await prisma.trustedDevice.create({
-    data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) },
-    select: { deviceKey: true }
+    data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) },
+    select: { id: true }
   });
   const now = new Date();
   const holder = startAccountLockHolder(user.id);
@@ -538,7 +535,7 @@ test("a PostgreSQL revoke-first lock queue never returns an obsolete trusted-dev
     await withinDeadline(holder.ready, 7_000, "revoke-first holder readiness");
     const deadline = Date.now() + 8_000;
     // The revoker MUST enter PostgreSQL's account-row lock queue first.
-    revoking = revokeTrustedDevice(user.id, device.deviceKey).then(
+    revoking = revokeTrustedDevice(user.id, { id: device.id }).then(
       () => ({ ok: true as const }),
       (error: unknown) => ({ ok: false as const, error })
     );
@@ -572,7 +569,7 @@ test("a PostgreSQL revoke-first lock queue never returns an obsolete trusted-dev
     assert.ok(start.error instanceof SecurityMutationError, "a serializable conflict must fail safely");
   }
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({
-    where: { deviceKey: device.deviceKey }, select: { status: true }
+    where: { id: device.id }, select: { status: true }
   })).status, "REVOKED");
   assert.equal(await prisma.deviceChallenge.count({
     where: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken),
@@ -586,7 +583,7 @@ test("a trusted-device revoke racing TOTP verification invalidates the blocked c
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "login-revoke-verify-race" });
   const deviceToken = randomBytes(32).toString("base64url");
-  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) }, select: { deviceKey: true } });
+  const device = await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) }, select: { id: true } });
   const now = new Date();
   const ceremony = ceremonyOf(await startLoginCeremony(user.id, deviceToken, "pt-BR", now, true, "USER"));
   const sessionsBefore = await prisma.session.count({ where: { userId: user.id } });
@@ -601,7 +598,7 @@ test("a trusted-device revoke racing TOTP verification invalidates the blocked c
     verification = verifyLoginTotpCode(ceremony.ceremonyId, totpAt(secret, now), deviceToken, now, "USER")
       .then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error }));
     await waitForBlockedPostgresQuery(holder.pid(), "FOR UPDATE", 1, deadline);
-    revoking = revokeTrustedDevice(user.id, device.deviceKey)
+    revoking = revokeTrustedDevice(user.id, { id: device.id })
       .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
     await waitForLoginAndRevokeBlockedOnAccount(holder.pid(), deadline);
   } catch (error) {
@@ -619,8 +616,8 @@ test("a trusted-device revoke racing TOTP verification invalidates the blocked c
   assert.equal(revokeOutcome.ok, true);
   if (!outcome.ok) assert.ok(outcome.error instanceof SecurityMutationError);
 
-  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { deviceKey: device.deviceKey }, select: { status: true } })).status, "REVOKED");
-  const finalChallenge = await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: ceremony.ceremonyId }, select: { status: true, consumedAt: true } });
+  assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id }, select: { status: true } })).status, "REVOKED");
+  const finalChallenge = await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony.ceremonyId) }, select: { status: true, consumedAt: true } });
   assert.equal(finalChallenge.status, "REVOKED");
   if (outcome.ok) {
     assert.notEqual(finalChallenge.consumedAt, null, "a verification serialized before revocation may finish and consume its challenge");
@@ -679,7 +676,7 @@ test("an emailed proof does not spend the recovery-code verification budget", in
 
   const ceremony = ceremonyOf(await startLoginCeremony(user.id, completed.deviceToken, "pt-BR", later, true));
   assert.equal(ceremony.factor, "TOTP");
-  const challenge = await prisma.deviceChallenge.findUnique({ where: { ceremonyId: ceremony.ceremonyId }, select: { status: true, emailVerifiedAt: true } });
+  const challenge = await prisma.deviceChallenge.findUnique({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony.ceremonyId) }, select: { status: true, emailVerifiedAt: true } });
   assert.equal(challenge?.status, "VERIFIED");
   assert.equal(challenge?.emailVerifiedAt, null);
 

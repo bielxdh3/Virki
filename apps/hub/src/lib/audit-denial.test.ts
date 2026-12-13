@@ -54,21 +54,23 @@ test("CSRF and role denial envelope contains verified pseudonyms and no request 
   } finally { prisma.auditLog.create = original; }
 });
 
-test("ADMIN MFA denial retains its typed reason and verified actor", async () => {
+test("ADMIN MFA denial stores its fixed reason and verified actor without private data", async () => {
   const original = prisma.auditLog.create;
-  const data: Record<string, unknown>[] = [];
-  prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => { data.push(input.data); return {}; }) as unknown as typeof original;
+  let row: Record<string, unknown> | undefined;
+  prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => { row = input.data; return {}; }) as unknown as typeof original;
   try {
-    await recordSecurityDenial(new Headers({ "x-virki-audit-request-id": "fa2eae8b-f949-4d35-b5f8-1c49b55e4c79" }), "admin-mfa", "mfa", {
-      id: "admin-session", createdAt: new Date(), expiresAt: new Date(), authenticationMethods: ["pwd"],
+    await recordSecurityDenial(new Headers({ host: "hub.example.invalid", "x-virki-audit-request-id": "fa2eae8b-f949-4d35-b5f8-1c49b55e4c79" }), "account-security", "mfa", {
+      id: "session-1", createdAt: new Date(), expiresAt: new Date(), authenticationMethods: ["pwd"],
       user: { id: "admin-1", role: "ADMIN", email: "admin@example.invalid", displayName: "Admin" }
     });
-    assert.equal(data.length, 1);
-    assert.equal(data[0].eventType, "SECURITY_PROOF_REJECTED");
-    assert.equal(data[0].reason, "mfa");
-    assert.equal(data[0].actorUserId, "admin-1");
-    assert.equal(data[0].actorRole, "ADMIN");
-  } finally { prisma.auditLog.create = original; }
+    assert.equal(row?.eventType, "SECURITY_PROOF_REJECTED");
+    assert.equal(row?.reason, "mfa");
+    assert.equal(row?.actorUserId, "admin-1");
+    assert.equal(row?.actorRole, "ADMIN");
+    assert.doesNotMatch(JSON.stringify(row), /admin@example|session-1/u);
+  } finally {
+    prisma.auditLog.create = original;
+  }
 });
 
 test("CSRF denial attribution requires a live session lookup and skips missing cookies", async () => {

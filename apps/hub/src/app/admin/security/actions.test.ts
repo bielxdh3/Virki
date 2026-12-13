@@ -253,6 +253,14 @@ test("email credential recovery UI requires fresh normal password, OTP and new p
   assert.match(controlsText, /emailComplete\.recoveryCodes/u);
 });
 
+test("active elevation revocation submits a database row ID and hashes stale legacy selectors", () => {
+  const revoke = functionNamed("revokeElevationAction");
+  assert.match(controlsText, /name="requestId" value=\{item\.id\}/u);
+  assert.doesNotMatch(controlsText, /name="requestKey" value=\{item\./u);
+  assert.match(revoke.getText(sourceFile), /requestKeyHash:\s*hashRecoveryRequestKey\(legacyRequestKey\)/u);
+  assert.match(revoke.getText(sourceFile), /\{\s*id:\s*requestId\s*\}/u);
+});
+
 test("credential setup UI asks for confirmation and gates one-time code dismissal", () => {
   assert.match(controlsText, /name="confirmPassword" type="password" autoComplete="new-password"/u);
   assert.match(controlsText, /complete\.status === "password-mismatch"/u);

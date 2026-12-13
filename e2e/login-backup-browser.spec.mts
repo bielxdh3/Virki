@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword, hashSessionToken } from "@virki/auth";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
-import { createTotpSecret, encryptTotpSecret, generateRecoveryCode, hashDeviceToken, hashRecoveryCode } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, generateRecoveryCode, hashDeviceToken, hashRecoveryCode, hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 
@@ -74,7 +74,7 @@ async function newPage(browser: Browser, role: Role): Promise<{ context: Browser
   }
 }
 
-async function passwordToTotp(page: Page, owner: Owner, role: Role): Promise<string> {
+async function startTotpLoginChallenge(page: Page, owner: Owner, role: Role): Promise<string> {
   const origin = role === "ADMIN" ? hub : portal;
   await page.goto(`${origin}/login`);
   await page.getByLabel("E-mail", { exact: true }).fill(owner.email);
@@ -150,7 +150,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     contexts.push(first.context);
     expect((await first.context.cookies(origin)).some((cookie) => cookie.name === sessionCookie)).toBe(false);
     expect((await first.context.cookies(origin)).some((cookie) => cookie.name === deviceCookie)).toBe(false);
-    const ceremony = await passwordToTotp(first.page, owner, role);
+    const ceremony = await startTotpLoginChallenge(first.page, owner, role);
     const browserDevice = (await first.context.cookies(origin)).find((cookie) => cookie.name === deviceCookie);
     expect(browserDevice, "the actual HTTPS password challenge must issue a device cookie").toBeDefined();
     expect(browserDevice).toMatchObject({ domain: new URL(origin).hostname, httpOnly: true, path: "/" });
@@ -158,7 +158,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     expect(await database.trustedDevice.count({ where: { userId: owner.id, deviceIdHash: browserDeviceHash } })).toBe(0);
     const verifyUrl = new URL(first.page.url());
     const initialChallenge = await database.deviceChallenge.findUniqueOrThrow({
-      where: { ceremonyId: ceremony },
+      where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony) },
       select: { userId: true, factorChoice: true, status: true, emailVerifiedAt: true, consumedAt: true }
     });
     expect(initialChallenge).toMatchObject({ userId: owner.id, factorChoice: "TOTP", status: "VERIFIED",
@@ -178,7 +178,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
       response.request().method() === "POST");
     await selectionForm.getByRole("button", { name: "Entrar com um código reserva" }).click();
     expect((await deniedSelection).status()).toBe(403);
-    expect((await database.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: ceremony } })).factorChoice).toBe("TOTP");
+    expect((await database.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony) } })).factorChoice).toBe("TOTP");
 
     await first.page.goto(verifyUrl.href);
     const switchResponse = first.page.waitForResponse((response) => response.url() === `${origin}/api/login/factor` &&
@@ -188,7 +188,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     await expect(first.page).toHaveURL((url) => url.origin === origin && url.pathname === "/login/verify" &&
       url.searchParams.get("ceremony") === ceremony && url.searchParams.get("factor") === "backup");
     await expect(first.page.getByText("Seu autenticador continuará ativo.", { exact: false })).toBeVisible();
-    expect((await database.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: ceremony } })).factorChoice).toBe("BACKUP");
+    expect((await database.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony) } })).factorChoice).toBe("BACKUP");
     // The server must retain BACKUP even when the client changes the query string to TOTP.
     const backupUrl = first.page.url();
     await first.page.goto(`${origin}/login/verify?ceremony=${encodeURIComponent(ceremony)}&factor=totp`);
@@ -254,7 +254,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     // A spent code must also fail a *new* ceremony on another new device.
     const replay = await newPage(browser, role);
     contexts.push(replay.context);
-    const replayCeremony = await passwordToTotp(replay.page, owner, role);
+    const replayCeremony = await startTotpLoginChallenge(replay.page, owner, role);
     expect(replayCeremony).not.toBe(ceremony);
     await replay.page.getByRole("button", { name: "Entrar com um código reserva" }).click();
     await expect(replay.page).toHaveURL((url) => url.pathname === "/login/verify" &&

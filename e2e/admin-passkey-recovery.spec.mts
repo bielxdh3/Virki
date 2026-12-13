@@ -6,7 +6,7 @@ import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
@@ -88,7 +88,7 @@ async function attachSession(context: BrowserContext, db: PrismaClient, actorId:
 
 async function latestCode(db: PrismaClient, email: string, kind: string, key?: string): Promise<string> {
   const message = await db.emailOutboxMessage.findFirst({
-    where: { recipientEmail: email, kind: kind as "ADMIN_EMAIL_VERIFICATION", ...(key ? { idempotencyKey: `admin-elevation:${key}` } : {}) },
+    where: { recipientEmail: email, kind: kind as "ADMIN_EMAIL_VERIFICATION", ...(key ? { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(key)}` } : {}) },
     orderBy: { createdAt: "desc" }, select: { payload: true }
   });
   const code = message && decryptEmailPayload(message.payload).code;

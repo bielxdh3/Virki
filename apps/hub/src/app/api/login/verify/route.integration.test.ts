@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { CSRF_FORM_FIELD_NAME, createCsrfToken } from "@virki/auth/csrf";
 import { getSessionByToken, SESSION_COOKIE_NAME } from "@virki/auth";
-import { createTotpSecret, DEVICE_COOKIE_NAME, generateRecoveryCode, hashDeviceToken, hashRecoveryCode, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
+import { createTotpSecret, DEVICE_COOKIE_NAME, generateRecoveryCode, hashDeviceToken, hashRecoveryCode, hashRecoveryRequestKey, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
 import { createTestUser, integrationOptions, queuedEmails } from "../../../../../../../packages/auth/src/integration-fixtures";
 import { POST } from "./route";
 import { POST as loginPost } from "../route";
@@ -16,7 +16,7 @@ type Ceremony = Extract<LoginCeremonyStart, { kind: "CEREMONY" }>;
 async function createTrustedTotpDevice(label: string) {
   const user = await createTestUser({ label, totpSecret: createTotpSecret() });
   const deviceToken = randomBytes(32).toString("base64url");
-  await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(deviceToken) } });
+  await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) } });
   return { user, deviceToken };
 }
 
@@ -94,7 +94,7 @@ test("trusted TOTP recovery email reopenings share the account quota across devi
     const recoveryCode = await createRecoveryCode(user.id);
     assert.ok(Buffer.byteLength(user.email.split("@")[0], "utf8") <= 64, "recovery fixture must have a valid SMTP local part");
     const secondDeviceToken = randomBytes(32).toString("base64url");
-    await prisma.trustedDevice.create({ data: { userId: user.id, deviceIdHash: hashDeviceToken(secondDeviceToken) } });
+    await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(secondDeviceToken) } });
     const baselineMails = (await queuedEmails(user.email)).length;
     const address = testSourceAddress();
     const base = new Date();

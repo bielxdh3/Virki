@@ -5,7 +5,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
@@ -325,7 +325,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const verificationForm = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
     await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
     const elevationKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
-    const elevationCode = await outboxCode(database, reviewer.email, "ADMIN_EMAIL_VERIFICATION", `admin-elevation:${elevationKey}`);
+    const elevationCode = await outboxCode(database, reviewer.email, "ADMIN_EMAIL_VERIFICATION", `admin-elevation:${hashRecoveryRequestKey(elevationKey)}`);
     await verificationForm.getByLabel("Código", { exact: true }).fill(elevationCode);
     await verificationForm.getByRole("button", { name: "Ativar elevação", exact: true }).click();
     await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
@@ -720,7 +720,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     const loginCeremony = new URL(freshPage.url()).searchParams.get("ceremony")!;
     const loginEmail = await database.emailOutboxMessage.findFirst({
       where: {
-        recipientEmail: replacementEmail, idempotencyKey: `security-ceremony:${loginCeremony}`,
+        recipientEmail: replacementEmail, idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(loginCeremony)}`,
         kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
       }, select: { payload: true }
     });

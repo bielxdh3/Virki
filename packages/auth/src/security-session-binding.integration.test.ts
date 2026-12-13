@@ -8,6 +8,7 @@ import {
   disableTotp,
   hashDeviceToken,
   hashRecoveryCode,
+  hashRecoveryRequestKey,
   regenerateRecoveryCodes,
   revokeTrustedDevice,
   SecurityMutationError,
@@ -159,7 +160,7 @@ test("real PG: trusted device revoke is session/role scoped and commits one succ
   const deviceIdHash = hashDeviceToken(randomBytes(32).toString("base64url"));
   const otherDeviceIdHash = hashDeviceToken(randomBytes(32).toString("base64url"));
   const device = await prisma.trustedDevice.create({
-    data: { userId: user.id, deviceKey, deviceIdHash }
+    data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(deviceKey), deviceIdHash }
   });
   const actingDeviceSession = await prisma.session.create({
     data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), deviceIdHash, expiresAt: new Date(Date.now() + 10 * 60_000) },
@@ -178,7 +179,7 @@ test("real PG: trusted device revoke is session/role scoped and commits one succ
     select: { id: true }
   });
   await assert.rejects(
-    revokeTrustedDevice(user.id, deviceKey, { ...session, role: "ADMIN" }),
+    revokeTrustedDevice(user.id, { legacyDeviceKey: deviceKey }, { ...session, role: "ADMIN" }),
     SecurityMutationError
   );
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id } })).status, "TRUSTED");
@@ -186,7 +187,7 @@ test("real PG: trusted device revoke is session/role scoped and commits one succ
   assert.equal(await prisma.session.count({
     where: { id: { in: [actingDeviceSession.id, siblingDeviceSession.id, unrelatedSession.id, legacySession.id] }, revokedAt: null }
   }), 4, "a failed mutation leaves every session active");
-  await revokeTrustedDevice(user.id, deviceKey, { id: actingDeviceSession.id, role: "USER" });
+  await revokeTrustedDevice(user.id, { legacyDeviceKey: deviceKey }, { id: actingDeviceSession.id, role: "USER" });
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id } })).status, "REVOKED");
   assert.equal(await audits(user.id, "TRUSTED_DEVICE_REVOKED"), 1);
   assert.equal(await prisma.session.count({ where: { id: { in: [actingDeviceSession.id, siblingDeviceSession.id] }, revokedAt: null } }), 0);
@@ -221,7 +222,7 @@ test("real PG: expired actor session rejects valid recovery rotation, factor dis
   assert.equal(recoveryHashes.length, issued.length);
   const deviceKey = randomBytes(32).toString("base64url");
   const device = await prisma.trustedDevice.create({
-    data: { userId: user.id, deviceKey, deviceIdHash: hashDeviceToken(randomBytes(32).toString("base64url")) }
+    data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(deviceKey), deviceIdHash: hashDeviceToken(randomBytes(32).toString("base64url")) }
   });
   await prisma.session.update({
     where: { id: session.id }, data: { expiresAt: new Date(Date.now() - 1_000) }
@@ -229,7 +230,7 @@ test("real PG: expired actor session rejects valid recovery rotation, factor dis
   const next = new Date(initial.getTime() + 31_000);
   await assert.rejects(regenerateRecoveryCodes(user.id, totpAt(enrollment.secret, next), next, session), SecurityMutationError);
   await assert.rejects(disableTotp(user.id, totpAt(enrollment.secret, next), next, session), SecurityMutationError);
-  await assert.rejects(revokeTrustedDevice(user.id, deviceKey, session), SecurityMutationError);
+  await assert.rejects(revokeTrustedDevice(user.id, { legacyDeviceKey: deviceKey }, session), SecurityMutationError);
   const afterHashes = (await prisma.recoveryCode.findMany({ where: { userId: user.id }, select: { codeHash: true } }))
     .map((code) => code.codeHash).sort();
   assert.deepEqual(afterHashes, recoveryHashes);

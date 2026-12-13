@@ -112,7 +112,9 @@ export async function regenerateRecoveryCodesAction(_state: AccountSecurityState
 export async function revokeTrustedDeviceAction(formData: FormData): Promise<void> {
   return withHubAuditRequest(async () => {
   const session = await requireAccountMutation(formData, "account-device-revoke");
-  try { await revokeTrustedDevice(session.user.id, read(formData, "deviceKey"), securityMutationSession(session)); }
+  const deviceId = read(formData, "deviceId");
+  const selector = deviceId ? { id: deviceId } : { legacyDeviceKey: read(formData, "deviceKey") };
+  try { await revokeTrustedDevice(session.user.id, selector, securityMutationSession(session)); }
   catch { await recordSecurityDenial(await headers(), "account-device-revoke", "rejected", session); redirect("/account/security?error=device"); }
   revalidatePath("/account/security");
   redirect("/account/security?status=device");

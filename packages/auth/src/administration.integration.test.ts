@@ -20,7 +20,7 @@ import {
 } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { cleanupInactiveAuthenticationDataInTransaction, cleanupInactiveSessions, hashAuditSessionReference, hashPassword, verifyPassword } from "./index";
-import { createTotpSecret, generateNumericCode, generateRecoveryCode, hashEmailAddress, hashRecoveryCode, hashSecurityCode, startLoginCeremony, verifyLoginEmailCode } from "./security";
+import { createTotpSecret, generateNumericCode, generateRecoveryCode, hashEmailAddress, hashRecoveryCode, hashRecoveryRequestKey, hashSecurityCode, startLoginCeremony, verifyLoginEmailCode } from "./security";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { boundedRaceWait, holdAdminUserRow, isExpectedRecoveryRaceRejection } from "./admin-credential-recovery-race-fixture";
 
@@ -131,7 +131,7 @@ async function seedAdministrativeRecoveryProofs(admin: Awaited<ReturnType<typeof
     userId, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY)
   } });
   const trusted = await prisma.trustedDevice.create({ data: {
-    userId, deviceIdHash: randomBytes(32).toString("hex"),
+    userId, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: randomBytes(32).toString("hex"),
     strongVerifiedAt: new Date(), rememberedUntil: new Date(Date.now() + DAY)
   } });
   const login = await startLoginCeremony(userId, undefined, LOCALE, new Date(), false, "ADMIN");
@@ -179,7 +179,7 @@ async function assertAdministrativeRecoveryRevocations(
   assert.ok(device.revokedAt);
   assert.equal(device.rememberedUntil, null);
   assert.equal(device.strongVerifiedAt, null);
-  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyId: before.login.ceremonyId } })).status, "REVOKED");
+  assert.equal((await prisma.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(before.login.ceremonyId) } })).status, "REVOKED");
   await assert.rejects(verifyLoginEmailCode(before.login.ceremonyId, before.loginCode, before.login.deviceToken, new Date(), "ADMIN"),
     "a previously emailed login proof cannot authorize a new session");
   assert.equal(await prisma.passkeyChallenge.count({ where: { id: before.passkey.id } }), 0,
@@ -237,7 +237,7 @@ test("a timed elevation lasts its full duration from activation, not from when t
   const code = await latestEmailCode(admin.email, "ADMIN_EMAIL_VERIFICATION");
   await verifySecurityElevation({ actor: admin.actor, sessionId: admin.sessionId, requestKey: started.requestKey, code, now: new Date(start.getTime() + 7 * MINUTE) });
 
-  const row = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: started.requestKey }, select: { status: true, expiresAt: true } });
+  const row = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) }, select: { status: true, expiresAt: true } });
   assert.equal(row.status, "ACTIVE");
   assert.equal(row.expiresAt.getTime(), start.getTime() + 22 * MINUTE);
   const auditEntries = await prisma.auditLog.findMany({
@@ -283,7 +283,7 @@ test("revoking a session's pending elevations invalidates the already-sent OTP a
   const code = await latestEmailCode(admin.email, "ADMIN_EMAIL_VERIFICATION");
   await revokeSecurityElevation(admin.actor, admin.sessionId, undefined, now);
   await revokeSecurityElevation(admin.actor, admin.sessionId, started.requestKey, now);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: started.requestKey } })).status, "REVOKED");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) } })).status, "REVOKED");
   await assert.rejects(verifySecurityElevation({ actor: admin.actor, sessionId: admin.sessionId, requestKey: started.requestKey, code, now }), AdministrationMutationError);
   assert.equal(await hasActiveSecurityElevation(admin.actor.id, admin.sessionId, "PROJECT_ACCESS_CHANGE", now), false);
 });
@@ -301,7 +301,7 @@ test("revoking a verified elevation after activation also cancels its active aut
   assert.equal(await hasActiveSecurityElevation(admin.actor.id, admin.sessionId, "PROJECT_ACCESS_CHANGE", now), true);
   await revokeSecurityElevation(admin.actor, admin.sessionId, started.requestKey, now);
   assert.equal(await hasActiveSecurityElevation(admin.actor.id, admin.sessionId, "PROJECT_ACCESS_CHANGE", now), false);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: started.requestKey } })).status, "REVOKED");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) } })).status, "REVOKED");
 });
 
 test("ADMIN proof and elevation-start quotas count both valid and failed operations", integrationOptions, async () => {
@@ -311,7 +311,7 @@ test("ADMIN proof and elevation-start quotas count both valid and failed operati
   const validCeremonies = Array.from({ length: 6 }, () => ({ requestKey: randomBytes(24).toString("base64url"), code: generateNumericCode() }));
   await prisma.securityElevation.createMany({
     data: validCeremonies.map(({ requestKey, code }) => ({
-      requestKey,
+      requestKeyHash: hashRecoveryRequestKey(requestKey),
       userId: admin.actor.id,
       sessionId: admin.sessionId,
       protocolVersion: 1,
@@ -333,14 +333,14 @@ test("ADMIN proof and elevation-start quotas count both valid and failed operati
     AdministrationMutationError,
     "five successful proofs spend the shared ADMIN proof-operation quota"
   );
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: validCeremonies[5]!.requestKey }, select: { status: true } })).status, "PENDING");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(validCeremonies[5]!.requestKey) }, select: { status: true } })).status, "PENDING");
 
   const failedAdmin = await setupAdmin();
   const failedProofCode = "654321";
   const failedRequestKey = randomBytes(24).toString("base64url");
   await prisma.securityElevation.create({
     data: {
-      requestKey: failedRequestKey,
+      requestKeyHash: hashRecoveryRequestKey(failedRequestKey),
       userId: failedAdmin.actor.id,
       sessionId: failedAdmin.sessionId,
       protocolVersion: 1,
@@ -357,7 +357,7 @@ test("ADMIN proof and elevation-start quotas count both valid and failed operati
     await assert.rejects(verifySecurityElevation({ actor: failedAdmin.actor, sessionId: failedAdmin.sessionId, requestKey: failedRequestKey, code: "000000", now }), AdministrationMutationError);
   }
   await assert.rejects(verifySecurityElevation({ actor: failedAdmin.actor, sessionId: failedAdmin.sessionId, requestKey: failedRequestKey, code: failedProofCode, now }), AdministrationMutationError);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: failedRequestKey }, select: { status: true } })).status, "PENDING");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(failedRequestKey) }, select: { status: true } })).status, "PENDING");
 
   const startAdmin = await setupAdmin();
   const validStart = await startSecurityElevation({
@@ -413,7 +413,7 @@ for (const lockTarget of ["User", "SecurityElevation"] as const) test(`administr
   const remainingMs = 3_000;
   const expiredAt = new Date(Date.now() + remainingMs);
   await prisma.securityElevation.update({
-    where: { requestKey: started.requestKey },
+    where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) },
     data: { createdAt: new Date(expiredAt.getTime() - 10 * MINUTE) }
   });
 
@@ -427,7 +427,7 @@ for (const lockTarget of ["User", "SecurityElevation"] as const) test(`administr
     if (lockTarget === "User") {
       await transaction.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${admin.actor.id} FOR UPDATE`;
     } else {
-      await transaction.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKey" = ${started.requestKey} FOR UPDATE`;
+      await transaction.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKeyHash" = ${hashRecoveryRequestKey(started.requestKey)} FOR UPDATE`;
     }
     locked();
     await gate;
@@ -452,7 +452,7 @@ for (const lockTarget of ["User", "SecurityElevation"] as const) test(`administr
   const outcome = await verification;
   assert.equal(outcome.ok, false, "the OTP must not activate an elevation after its 10-minute wall-clock deadline");
   if (!outcome.ok) assert.ok(outcome.error instanceof AdministrationMutationError);
-  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: started.requestKey }, select: { status: true } });
+  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) }, select: { status: true } });
   assert.equal(ceremony.status, "PENDING");
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_ELEVATION_ACTIVATED" } }), 0);
 });
@@ -482,7 +482,7 @@ for (const lockTarget of ["AdministrativeCredential", "SecurityElevation"] as co
     if (lockTarget === "AdministrativeCredential") {
       await transaction.$queryRaw`SELECT "userId" FROM "AdministrativeCredential" WHERE "userId" = ${admin.actor.id} FOR UPDATE`;
     } else {
-      await transaction.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKey" = ${started.requestKey} FOR UPDATE`;
+      await transaction.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKeyHash" = ${hashRecoveryRequestKey(started.requestKey)} FOR UPDATE`;
     }
     locked();
     await gate;
@@ -505,7 +505,7 @@ for (const lockTarget of ["AdministrativeCredential", "SecurityElevation"] as co
   const outcome = await verifying;
   assert.equal(outcome.ok, false, "an expired session must not activate a stale ADMIN elevation");
   if (!outcome.ok) assert.ok(outcome.error instanceof AdministrationMutationError);
-  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: started.requestKey }, select: { status: true } });
+  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(started.requestKey) }, select: { status: true } });
   assert.equal(ceremony.status, "PENDING");
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_ELEVATION_ACTIVATED" } }), 0);
 });
@@ -607,14 +607,14 @@ test("email recovery rotates only the separate ADMIN credential, replaces backup
   const otherSession = await prisma.session.create({
     data: { userId: admin.actor.id, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY) }
   });
-  const device = await prisma.trustedDevice.create({ data: { userId: admin.actor.id, deviceIdHash: randomBytes(32).toString("hex") } });
+  const device = await prisma.trustedDevice.create({ data: { userId: admin.actor.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: randomBytes(32).toString("hex") } });
   const oldProofs = await seedAdministrativeRecoveryProofs(admin);
   const start = new Date();
   const requestKey = await startAdministrativeEmailRecovery({
     actor: admin.actor, sessionId: admin.sessionId, normalPassword: NORMAL_PASSWORD, locale: LOCALE, now: start
   });
   const emailedCode = await latestEmailCode(admin.email, "ADMIN_EMAIL_VERIFICATION");
-  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey }, select: { scope: true, status: true, credentialKeyVersion: true } });
+  const ceremony = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { scope: true, status: true, credentialKeyVersion: true } });
   assert.equal(ceremony.scope, "ADMIN_CREDENTIAL_EMAIL_RECOVERY");
   assert.equal(ceremony.status, "PENDING");
   await assert.rejects(
@@ -636,7 +636,7 @@ test("email recovery rotates only the separate ADMIN credential, replaces backup
   assert.equal(await verifyPassword(account.passwordHash!, NORMAL_PASSWORD), true);
   assert.equal(await prisma.administrativeRecoveryCode.count({ where: { userId: admin.actor.id, usedAt: null } }), 10);
   assert.equal(await prisma.administrativeRecoveryCode.count({ where: { userId: admin.actor.id, codeHash: hashRecoveryCode(oldCode) } }), 0);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status, "CONSUMED");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status, "CONSUMED");
   assert.equal(await prisma.securityElevation.count({ where: { userId: admin.actor.id, status: "ACTIVE" } }), 0);
   assert.equal((await prisma.session.findUniqueOrThrow({ where: { id: otherSession.id } })).revokedAt !== null, true);
   assert.equal((await prisma.session.findUniqueOrThrow({ where: { id: admin.sessionId } })).revokedAt, null);
@@ -712,7 +712,7 @@ for (const state of ["revoked", "missing"] as const) {
       assert.equal(current?.keyVersion, previous.keyVersion);
     }
     assert.equal((await prisma.securityElevation.findUniqueOrThrow({
-      where: { requestKey }, select: { status: true }
+      where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true }
     })).status, "PENDING", "a rejected OTP must not be marked consumed or authorize an elevation");
     assert.equal(await prisma.administrativeRecoveryCode.count({ where: { userId: afterStart.actor.id } }), 0);
     assert.equal(await prisma.auditLog.count({
@@ -759,7 +759,7 @@ test("ADMIN email recovery fails closed for a changed verified mailbox, wrong se
     );
     const credential = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: admin.actor.id } });
     assert.equal(await verifyPassword(credential.passwordHash, ADMIN_PASSWORD), true, kind);
-    assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status, "PENDING", kind);
+    assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status, "PENDING", kind);
     assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED" } }), 0, kind);
   }
 });
@@ -770,7 +770,7 @@ test("starting another ADMIN email recovery invalidates the previous email OTP",
   const firstCode = await latestEmailCode(admin.email, "ADMIN_EMAIL_VERIFICATION");
   const secondKey = await startAdministrativeEmailRecovery({ actor: admin.actor, sessionId: admin.sessionId, normalPassword: NORMAL_PASSWORD, locale: LOCALE });
   assert.notEqual(firstKey, secondKey);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: firstKey } })).status, "REVOKED");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(firstKey) } })).status, "REVOKED");
   await assert.rejects(completeAdministrativeEmailRecovery({
     actor: admin.actor, sessionId: admin.sessionId, requestKey: firstKey, code: firstCode,
     normalPassword: NORMAL_PASSWORD, newPassword: "new-admin-old-email-proof"
@@ -789,7 +789,7 @@ test("competing ADMIN email recovery completions cannot rotate the credential tw
     userId: admin.actor.id, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY)
   } });
   const device = await prisma.trustedDevice.create({ data: {
-    userId: admin.actor.id, deviceIdHash: randomBytes(32).toString("hex")
+    userId: admin.actor.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: randomBytes(32).toString("hex")
   } });
   const oldPasskeyId = await createOldHubPasskey(admin.actor.id);
   const requestKey = await startAdministrativeEmailRecovery({ actor: admin.actor, sessionId: admin.sessionId, normalPassword: NORMAL_PASSWORD, locale: LOCALE });
@@ -836,7 +836,7 @@ test("competing ADMIN email recovery completions cannot rotate the credential tw
   assert.equal((await prisma.trustedDevice.findUniqueOrThrow({ where: { id: device.id } })).status, "REVOKED");
   assert.ok((await prisma.passkeyCredential.findUniqueOrThrow({ where: { id: oldPasskeyId } })).revokedAt);
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED", result: "SUCCESS" } }), 1);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status, "CONSUMED");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status, "CONSUMED");
   assert.equal((await queuedEmails(admin.email)).filter((message) => message.kind === "ADMIN_CREDENTIAL_CHANGED").length, 1,
     "two competing completions must enqueue one notification");
 });
@@ -1050,7 +1050,7 @@ test("ADMIN initial credential setup rejects OTP expired while blocked on challe
   const code = await latestEmailCode(admin.email, "ADMIN_EMAIL_VERIFICATION");
   const expiresAt = new Date(Date.now() + 3_000);
   await prisma.securityElevation.update({
-    where: { requestKey },
+    where: { requestKeyHash: hashRecoveryRequestKey(requestKey) },
     data: { createdAt: new Date(expiresAt.getTime() - 10 * MINUTE), expiresAt }
   });
   let blockerPid = 0;
@@ -1060,7 +1060,7 @@ test("ADMIN initial credential setup rejects OTP expired while blocked on challe
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const blocker = prisma.$transaction(async (tx) => {
     [{ pid: blockerPid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
-    await tx.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKey" = ${requestKey} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "SecurityElevation" WHERE "requestKeyHash" = ${hashRecoveryRequestKey(requestKey)} FOR UPDATE`;
     locked();
     await gate;
   }, { timeout: 10_000 });
@@ -1082,7 +1082,7 @@ test("ADMIN initial credential setup rejects OTP expired while blocked on challe
   assert.equal(outcome.ok, false, "an expired OTP must not create an ADMIN credential");
   if (!outcome.ok) assert.ok(outcome.error instanceof AdministrationMutationError);
   assert.equal(await prisma.administrativeCredential.count({ where: { userId: admin.actor.id } }), 0);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey }, select: { status: true } })).status, "PENDING");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true } })).status, "PENDING");
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_CREDENTIAL_SETUP", result: "SUCCESS" } }), 0);
 });
 
@@ -1098,7 +1098,7 @@ test("ADMIN initial setup rejects OTP expiring during subsequent old recovery-co
   });
   const expiresAt = new Date(Date.now() + 3_000);
   await prisma.securityElevation.update({
-    where: { requestKey },
+    where: { requestKeyHash: hashRecoveryRequestKey(requestKey) },
     data: { createdAt: new Date(expiresAt.getTime() - 10 * MINUTE), expiresAt }
   });
   let blockerPid = 0;
@@ -1128,7 +1128,7 @@ test("ADMIN initial setup rejects OTP expiring during subsequent old recovery-co
   assert.equal(outcome.ok, false, "a setup must not commit after the bound OTP expires in later cleanup");
   if (!outcome.ok) assert.ok(outcome.error instanceof AdministrationMutationError);
   assert.equal(await prisma.administrativeCredential.count({ where: { userId: admin.actor.id } }), 0);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey }, select: { status: true } })).status, "PENDING");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true } })).status, "PENDING");
   assert.ok(await prisma.administrativeRecoveryCode.findUnique({ where: { id: oldCode.id } }));
   assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.actor.id, eventType: "ADMIN_CREDENTIAL_SETUP", result: "SUCCESS" } }), 0);
 });
@@ -1220,7 +1220,7 @@ test("administrative credential setup rejects a newly committed matching normal 
   await rotation;
   assert.equal((await setup).ok, false);
   assert.equal(await prisma.administrativeCredential.count({ where: { userId: admin.actor.id } }), 0);
-  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status, "PENDING");
+  assert.equal((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status, "PENDING");
 });
 
 test("administrative recovery rejects a newly committed matching normal password without using its code", integrationOptions, async () => {
@@ -1370,7 +1370,7 @@ test("an admin whose account is blocked cannot start an elevation even while the
 
 async function seedActiveElevation(admin: Awaited<ReturnType<typeof setupAdmin>>, scope: string) {
   const credential = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: admin.actor.id }, select: { keyVersion: true } });
-  return prisma.securityElevation.create({ data: { userId: admin.actor.id, sessionId: admin.sessionId, requestKey: randomBytes(24).toString("base64url"), protocolVersion: 1, credentialKeyVersion: credential.keyVersion, scope, challengeHash: "fixture", status: "ACTIVE", expiresAt: new Date(Date.now() + DAY) }, select: { id: true } });
+  return prisma.securityElevation.create({ data: { userId: admin.actor.id, sessionId: admin.sessionId, requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), protocolVersion: 1, credentialKeyVersion: credential.keyVersion, scope, challengeHash: "fixture", status: "ACTIVE", expiresAt: new Date(Date.now() + DAY) }, select: { id: true } });
 }
 
 for (const sessionState of ["missing", "cross-user", "revoked", "expired"] as const) test(`active elevation linked to a ${sessionState} session cannot authorize a protected write`, integrationOptions, async () => {
@@ -1388,7 +1388,7 @@ for (const sessionState of ["missing", "cross-user", "revoked", "expired"] as co
   await prisma.securityElevation.create({ data: {
     userId: admin.actor.id,
     sessionId,
-    requestKey: randomBytes(24).toString("base64url"),
+    requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
     protocolVersion: 1,
     credentialKeyVersion: (await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: admin.actor.id } })).keyVersion,
     scope: "ADMIN_RECOVERY_REGENERATE",

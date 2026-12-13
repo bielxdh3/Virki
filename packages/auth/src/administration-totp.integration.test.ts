@@ -5,7 +5,7 @@ import { prisma, PrismaClient } from "@virki/database";
 import { AdministrativePasswordReuseError, AdministrationMutationError, hasActiveSecurityElevation, recoverAdministrativeCredentialWithTotp, regenerateAdministrativeRecoveryCodes, requireSecurityElevationInTransaction, revokeSecurityElevation, startSecurityElevation, startSuperSecurityElevation, verifySecurityElevation } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { hashPassword, hashSessionToken, verifyPassword } from "./index";
-import { createTotpSecret, encryptTotpSecret, getLoginCeremonyFailureStage, hashRecoveryCode, startLoginCeremony, verifyLoginEmailCode, verifyLoginTotpCode } from "./security";
+import { createTotpSecret, encryptTotpSecret, getLoginCeremonyFailureStage, hashRecoveryCode, hashRecoveryRequestKey, startLoginCeremony, verifyLoginEmailCode, verifyLoginTotpCode } from "./security";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { boundedRaceWait, holdAdminUserRow, isExpectedRecoveryRaceRejection } from "./admin-credential-recovery-race-fixture";
 
@@ -119,7 +119,7 @@ test("TOTP recovery rotates only the administrative password, invalidates artifa
   const otherSession = await prisma.session.create({
     data: { userId: admin.userId, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY) }
   });
-  const device = await prisma.trustedDevice.create({ data: { userId: admin.userId, deviceIdHash: randomBytes(32).toString("hex") } });
+  const device = await prisma.trustedDevice.create({ data: { userId: admin.userId, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: randomBytes(32).toString("hex") } });
   const oidc = await prisma.oidcArtifact.create({
     data: { model: "Session", idHash: randomBytes(32).toString("hex"), accountIdHash: hashOidcIdentifier(admin.userId), payloadCiphertext: "disposable-integration-fixture" }
   });
@@ -313,7 +313,7 @@ test("parallel TOTP recovery attempts have one winner for the same code and ADMI
     userId: admin.userId, tokenHash: randomBytes(32).toString("base64url"), expiresAt: new Date(Date.now() + DAY)
   } });
   const device = await prisma.trustedDevice.create({ data: {
-    userId: admin.userId, deviceIdHash: randomBytes(32).toString("hex")
+    userId: admin.userId, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: randomBytes(32).toString("hex")
   } });
   const originalCredential = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: admin.userId } });
   const originalNormal = (await prisma.user.findUniqueOrThrow({ where: { id: admin.userId } })).passwordHash;

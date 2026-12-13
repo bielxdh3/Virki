@@ -100,7 +100,7 @@ BEGIN
       AND relation.relname NOT IN (
         '_prisma_migrations', 'AccountRecoveryRequest', 'AdministrativeCredential',
         'AdministrativeRecoveryCode', 'AuditLog', 'DeviceChallenge', 'EmailDeliveryAttempt',
-        'EmailOutboxMessage', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge',
+        'EmailOutboxMessage', 'LoginRateLimit', 'OidcArtifact', 'OidcPairwiseSubject', 'PasskeyChallenge',
         'PasskeyCredential', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailChange', 'RecoveryEmailRebind',
         'SanitizedAuditReference', 'SecurityElevation', 'Session',
         'TotpFactor', 'TrustedDevice', 'User', 'UserProjectGrant'

@@ -402,8 +402,10 @@ test("issuer returns 503 when the source limiter cannot acquire its storage lock
   }
 });
 
-async function seed(options: { totpSecret?: string; origin?: string; redirectUris?: string[] } = {}) {
-  const user = await createTestUser({ label: "issuer-interaction", totpSecret: options.totpSecret });
+async function seed(options: { userId?: string; totpSecret?: string; origin?: string; redirectUris?: string[] } = {}) {
+  const user = options.userId
+    ? await prisma.user.findUniqueOrThrow({ where: { id: options.userId }, select: { id: true, email: true } })
+    : await createTestUser({ label: "issuer-interaction", totpSecret: options.totpSecret });
   const clientId = `client-${randomUUID()}`;
   const connection = await prisma.projectConnection.create({ data: {
     name: "Issuer interaction", slug: clientId, origin: options.origin ?? "https://project.integration.invalid", clientId,
@@ -629,11 +631,11 @@ async function waitForBlockedQuery(blockerPid: number, queryFragment: string): P
   throw new Error(`Timed out waiting for PostgreSQL lock wait on ${queryFragment}.`);
 }
 
-async function exchange(clientId: string, code: string, clientAddress?: string) {
+async function exchange(clientId: string, code: string, clientAddress?: string, requestedRedirectUri = redirectUri) {
   const response = await fetch(`${origin}/token`, { method: "POST", headers: {
     "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`,
     ...(clientAddress ? { "cf-connecting-ip": clientAddress } : {})
-  }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }) });
+  }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: requestedRedirectUri, code_verifier: verifier }) });
   return { status: response.status, body: await response.json() as { access_token?: string; id_token?: string; error?: string } };
 }
 
@@ -1251,6 +1253,42 @@ test("real client explicit claims consent finishes and includes the requested ID
   const claims = JSON.parse(Buffer.from(token.body.id_token.split(".")[1], "base64url").toString("utf8"));
   const user = await prisma.user.findUniqueOrThrow({ where: { id: fixture.userId } });
   assert.equal(claims.email, user.email);
+});
+
+test("OIDC subjects stay stable per project and match ID Token and UserInfo", integrationOptions, async () => {
+  const otherProjectRedirectUri = "https://other-project.integration.invalid/callback";
+  const first = await seed();
+  const second = await seed({ userId: first.userId, origin: "https://other-project.integration.invalid", redirectUris: [otherProjectRedirectUri] });
+  const session = await createSession(first.userId);
+
+  const issueFor = async (clientId: string, requestedRedirectUri = redirectUri) => {
+    const client = browser();
+    client.setSession(session.token);
+    const callback = await client.follow(authorization(clientId, {}, requestedRedirectUri));
+    const code = callback.searchParams.get("code");
+    assert.ok(code, `${clientId} receives an authorization code`);
+    const exchanged = await exchange(clientId, code, undefined, requestedRedirectUri);
+    assert.equal(exchanged.status, 200);
+    assert.ok(exchanged.body.id_token);
+    assert.ok(exchanged.body.access_token);
+    const claims = JSON.parse(Buffer.from(exchanged.body.id_token.split(".")[1], "base64url").toString("utf8")) as { sub?: string };
+    const response = await fetch(`${origin}/me`, { headers: { authorization: `Bearer ${exchanged.body.access_token}` } });
+    assert.equal(response.status, 200);
+    const userInfo = await response.json() as { sub?: string };
+    assert.equal(userInfo.sub, claims.sub, "the ID Token and UserInfo use the same subject for an app");
+    return claims.sub;
+  };
+
+  const firstSubject = await issueFor(first.clientId);
+  const secondSubject = await issueFor(second.clientId, otherProjectRedirectUri);
+  assert.ok(firstSubject && secondSubject);
+  assert.notEqual(firstSubject, first.userId, "a project subject does not expose the internal account ID");
+  assert.notEqual(firstSubject, secondSubject, "different projects receive isolated subjects for one account");
+
+  await prisma.userProjectGrant.updateMany({ where: { userId: first.userId, connectionId: first.connectionId }, data: { revokedAt: new Date() } });
+  await prisma.userProjectGrant.updateMany({ where: { userId: first.userId, connectionId: first.connectionId }, data: { revokedAt: null } });
+  assert.equal(await issueFor(first.clientId), firstSubject, "the same project keeps its subject after grant reactivation");
+  assert.ok(await getSessionByToken(session.token), "subject mapping does not revoke the existing central session");
 });
 
 test("token audit actor comes from verified models on success and remains absent for unknown failed codes", integrationOptions, async () => {

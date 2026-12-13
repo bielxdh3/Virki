@@ -5,7 +5,7 @@ import { expect, test, type BrowserContext } from "@playwright/test";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { verifySecurityCode } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
@@ -122,7 +122,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     await form.locator('input[name="confirmPassword"]').fill(`${newAdminSecret}x`);
     await completeButton.click();
     await expect(form.getByRole("alert")).toContainText("duas senhas administrativas precisam ser iguais");
-    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status).toBe("PENDING");
+    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status).toBe("PENDING");
     // A valid administrative recovery must consume the original email OTP
     // through the real browser before testing an independent CSRF denial.
     await form.locator('input[name="code"]').fill(emailedCode);
@@ -135,7 +135,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     const changedCredential = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: user.id } });
     expect(changedCredential.keyVersion).toBe(2);
     expect(await verifyPassword(changedCredential.passwordHash, newAdminSecret)).toBe(true);
-    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey } })).status).toBe("CONSUMED");
+    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status).toBe("CONSUMED");
     expect(await prisma.auditLog.count({ where: { actorUserId: user.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED" } })).toBe(1);
     expect((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).revokedAt).toBeNull();
     const acknowledgement = credentialSection.getByRole("button", { name: "Já guardei os novos códigos" });
@@ -175,7 +175,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     await expect(page).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     expect((await prisma.securityElevation.findUniqueOrThrow({
-      where: { requestKey: elevationKey }, select: { scope: true, status: true, sessionId: true }
+      where: { requestKeyHash: hashRecoveryRequestKey(elevationKey) }, select: { scope: true, status: true, sessionId: true }
     }))).toEqual({ scope: "ACCOUNT_STATE_CHANGE", status: "ACTIVE", sessionId: session.id });
     const normalLogin = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { passwordHash: true } });
     expect(await verifyPassword(normalLogin.passwordHash!, loginSecret)).toBe(true);
@@ -195,7 +195,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
     const negativeForm = secondComplete.locator("xpath=ancestor::form");
     const negativeRequestKey = await negativeForm.locator('input[name="requestKey"]').inputValue();
     const negativeCode = await readLatestAdminVerificationCode(prisma, email, negativeRequestKey);
-    const proofBefore = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: negativeRequestKey },
+    const proofBefore = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(negativeRequestKey) },
       select: { status: true, scope: true, sessionId: true, challengeHash: true, expiresAt: true, credentialKeyVersion: true } });
     expect(proofBefore).toMatchObject({ status: "PENDING", sessionId: session.id, credentialKeyVersion: 2 });
     expect(proofBefore.expiresAt.getTime()).toBeGreaterThan(Date.now());
@@ -220,7 +220,7 @@ test("ADMIN recovers separate credential by email without saved codes", async ({
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
     await secondComplete.click();
     expect((await deniedCompletion).status(), "a genuine valid email OTP cannot bypass ADMIN completion CSRF").toBe(403);
-    expect(await prisma.securityElevation.findUniqueOrThrow({ where: { requestKey: negativeRequestKey },
+    expect(await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(negativeRequestKey) },
       select: { status: true, scope: true, sessionId: true, challengeHash: true, expiresAt: true, credentialKeyVersion: true } }),
     "forbidden CSRF must not consume, replace or revoke the original pending OTP proof").toEqual(proofBefore);
     expect(await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: user.id },
@@ -267,7 +267,7 @@ test("ADMIN restarts a failed credential setup challenge with a fresh same-origi
     await firstChallengeForm.locator('input[name="confirmPassword"]').fill(candidatePassword + "x");
     await firstChallengeForm.getByRole("button", { name: "Configurar credencial", exact: true }).click();
     await expect(firstChallengeForm.getByRole("alert")).toContainText("duas senhas administrativas precisam ser iguais");
-    expect((await prisma.securityElevation.findUnique({ where: { requestKey: firstRequestKey }, select: { status: true } }))?.status).toBe("PENDING");
+    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
     await firstChallengeForm.getByLabel("Código enviado por e-mail", { exact: true }).fill(invalidCode);
     await firstChallengeForm.locator('input[name="newPassword"]').fill(candidatePassword);
     await firstChallengeForm.locator('input[name="confirmPassword"]').fill(candidatePassword);
@@ -275,7 +275,7 @@ test("ADMIN restarts a failed credential setup challenge with a fresh same-origi
     await expect(firstChallengeForm.getByRole("alert")).toContainText("Código inválido ou expirado");
     const restartLink = credentialSection.getByRole("link", { name: "Iniciar configuração novamente", exact: true });
     await expect(restartLink).toBeVisible();
-    expect((await prisma.securityElevation.findUnique({ where: { requestKey: firstRequestKey }, select: { status: true } }))?.status).toBe("PENDING");
+    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
 
     await restartLink.click();
     await expect(page).toHaveURL(`${hubUrl}/admin/security?restart=credential#admin-content`);
@@ -287,8 +287,8 @@ test("ADMIN restarts a failed credential setup challenge with a fresh same-origi
     await restartedForm.getByRole("button", { name: "Enviar código de confirmação", exact: true }).click();
     const newRequestKey = await credentialSection.locator("form").first().locator('input[name="requestKey"]').inputValue();
     expect(newRequestKey).not.toBe(firstRequestKey);
-    expect((await prisma.securityElevation.findUnique({ where: { requestKey: firstRequestKey }, select: { status: true } }))?.status).toBe("REVOKED");
-    expect((await prisma.securityElevation.findUnique({ where: { requestKey: newRequestKey }, select: { status: true } }))?.status).toBe("PENDING");
+    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("REVOKED");
+    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(newRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
   } finally {
     if (sessionId) {
       await prisma.securityElevation.updateMany({ where: { userId: fixture.admin.id, sessionId, status: "PENDING" }, data: { status: "REVOKED", revokedAt: new Date() } });
@@ -491,11 +491,11 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     if (!confirmationStarted) {
       const ceremony = await prisma.securityElevation.findFirst({
         where: { userId: fixture.admin.id, scope: "ADMIN_CREDENTIAL_SETUP", status: "PENDING" },
-        select: { requestKey: true }
+        select: { requestKeyHash: true }
       });
       const outboxCount = ceremony
         ? await prisma.emailOutboxMessage.count({
-          where: { idempotencyKey: `admin-elevation:${ceremony.requestKey}`, kind: "ADMIN_EMAIL_VERIFICATION", recipientEmail: fixture.admin.email }
+          where: { idempotencyKey: `admin-elevation:${ceremony.requestKeyHash}`, kind: "ADMIN_EMAIL_VERIFICATION", recipientEmail: fixture.admin.email }
         })
         : 0;
       const feedback = (await startError.textContent().catch(() => null))?.trim() || "none";
@@ -516,7 +516,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
         select: { status: true }
       });
       const ceremonyState = await prisma.securityElevation.findUnique({
-        where: { requestKey: credentialRequestKey },
+        where: { requestKeyHash: hashRecoveryRequestKey(credentialRequestKey) },
         select: { status: true }
       });
       const recoveryCodeCount = await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } });
@@ -712,7 +712,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     } catch {
       const [verifiedElevation, authenticatedSession, renderedScopes] = await Promise.all([
         prisma.securityElevation.findUnique({
-          where: { requestKey: elevationRequestKey },
+          where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
           select: { status: true, scope: true, userId: true, sessionId: true, expiresAt: true, manualUntilRevoked: true }
         }),
         prisma.session.findUnique({ where: { tokenHash: hashSessionToken(sessionCookie.value) }, select: { id: true, userId: true, revokedAt: true, expiresAt: true } }),
@@ -987,7 +987,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const expiryNameInput = expiryEditDetails.locator('input[name="name"]');
     await expiryNameInput.fill("Draft preserved after elevation expires");
     const expiredElevation = await prisma.securityElevation.updateMany({
-      where: { requestKey: elevationRequestKey, status: "ACTIVE" },
+      where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey), status: "ACTIVE" },
       data: { expiresAt: new Date(Date.now() - 1_000) }
     });
     expect(expiredElevation.count).toBe(1);
@@ -1061,7 +1061,7 @@ function createE2ePrismaClient(): PrismaClient {
 
 async function readLatestAdminVerificationCode(prisma: PrismaClient, email: string, requestKey: string): Promise<string> {
   const message = await prisma.emailOutboxMessage.findFirst({
-    where: { idempotencyKey: `admin-elevation:${requestKey}`, recipientEmail: email, kind: "ADMIN_EMAIL_VERIFICATION" },
+    where: { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}`, recipientEmail: email, kind: "ADMIN_EMAIL_VERIFICATION" },
     select: { payload: true }
   });
   if (!message) throw new Error("E2E admin verification message is unavailable.");
@@ -1073,7 +1073,7 @@ async function readLatestAdminVerificationCode(prisma: PrismaClient, email: stri
 async function readLatestLoginVerificationCode(prisma: PrismaClient, email: string, ceremonyId: string): Promise<string> {
   const message = await prisma.emailOutboxMessage.findFirst({
     where: {
-      idempotencyKey: `security-ceremony:${ceremonyId}`,
+      idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremonyId)}`,
       recipientEmail: email,
       kind: { in: ["EMAIL_TWO_FACTOR", "NEW_DEVICE_VERIFICATION"] }
     },

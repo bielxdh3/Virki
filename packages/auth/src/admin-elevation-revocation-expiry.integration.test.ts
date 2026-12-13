@@ -6,6 +6,7 @@ import { after, test } from "node:test";
 import React from "react";
 import { prisma } from "@virki/database";
 import { hashSessionToken, SESSION_COOKIE_NAME } from "./index";
+import { hashRecoveryRequestKey } from "./selector-storage";
 import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
 import { createTotpSecret } from "./security";
@@ -42,16 +43,17 @@ test("ADMIN elevation revocation rolls back mutation and success audit when acto
     const current = await prisma.session.create({
       data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
+    const requestKey = randomBytes(24).toString("base64url");
     const elevation = await prisma.securityElevation.create({
       data: {
-        userId: admin.id, sessionId: current.id, requestKey: randomBytes(24).toString("base64url"),
+        userId: admin.id, sessionId: current.id, requestKeyHash: hashRecoveryRequestKey(requestKey),
         protocolVersion: 1, scope: "ADMIN_CREDENTIAL_CHANGE", challengeHash: "synthetic-local-test",
         status: "ACTIVE", expiresAt: new Date(Date.now() + 60_000)
       }
     });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));
-    form.set("requestKey", elevation.requestKey);
+    form.set("requestId", elevation.id);
     // Resolve Next request dependencies before starting the short expiry interval.
     await Promise.all([
       import("../../../apps/hub/src/app/admin/security/actions"),
@@ -132,16 +134,17 @@ test("ADMIN elevation revocation still commits exactly one success audit for a v
     const current = await prisma.session.create({
       data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
+    const requestKey = randomBytes(24).toString("base64url");
     const elevation = await prisma.securityElevation.create({
       data: {
-        userId: admin.id, sessionId: current.id, requestKey: randomBytes(24).toString("base64url"),
+        userId: admin.id, sessionId: current.id, requestKeyHash: hashRecoveryRequestKey(requestKey),
         protocolVersion: 1, scope: "ADMIN_CREDENTIAL_CHANGE", challengeHash: "synthetic-local-test",
         status: "ACTIVE", expiresAt: new Date(Date.now() + 60_000)
       }
     });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));
-    form.set("requestKey", elevation.requestKey);
+    form.set("requestKey", requestKey);
     await assert.rejects(invokeRevokeElevation(token, form), (error: unknown) => {
       const digest = error && typeof error === "object" && "digest" in error ? String(error.digest) : "";
       assert.match(digest, /NEXT_REDIRECT;[^;]*;\/admin\/security\?status=revoked#admin-content;/u);

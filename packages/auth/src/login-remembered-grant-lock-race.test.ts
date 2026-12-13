@@ -5,6 +5,7 @@ import {
   generateDeviceToken, hashDeviceToken, hashEmailAddress, hashSecurityCode,
   startLoginCeremony, verifyLoginEmailCode, SecurityMutationError
 } from "./security";
+import { encryptLoginCeremonySelector, hashRecoveryRequestKey } from "./selector-storage";
 
 test("USER remembered grant expired during User lock cannot mint a password-only session", async (context) => {
   const original = Object.getOwnPropertyDescriptor(prisma, "$transaction");
@@ -14,10 +15,19 @@ test("USER remembered grant expired during User lock cannot mint a password-only
   const requestAt = new Date("2026-11-17T12:00:00.000Z");
   const expiresAt = new Date(requestAt.getTime() + 1_000);
   const verifiedAt = new Date(requestAt.getTime() - 60_000);
+  const previousAdapterKey = process.env.VIRKI_OIDC_ADAPTER_KEY;
+  const selectorEnvironment = { VIRKI_OIDC_ADAPTER_KEY: "42".repeat(32) };
+  process.env.VIRKI_OIDC_ADAPTER_KEY = selectorEnvironment.VIRKI_OIDC_ADAPTER_KEY;
+  context.after(() => {
+    if (previousAdapterKey === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
+    else process.env.VIRKI_OIDC_ADAPTER_KEY = previousAdapterKey;
+  });
   let afterLock = requestAt;
   let mintedPasswordOnlySession = 0;
   const lockOrder: string[] = [];
   const cookie = generateDeviceToken();
+  const recentCeremonyId = "fresh-totp-required_abcdefghijklmnopqrstuv";
+  const recentCeremonyHash = hashRecoveryRequestKey(recentCeremonyId);
   const transaction = {
     user: { findUnique: async () => ({
       id: "user-grant-expired-at-lock", email: "user@example.invalid", emailNormalized: "user@example.invalid",
@@ -50,7 +60,7 @@ test("USER remembered grant expired during User lock cannot mint a password-only
       findUnique: async () => ({ status: "TRUSTED", revokedAt: null, rememberedUntil: expiresAt, strongVerifiedAt: verifiedAt })
     },
     deviceChallenge: {
-      findFirst: async () => ({ ceremonyId: "fresh-totp-required" }),
+      findFirst: async () => ({ ceremonyIdHash: recentCeremonyHash, ceremonyIdCiphertext: encryptLoginCeremonySelector(recentCeremonyId, recentCeremonyHash, selectorEnvironment) }),
       updateMany: async () => ({ count: 0 })
     },
     session: { create: async () => {
