@@ -198,20 +198,40 @@ static inline void free_entry_names(char **names, size_t count) {
   free(names);
 }
 
-/* Depth-first traversal sorting each directory's basenames lexically, matching Go filepath.WalkDir. */
-static inline bool collect_tree_entries(const char *root, const char *sub,
-                                        virki_abi_entry_t **entries, size_t *count, size_t *cap) {
-  char current_dir[2048];
-  int dir_n;
-  if (sub && sub[0]) {
-    dir_n = snprintf(current_dir, sizeof(current_dir), "%s/%s", root, sub);
-  } else {
-    dir_n = snprintf(current_dir, sizeof(current_dir), "%s", root);
-  }
-  if (dir_n < 0 || (size_t)dir_n >= sizeof(current_dir)) return false;
+static inline bool same_inode_snapshot(const struct stat *before, const struct stat *after) {
+  return before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
+      before->st_mode == after->st_mode && before->st_nlink == after->st_nlink &&
+      before->st_size == after->st_size &&
+      before->st_mtim.tv_sec == after->st_mtim.tv_sec &&
+      before->st_mtim.tv_nsec == after->st_mtim.tv_nsec &&
+      before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
+      before->st_ctim.tv_nsec == after->st_ctim.tv_nsec;
+}
 
-  DIR *d = opendir(current_dir);
-  if (!d) return false;
+static inline int open_context_directory(const char *path) {
+  int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+/* Depth-first traversal sorting each directory's basenames lexically, matching Go filepath.WalkDir. */
+static inline bool collect_tree_entries(int dir_fd, const char *sub,
+                                        virki_abi_entry_t **entries, size_t *count, size_t *cap) {
+  struct stat directory_before;
+  if (fstat(dir_fd, &directory_before) != 0 || !S_ISDIR(directory_before.st_mode)) return false;
+
+  int scan_fd = dup(dir_fd);
+  if (scan_fd < 0) return false;
+  DIR *d = fdopendir(scan_fd);
+  if (!d) {
+    close(scan_fd);
+    return false;
+  }
 
   char **names = NULL;
   size_t name_count = 0;
@@ -259,15 +279,17 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
       return false;
     }
 
-    char full[2048];
-    int full_n = snprintf(full, sizeof(full), "%s/%s", root, rel);
-    if (full_n < 0 || (size_t)full_n >= sizeof(full)) {
-      free_entry_names(names, name_count);
-      return false;
+    int entry_fd = openat(dir_fd, names[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    bool path_only = false;
+    if (entry_fd < 0 && errno == ELOOP) {
+      entry_fd = openat(dir_fd, names[i], O_PATH | O_CLOEXEC | O_NOFOLLOW);
+      path_only = true;
     }
-
     struct stat st;
-    if (lstat(full, &st) != 0) {
+    if (entry_fd < 0 || fstat(entry_fd, &st) != 0 ||
+        (path_only && !S_ISLNK(st.st_mode)) ||
+        (!S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) && !S_ISREG(st.st_mode))) {
+      if (entry_fd >= 0) close(entry_fd);
       free_entry_names(names, name_count);
       return false;
     }
@@ -276,6 +298,7 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
       *cap = (*cap == 0) ? 64 : (*cap * 2);
       virki_abi_entry_t *next_entries = realloc(*entries, *cap * sizeof(virki_abi_entry_t));
       if (!next_entries) {
+        close(entry_fd);
         free_entry_names(names, name_count);
         return false;
       }
@@ -286,6 +309,7 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
     memset(e, 0, sizeof(*e));
     size_t rel_len = strlen(rel);
     if (rel_len >= sizeof(e->rel_path)) {
+      close(entry_fd);
       free_entry_names(names, name_count);
       return false;
     }
@@ -296,13 +320,16 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
     if (S_ISDIR(st.st_mode)) {
       e->type = VIRKI_ABI_DIR;
       (*count)++;
-      if (!collect_tree_entries(root, rel, entries, count, cap)) {
+      bool nested = collect_tree_entries(entry_fd, rel, entries, count, cap);
+      close(entry_fd);
+      if (!nested) {
         free_entry_names(names, name_count);
         return false;
       }
     } else if (S_ISLNK(st.st_mode)) {
       e->type = VIRKI_ABI_LINK;
-      ssize_t len = readlink(full, e->link_target, sizeof(e->link_target));
+      ssize_t len = readlinkat(entry_fd, "", e->link_target, sizeof(e->link_target));
+      close(entry_fd);
       if (len < 0 || (size_t)len >= sizeof(e->link_target)) {
         free_entry_names(names, name_count);
         return false;
@@ -312,21 +339,17 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
     } else if (S_ISREG(st.st_mode)) {
       e->type = VIRKI_ABI_REG;
       e->size = (uint64_t)st.st_size;
-
-      int fd = open(full, O_RDONLY | O_CLOEXEC);
-      if (fd < 0) {
-        free_entry_names(names, name_count);
-        return false;
-      }
       virki_abi_sha256_ctx fctx;
       virki_abi_sha256_init(&fctx);
       uint8_t buf[4096];
       ssize_t n;
-      while ((n = read(fd, buf, sizeof(buf))) > 0) {
+      while ((n = read(entry_fd, buf, sizeof(buf))) > 0) {
         virki_abi_sha256_update(&fctx, buf, (size_t)n);
       }
-      close(fd);
-      if (n < 0) {
+      struct stat after;
+      bool unchanged = fstat(entry_fd, &after) == 0 && same_inode_snapshot(&st, &after);
+      close(entry_fd);
+      if (n < 0 || !unchanged) {
         free_entry_names(names, name_count);
         return false;
       }
@@ -334,12 +357,15 @@ static inline bool collect_tree_entries(const char *root, const char *sub,
       (*count)++;
     } else {
       /* Unsupported file type */
+      close(entry_fd);
       free_entry_names(names, name_count);
       return false;
     }
   }
   free_entry_names(names, name_count);
-  return true;
+  struct stat directory_after;
+  return fstat(dir_fd, &directory_after) == 0 &&
+      same_inode_snapshot(&directory_before, &directory_after);
 }
 
 /*
@@ -352,15 +378,15 @@ static inline bool virki_observe_local_context_v2(const char *root, const char *
   memset(out, 0, sizeof(*out));
   snprintf(out->name, sizeof(out->name), "%s", context_name);
 
-  struct stat st;
-  if (lstat(root, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
-    return false;
-  }
+  int root_fd = open_context_directory(root);
+  if (root_fd < 0) return false;
 
   virki_abi_entry_t *entries = NULL;
   size_t count = 0;
   size_t cap = 0;
-  if (!collect_tree_entries(root, "", &entries, &count, &cap)) {
+  bool collected = collect_tree_entries(root_fd, "", &entries, &count, &cap);
+  close(root_fd);
+  if (!collected) {
     free(entries);
     return false;
   }
@@ -431,15 +457,15 @@ static inline bool virki_observe_local_context_v1(const char *root, const char *
   memset(out, 0, sizeof(*out));
   snprintf(out->name, sizeof(out->name), "%s", context_name);
 
-  struct stat st;
-  if (lstat(root, &st) != 0 || !S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
-    return false;
-  }
+  int root_fd = open_context_directory(root);
+  if (root_fd < 0) return false;
 
   virki_abi_entry_t *entries = NULL;
   size_t count = 0;
   size_t cap = 0;
-  if (!collect_tree_entries(root, "", &entries, &count, &cap)) {
+  bool collected = collect_tree_entries(root_fd, "", &entries, &count, &cap);
+  close(root_fd);
+  if (!collected) {
     free(entries);
     return false;
   }

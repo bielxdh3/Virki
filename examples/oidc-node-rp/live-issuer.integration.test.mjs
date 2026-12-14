@@ -40,18 +40,18 @@ const stop = server => new Promise(resolve => {
 const cookie = (response, name) => response.headers.getSetCookie()
   .find(value => value.startsWith(name + '='))?.split(';')[0];
 
-function requireOwnedLab() {
-  if (process.env.VIRKI_COMPOSED_OIDC_TEST !== 'true'
-    || process.env.NODE_ENV !== 'test' || process.env.VIRKI_INTEGRATION_ENABLED !== 'true'
-    || process.env.VIRKI_CORE_TEST_DATABASE_CONFIRM !== 'disposable'
-    || process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('Owned PostgreSQL/TLS proof is not enabled.');
-  const directory = process.env.VIRKI_COMPOSED_EXPECTED_PGDATA ?? '';
+function requireOwnedLab(env = process.env) {
+  if (env.VIRKI_COMPOSED_OIDC_TEST !== 'true'
+    || env.NODE_ENV !== 'test' || env.VIRKI_INTEGRATION_ENABLED !== 'true'
+    || env.VIRKI_CORE_TEST_DATABASE_CONFIRM !== 'disposable'
+    || env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw new Error('Owned PostgreSQL/TLS proof is not enabled.');
+  const directory = env.VIRKI_COMPOSED_EXPECTED_PGDATA ?? '';
   if (!/^\/tmp\/virki63-compose-transfer-[a-f0-9]{32}\/pgdata$/u.test(directory)) throw new Error('Owned scratch identity required.');
-  if (!process.env.NODE_EXTRA_CA_CERTS?.startsWith(directory.slice(0, -7) + '/tls/')) throw new Error('Trusted scratch certificate required.');
+  if (!env.NODE_EXTRA_CA_CERTS?.startsWith(directory.slice(0, -7) + '/tls/')) throw new Error('Trusted scratch certificate required.');
   let core, rp;
   try {
-    core = new URL(process.env.DATABASE_URL ?? 'invalid:');
-    rp = new URL(process.env.VIRKI_COMPOSED_RP_DATABASE_URL ?? 'invalid:');
+    core = new URL(env.DATABASE_URL ?? 'invalid:');
+    rp = new URL(env.VIRKI_COMPOSED_RP_DATABASE_URL ?? 'invalid:');
   } catch {
     // URL errors may carry the entire connection string (including password)
     // in error.input. Never forward them into TAP diagnostics or CI logs.
@@ -63,59 +63,44 @@ function requireOwnedLab() {
       || url.pathname !== '/' + database || url.hash) throw new Error('Unexpected PostgreSQL target.');
   }
   if (core.port !== rp.port || core.search !== '?schema=public' || rp.search) throw new Error('PostgreSQL URL override rejected.');
-  if (process.env.VIRKI_COMPOSED_TLS_KEY?.startsWith(directory.slice(0, -7) + '/tls/') !== true
-    || process.env.VIRKI_COMPOSED_TLS_CERT?.startsWith(directory.slice(0, -7) + '/tls/') !== true
-    || !/^\/tmp\/virki63-compose-transfer-[a-f0-9]{32}\/transport\/node_modules\/undici\/index\.js$/u.test(process.env.VIRKI_COMPOSED_UNDICI_PATH ?? '')) {
+  if (env.VIRKI_COMPOSED_TLS_KEY?.startsWith(directory.slice(0, -7) + '/tls/') !== true
+    || env.VIRKI_COMPOSED_TLS_CERT?.startsWith(directory.slice(0, -7) + '/tls/') !== true
+    || !/^\/tmp\/virki63-compose-transfer-[a-f0-9]{32}\/transport\/node_modules\/undici\/index\.js$/u.test(env.VIRKI_COMPOSED_UNDICI_PATH ?? '')) {
     throw new Error('Owned TLS/HTTP transport missing.');
   }
   return Number(core.port);
 }
 
 test('lab gate rejects DSN override, malformed secret-bearing URLs and insecure TLS', () => {
-  const names = [
-    'VIRKI_COMPOSED_OIDC_TEST', 'NODE_ENV', 'VIRKI_INTEGRATION_ENABLED',
-    'VIRKI_CORE_TEST_DATABASE_CONFIRM', 'NODE_TLS_REJECT_UNAUTHORIZED',
-    'VIRKI_COMPOSED_EXPECTED_PGDATA', 'DATABASE_URL', 'VIRKI_COMPOSED_RP_DATABASE_URL',
-    'NODE_EXTRA_CA_CERTS', 'VIRKI_COMPOSED_TLS_KEY', 'VIRKI_COMPOSED_TLS_CERT',
-    'VIRKI_COMPOSED_UNDICI_PATH'
-  ];
-  const original = new Map(names.map(name => [name, process.env[name]]));
   const root = '/tmp/virki63-compose-transfer-' + 'a'.repeat(32);
   const password = 'b'.repeat(64);
   const coreUrl = 'postgresql://virki_runtime_test:' + password + '@127.0.0.1:54444/virki_composed_core?schema=public';
   const rpUrl = 'postgresql://rp_composed_owner:' + password + '@127.0.0.1:54444/rp_composed';
-  try {
-    Object.assign(process.env, {
-      VIRKI_COMPOSED_OIDC_TEST: 'true', NODE_ENV: 'test',
-      VIRKI_INTEGRATION_ENABLED: 'true', VIRKI_CORE_TEST_DATABASE_CONFIRM: 'disposable',
-      VIRKI_COMPOSED_EXPECTED_PGDATA: root + '/pgdata',
-      DATABASE_URL: coreUrl, VIRKI_COMPOSED_RP_DATABASE_URL: rpUrl,
-      NODE_EXTRA_CA_CERTS: root + '/tls/ca.crt',
-      VIRKI_COMPOSED_TLS_KEY: root + '/tls/server.key',
-      VIRKI_COMPOSED_TLS_CERT: root + '/tls/server.crt',
-      VIRKI_COMPOSED_UNDICI_PATH: root + '/transport/node_modules/undici/index.js'
-    });
-    delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    assert.equal(requireOwnedLab(), 54444);
-    process.env.DATABASE_URL = coreUrl + '&host=untrusted.example';
-    assert.throws(requireOwnedLab, /URL override rejected/u);
-    process.env.DATABASE_URL = coreUrl;
-    process.env.VIRKI_COMPOSED_RP_DATABASE_URL = rpUrl + '?sslmode=no-verify';
-    assert.throws(requireOwnedLab, /URL override rejected/u);
-    process.env.VIRKI_COMPOSED_RP_DATABASE_URL = rpUrl;
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-    assert.throws(requireOwnedLab, /not enabled/u);
-    delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    process.env.DATABASE_URL = coreUrl.replace(':54444/', ':invalid-port/');
-    assert.throws(requireOwnedLab, error =>
-      error?.message === 'Unexpected PostgreSQL target.' && !String(error).includes(password),
-      'Node URL parser must not expose database credentials in errors');
-  } finally {
-    for (const [name, value] of original) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
+  const env = {
+    ...process.env,
+    VIRKI_COMPOSED_OIDC_TEST: 'true', NODE_ENV: 'test',
+    VIRKI_INTEGRATION_ENABLED: 'true', VIRKI_CORE_TEST_DATABASE_CONFIRM: 'disposable',
+    VIRKI_COMPOSED_EXPECTED_PGDATA: root + '/pgdata',
+    DATABASE_URL: coreUrl, VIRKI_COMPOSED_RP_DATABASE_URL: rpUrl,
+    NODE_EXTRA_CA_CERTS: root + '/tls/ca.crt',
+    VIRKI_COMPOSED_TLS_KEY: root + '/tls/server.key',
+    VIRKI_COMPOSED_TLS_CERT: root + '/tls/server.crt',
+    VIRKI_COMPOSED_UNDICI_PATH: root + '/transport/node_modules/undici/index.js'
+  };
+  delete env.NODE_TLS_REJECT_UNAUTHORIZED;
+  assert.equal(requireOwnedLab(env), 54444);
+  env.DATABASE_URL = coreUrl + '&host=untrusted.example';
+  assert.throws(() => requireOwnedLab(env), /URL override rejected/u);
+  env.DATABASE_URL = coreUrl;
+  env.VIRKI_COMPOSED_RP_DATABASE_URL = rpUrl + '?sslmode=no-verify';
+  assert.throws(() => requireOwnedLab(env), /URL override rejected/u);
+  env.VIRKI_COMPOSED_RP_DATABASE_URL = rpUrl;
+  const insecureTlsEnv = { ...env, NODE_TLS_REJECT_UNAUTHORIZED: '0' };
+  assert.throws(() => requireOwnedLab(insecureTlsEnv), /not enabled/u);
+  env.DATABASE_URL = coreUrl.replace(':54444/', ':invalid-port/');
+  assert.throws(() => requireOwnedLab(env), error =>
+    error?.message === 'Unexpected PostgreSQL target.' && !String(error).includes(password),
+    'Node URL parser must not expose database credentials in errors');
 });
 
 test('actual issuer + SDK + HTTPS RP: signed login, durable session, logout and revoked grant', {
