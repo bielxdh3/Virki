@@ -35,6 +35,7 @@ const AUDITED_FILES = Object.freeze([
   "scripts/lib/offline-release-ledger.mjs",
   "scripts/lib/offline-source-tar-verifier.mjs",
   "scripts/lib/offline-trusted-release-policy.mjs",
+  "scripts/lib/repository-identity.mjs",
 ]);
 const DOMAIN = Buffer.from("Virki/offline-verifier/owner-install/v1\0", "utf8");
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
