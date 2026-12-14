@@ -64,7 +64,7 @@ test("a correct password clears the counters", integrationOptions, async () => {
   }
 });
 
-test("50 concurrent wrong guesses from distinct sources never exceed the account limit", integrationOptions, async () => {
+test("50 concurrent wrong guesses share the account verification budget and preserve later logins", integrationOptions, async () => {
   const user = await createTestUser({ label: "login-concurrent" });
   const results = await Promise.all(
     Array.from({ length: 50 }, (_, index) =>
@@ -72,9 +72,14 @@ test("50 concurrent wrong guesses from distinct sources never exceed the account
     )
   );
   const count = (mode: string) => results.filter((result) => result.failureMode === mode).length;
+  // For this existing user, invalid-credentials follows the real password verification.
   assert.equal(count("limiter-unavailable"), 0);
-  assert.ok(count("invalid-credentials") <= 20, `${count("invalid-credentials")} guesses were verified`);
+  assert.equal(count("invalid-credentials"), 20, "only the shared account allowance reaches password verification");
   assert.equal(count("invalid-credentials") + count("rate-limited"), 50);
+
+  const subsequentUser = await createTestUser({ label: "login-after-concurrent" });
+  const subsequentLogin = await authenticateUserWithRateLimit(subsequentUser.email, subsequentUser.password, new Date(), "203.0.113.250");
+  assert.equal(subsequentLogin.user?.id, subsequentUser.id, "a later same-process login still succeeds");
 });
 
 test("Argon2 runs outside any database transaction and concurrent logins all succeed", integrationOptions, async () => {

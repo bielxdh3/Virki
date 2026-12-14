@@ -412,8 +412,9 @@ test("passkey password proof shares the login account budget and preserves recov
   assert.equal(credentialReads, 0, "a failed password proof cannot enumerate credentials");
   assert.equal(savedChallenges, 0, "a failed password proof cannot create a challenge");
 
+  rows.get(accountHash)!.blockedUntil = new Date(Date.now() - 1);
   const options = await startPasskeyAuthentication(createPasskeyBrowserToken(), secondSource, email, "portal.biel.dev.br", password);
-  assert.equal(options.allowCredentials?.[0]?.id, "listed-credential-id", "a correct password can recover the same blocked account from another source");
+  assert.equal(options.allowCredentials?.[0]?.id, "listed-credential-id", "a correct password can recover the same account from another source after its shared cooldown");
   assert.equal(userLookups, 3, "the shared login verifier and current-password recheck both ran");
   assert.equal(credentialReads, 1);
   assert.equal(savedChallenges, 1);
