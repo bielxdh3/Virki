@@ -26,7 +26,7 @@ for (const scenario of cases) {
     const now = new Date();
     const originalFactor = { id: "totp-old", userId: owner.id, secretCiphertext: "encrypted-original", keyVersion: 1, confirmedAt: now, lastUsedStep: 42, status: "ACTIVE" };
     const factor = { ...originalFactor };
-    const originalCredential = { id: "credential-old", userId: owner.id, credentialId: "passkey-id", rpID: "portal.biel.dev.br", publicKey: Buffer.from("original-key"), revokedAt: null as Date | null };
+    const originalCredential = { id: "credential-old", userId: owner.id, credentialId: "passkey-id", rpID: "portal.example.test", publicKey: Buffer.from("original-key"), revokedAt: null as Date | null };
     const credential = { ...originalCredential };
     if (scenario.rival === "pending-passkey") {
       if (scenario.invalidation === "revoke") credential.revokedAt = now;
@@ -79,7 +79,11 @@ for (const scenario of cases) {
     const runTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
     assert.ok(findUser && runTransaction);
     const oldEnv = process.env.NODE_ENV;
+    const oldPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+    const oldHubHostname = process.env.VIRKI_HUB_HOSTNAME;
     process.env.NODE_ENV = "test";
+    process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+    process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
     Object.defineProperty(prisma.user, "findUnique", { ...findUser, value: async () => owner });
     Object.defineProperty(prisma, "$transaction", { ...runTransaction, value: async (callback: (tx: Prisma.TransactionClient) => Promise<unknown>) => callback(transaction) });
     context.after(() => {
@@ -87,6 +91,10 @@ for (const scenario of cases) {
       Object.defineProperty(prisma.user, "findUnique", findUser);
       if (oldEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = oldEnv;
+      if (oldPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+      else process.env.VIRKI_PORTAL_HOSTNAME = oldPortalHostname;
+      if (oldHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+      else process.env.VIRKI_HUB_HOSTNAME = oldHubHostname;
     });
     const attempt = await startMultiMethodRecovery(original, "USER", { proofs: ["TOTP"], adminReview: true }, "pt-BR", now);
     assert.deepEqual(created, scenario.creates ? [attempt.requestId] : []);

@@ -288,8 +288,12 @@ test("existing and nonexistent recovery IDs have identical public formats and un
   assert.ok(userFind && requestFind && runTransaction);
   const oldNodeEnv = process.env.NODE_ENV;
   const oldPasskeyFlag = process.env.VIRKI_PASSKEYS_ENABLED;
+  const oldPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const oldHubHostname = process.env.VIRKI_HUB_HOSTNAME;
   process.env.NODE_ENV = "test";
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
   Object.defineProperty(prisma.user, "findUnique", {
     ...userFind, value: async ({ where }: { where: { emailNormalized: string } }) => where.emailNormalized === knownEmail ? user : null
   });
@@ -307,6 +311,10 @@ test("existing and nonexistent recovery IDs have identical public formats and un
     else process.env.NODE_ENV = oldNodeEnv;
     if (oldPasskeyFlag === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
     else process.env.VIRKI_PASSKEYS_ENABLED = oldPasskeyFlag;
+    if (oldPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = oldPortalHostname;
+    if (oldHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = oldHubHostname;
   });
   const real = await startMultiMethodRecovery(knownEmail, "USER", policy, "pt-BR", now);
   const fake = await startMultiMethodRecovery("absent-recovery-id@integration.invalid", "USER", policy, "pt-BR", now);

@@ -255,10 +255,19 @@ test("configured production RPs route only their exact hosts and retain the pass
 
 test("rejected passkey login and management ceremonies generate sanitized audit events outside failed transactions", async (t) => {
   const beforeFlag = process.env.VIRKI_PASSKEYS_ENABLED;
+  const beforePortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const beforeHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const portalHostname = "portal.example.test";
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PORTAL_HOSTNAME = portalHostname;
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
   t.after(() => {
     if (beforeFlag === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
     else process.env.VIRKI_PASSKEYS_ENABLED = beforeFlag;
+    if (beforePortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = beforePortalHostname;
+    if (beforeHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = beforeHubHostname;
   });
 
   const events: Array<Record<string, unknown>> = [];
@@ -279,9 +288,9 @@ test("rejected passkey login and management ceremonies generate sanitized audit 
   }));
 
   async function rejected(action: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
-    const response = await POST(new Request("https://portal.biel.dev.br/api/passkeys", {
+    const response = await POST(new Request(`https://${portalHostname}/api/passkeys`, {
       method: "POST", headers: {
-        host: "portal.biel.dev.br", origin: "https://portal.biel.dev.br", "content-type": "application/json",
+        host: portalHostname, origin: `https://${portalHostname}`, "content-type": "application/json",
         "x-virki-audit-request-id": "35d3f69b-8c6e-4840-ae54-e1bd573c2926", ...headers
       }, body: JSON.stringify({ action, ...extra })
     }));
@@ -300,9 +309,9 @@ test("rejected passkey login and management ceremonies generate sanitized audit 
   assert.ok(events.every(item => item.requestId === "35d3f69b-8c6e-4840-ae54-e1bd573c2926"));
   assert.doesNotMatch(JSON.stringify(events), /private@example|wrong-password|private-credential-id|invalid-assertion|invalid-csrf/u);
 
-  const originResponse = await POST(new Request("https://portal.biel.dev.br/api/passkeys", {
+  const originResponse = await POST(new Request(`https://${portalHostname}/api/passkeys`, {
     method: "POST", headers: {
-      host: "portal.biel.dev.br", origin: "https://attacker.invalid", "content-type": "application/json"
+      host: portalHostname, origin: "https://attacker.invalid", "content-type": "application/json"
     }, body: JSON.stringify({ action: "login-options", email: "private@example.invalid", password: "wrong-password" })
   }));
   assert.equal(originResponse.status, 403);
