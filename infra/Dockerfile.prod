@@ -5,12 +5,13 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 ARG VIRKI_BUILD_REVISION
 ARG TARGETARCH
+ARG VIRKI_PUBLIC_SITE_HOSTNAME
 ARG VIRKI_PORTAL_HOSTNAME
 ARG VIRKI_HUB_HOSTNAME
 RUN node -e 'if (!/^[0-9a-f]{40}$/.test(process.argv[1] ?? "")) process.exit(1)' "$VIRKI_BUILD_REVISION"
 # Next.js compiles host-qualified OIDC rewrites at build time. Runtime Compose
 # environment variables alone cannot change the frozen routes manifest.
-RUN node -e 'const valid=h=>h.length<=253 && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(h) && !/^(?:[0-9]+\.){3}[0-9]+$/u.test(h); const portal=process.argv[1]??""; const hub=process.argv[2]??""; if(!portal) throw new Error("VIRKI_PORTAL_HOSTNAME is required for production image builds."); if(!hub) throw new Error("VIRKI_HUB_HOSTNAME is required for production image builds."); if(!valid(portal)) throw new Error("VIRKI_PORTAL_HOSTNAME must be a valid DNS hostname."); if(!valid(hub)) throw new Error("VIRKI_HUB_HOSTNAME must be a valid DNS hostname."); if(portal===hub || portal.endsWith(`.${hub}`) || hub.endsWith(`.${portal}`)) throw new Error("VIRKI_PORTAL_HOSTNAME and VIRKI_HUB_HOSTNAME must be non-overlapping hostnames.");' "$VIRKI_PORTAL_HOSTNAME" "$VIRKI_HUB_HOSTNAME"
+RUN node -e 'const valid=h=>h.length<=253 && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(h) && !/^(?:[0-9]+\.){3}[0-9]+$/u.test(h); const portal=process.argv[1]??""; const hub=process.argv[2]??""; const publicSite=process.argv[3]??""; if(!portal) throw new Error("VIRKI_PORTAL_HOSTNAME is required for production image builds."); if(!hub) throw new Error("VIRKI_HUB_HOSTNAME is required for production image builds."); if(!publicSite) throw new Error("VIRKI_PUBLIC_SITE_HOSTNAME is required for production image builds."); if(!valid(portal)) throw new Error("VIRKI_PORTAL_HOSTNAME must be a valid DNS hostname."); if(!valid(hub)) throw new Error("VIRKI_HUB_HOSTNAME must be a valid DNS hostname."); if(!valid(publicSite)) throw new Error("VIRKI_PUBLIC_SITE_HOSTNAME must be a valid DNS hostname."); if(portal===hub || portal.endsWith(`.${hub}`) || hub.endsWith(`.${portal}`)) throw new Error("VIRKI_PORTAL_HOSTNAME and VIRKI_HUB_HOSTNAME must be non-overlapping hostnames.");' "$VIRKI_PORTAL_HOSTNAME" "$VIRKI_HUB_HOSTNAME" "$VIRKI_PUBLIC_SITE_HOSTNAME"
 
 COPY package*.json ./
 COPY apps/public-site/package*.json ./apps/public-site/
@@ -28,7 +29,7 @@ COPY . .
 RUN npm run prisma:generate
 RUN npm run prisma:validate
 RUN npm run typecheck
-RUN VIRKI_PORTAL_HOSTNAME="$VIRKI_PORTAL_HOSTNAME" VIRKI_HUB_HOSTNAME="$VIRKI_HUB_HOSTNAME" npm run build
+RUN PUBLIC_SITE_URL="https://${VIRKI_PUBLIC_SITE_HOSTNAME}" VIRKI_PORTAL_HOSTNAME="$VIRKI_PORTAL_HOSTNAME" VIRKI_HUB_HOSTNAME="$VIRKI_HUB_HOSTNAME" npm run build
 # Reject an image whose compiled Next.js OIDC routes are bound to a different
 # host (or unexpectedly proxy to a foreign issuer), before export or deploy.
 RUN node scripts/assert-oidc-build-host.mjs "$VIRKI_PORTAL_HOSTNAME" "$VIRKI_HUB_HOSTNAME"
