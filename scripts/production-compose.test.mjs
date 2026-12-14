@@ -277,16 +277,23 @@ test("production services use preloaded exact-revision images without remote bui
   assert.doesNotMatch(migrator, /build:/u);
 });
 
-test("portal host reaches the hub OIDC proxy and Cloudflare tunnel uses no www alias", () => {
+test("custom public and Portal hosts reach configured surfaces and missing hosts fail closed", () => {
   const hub = serviceBlock(productionCompose, "hub");
   const publicSite = serviceBlock(productionCompose, "public-site");
-  assert.match(publicSite, /PUBLIC_SITE_URL:\s*https:\/\/\$\{VIRKI_PUBLIC_SITE_HOSTNAME:\?/u);
-  assert.match(environmentTemplate, /^VIRKI_PUBLIC_SITE_HOSTNAME=/mu);
+  assert.match(publicSite, /PUBLIC_SITE_URL:\s*https:\/\/\$\{VIRKI_PUBLIC_SITE_HOSTNAME:\?/u,
+    "production canonical origin must require the configured public host");
+  assert.match(hub, /VIRKI_PORTAL_HOSTNAME:\s*\$\{VIRKI_PORTAL_HOSTNAME:\?/u,
+    "production Hub must require the configured Portal host");
+  assert.match(hub, /VIRKI_HUB_HOSTNAME:\s*\$\{VIRKI_HUB_HOSTNAME:\?/u,
+    "production Hub must require its own configured host");
+  assert.match(environmentTemplate, /^VIRKI_PUBLIC_SITE_HOSTNAME=example\.com$/mu);
+  assert.match(environmentTemplate, /^VIRKI_PORTAL_HOSTNAME=portal\.example\.com$/mu);
+  assert.match(environmentTemplate, /^VIRKI_HUB_HOSTNAME=hub\.example\.com$/mu);
   assert.doesNotMatch(publicSite, /PUBLIC_SITE_URL:\s*\$\{PUBLIC_SITE_URL:-https:\/\//u,
-    "production public origin must be derived from the required configured host");
-  assert.match(hub, /VIRKI_PORTAL_HOSTNAME: \$\{VIRKI_PORTAL_HOSTNAME:\?/u);
-  assert.match(hub, /VIRKI_HUB_HOSTNAME: \$\{VIRKI_HUB_HOSTNAME:\?/u);
-  assert.match(serviceBlock(productionCompose, "public-site"), /VIRKI_PORTAL_URL: \$\{VIRKI_PORTAL_URL:-\}/u);
+    "production public origin cannot fall back to an install-specific default");
+  assert.doesNotMatch(hub, /VIRKI_(?:PORTAL|HUB)_HOSTNAME:.*(?:portal|hub)\.biel\.dev\.br/u,
+    "production surface hosts cannot fall back to the original install's domain");
+  assert.match(publicSite, /VIRKI_PORTAL_URL: \$\{VIRKI_PORTAL_URL:-\}/u);
   assert.match(hub, /VIRKI_PORTAL_URL: \$\{VIRKI_PORTAL_URL:-\}/u);
   assert.doesNotMatch(productionCompose, /VIRKI_PORTAL_URL:\s*\$\{VIRKI_PORTAL_URL:-https:\/\/portal\.biel\.dev\.br\}/u);
   assert.match(cloudflareCompose, /- oidc-issuer/u);

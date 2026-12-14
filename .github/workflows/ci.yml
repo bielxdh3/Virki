@@ -836,6 +836,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
+      PUBLIC_SITE_URL: https://www.example.test
       VIRKI_CORE_TEST_DATABASE_CONFIRM: disposable
       VIRKI_E2E_ACCESS_DIAGNOSTICS: "true"
 
