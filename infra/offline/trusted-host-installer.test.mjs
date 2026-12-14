@@ -91,6 +91,7 @@ test("operator-protected pin bytes cannot omit, duplicate, reorder or replace an
     "infra/offline/trusted-image-import.mjs",
     "infra/offline/trusted-release-coordinator.mjs",
     "scripts/lib/offline-release-ledger.mjs",
+    "scripts/lib/repository-identity.mjs",
   ].includes(entry.path));
   assert.equal(previousInventory.length, 8,
     "the predecessor pin inventory was exactly eight audited modules");

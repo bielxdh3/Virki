@@ -35,10 +35,10 @@ test("CI, CodeQL evidence, and approval workflows load the checked-in canonical 
   assert.equal(canonicalOutputs.runtime_image, RUNTIME_IMAGE);
   assert.equal(canonicalOutputs.migrator_image, MIGRATOR_IMAGE);
   assert.equal(canonicalOutputs.evidence_image, EVIDENCE_IMAGE);
-  assert.match(workflow, /id: canonical\s+run: node scripts\/lib\/repository-identity\.mjs --workflow-output/u);
+  assert.match(workflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
   assert.match(workflow, /is_canonical_repository: \$\{\{ steps\.canonical\.outputs\.is_canonical_repository \}\}/u);
-  assert.match(codeqlEvidenceWorkflow, /id: canonical\s+run: node scripts\/lib\/repository-identity\.mjs --workflow-output/u);
-  assert.match(approvalWorkflow, /id: canonical\s+run: node scripts\/lib\/repository-identity\.mjs --workflow-output/u);
+  assert.match(codeqlEvidenceWorkflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
+  assert.match(approvalWorkflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
   assert.doesNotMatch(`${workflow}\n${codeqlEvidenceWorkflow}\n${approvalWorkflow}`,
     /bielxdh3|ghcr\.io\/bielxdh3|github\.com\/bielxdh3\/Virki/u);
   assert.match(approvalWorkflow, /github\.actor == github\.repository_owner/u,

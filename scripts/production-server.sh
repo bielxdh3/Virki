@@ -206,7 +206,7 @@ verify_image_manifest() {
 load_repository_identity() {
   local identity_output
   local -a identity_fields=()
-  identity_output=$(node "$source_dir/scripts/lib/repository-identity.mjs" --shell-lines) || fail 'Checked-in repository identity could not be read.'
+  identity_output=$(node "$source_dir/scripts/repository-identity-cli.mjs" --shell-lines) || fail 'Checked-in repository identity could not be read.'
   mapfile -t identity_fields <<< "$identity_output"
   ((${#identity_fields[@]} == 6)) || fail 'Checked-in repository identity is malformed.'
   canonical_owner=${identity_fields[0]}

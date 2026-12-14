@@ -50,7 +50,7 @@ jobs:
 
       - name: Load checked-in canonical repository identity
         id: canonical
-        run: node scripts/lib/repository-identity.mjs --workflow-output
+        run: node scripts/repository-identity-cli.mjs --workflow-output
 
       - name: Reject legacy project identifiers
         run: npm run identity:verify

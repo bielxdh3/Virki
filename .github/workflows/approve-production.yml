@@ -33,7 +33,7 @@ jobs:
 
       - name: Load checked-in canonical repository identity
         id: canonical
-        run: node scripts/lib/repository-identity.mjs --workflow-output
+        run: node scripts/repository-identity-cli.mjs --workflow-output
 
       - name: Verify exact SHA and CI / CodeQL / GHCR release gates
         id: gate

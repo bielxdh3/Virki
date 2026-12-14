@@ -379,7 +379,7 @@ test("private GHCR transport requires CI-run-bound exact digests and isolates th
   assert.ok(transport.includes("^migrator_digest=sha256:[0-9a-f]{64}$"));
   assert.match(transport, /\.ghcr-read-token[\s\S]*?stat -c '%a'[\s\S]*?== 600/u);
   assert.match(transport, /mktemp -d[\s\S]*?DOCKER_CONFIG[\s\S]*?--password-stdin < "\$token"/u);
-  assert.match(transport, /load_repository_identity\(\)[\s\S]*?repository-identity\.mjs" --shell-lines/u);
+  assert.match(transport, /load_repository_identity\(\)[\s\S]*?repository-identity-cli\.mjs" --shell-lines/u);
   assert.match(transport, /docker pull "\$image@\$digest"/u);
   assert.match(transport, /org\.opencontainers\.image\.revision[\s\S]*?org\.opencontainers\.image\.source/u);
   assert.match(transport, /docker image tag "\$canonical_runtime_image@\$\{fields\[3\]#runtime_digest=\}" "virki-production-ci:/u);
