@@ -27,6 +27,7 @@ import { prisma, Prisma, type PrismaClient } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
+import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 
 export { DEVICE_COOKIE_NAME } from "./constants";
 export { hashRecoveryRequestKey };
@@ -1305,6 +1306,10 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
       // administrative credential is never changed here.
       secondFactorMethod: "EMAIL" as const
     } });
+    const loginAccountLimitHash = createLoginAccountRateLimitIdentifierHash(
+      scopeLoginRateLimitEmail(current.user.emailNormalized ?? current.user.email.trim().toLowerCase(), expectedRole)
+    );
+    await transaction.loginRateLimit.deleteMany({ where: { identifierHash: loginAccountLimitHash } });
     await enqueueEmailMessageForClient(transaction, { idempotencyKey: `account-recovery-password-changed:${request.id}`, kind: current.purpose === "INVITATION" ? "ACCOUNT_ACTIVATED" : "PASSWORD_CHANGED", recipientEmail: current.user.email, locale: "pt-BR", payload: { publicValues: { displayName: current.user.displayName ?? "" }, protectedValues: {} } });
     if (replacementRequired) {
       await createPendingRecoveryEmailChangeInTransaction(transaction, {
