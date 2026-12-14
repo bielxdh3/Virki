@@ -524,6 +524,16 @@ test("PR runtime smoke builds and supplies the exact-revision migrator fixture",
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
 });
 
+test("isolated PostgreSQL role fixtures receive the required configured production build hosts", () => {
+  const start = workflow.indexOf("- name: Test isolated PostgreSQL role separation");
+  assert.ok(start >= 0);
+  const end = workflow.indexOf("\n      - name:", start + 1);
+  const step = workflow.slice(start, end < 0 ? undefined : end);
+  assert.match(step, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
+  assert.match(step, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
+  assert.match(step, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+});
+
 test("main production runtime smoke receives the migrator image built for its exact revision", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   const build = publisher.indexOf("name: Build production and migrator images");

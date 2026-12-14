@@ -8,6 +8,7 @@ import { runProtectedWindowsJournalOperation, verifyTrustedWindowsDockerCli, LOC
 
 const DOCKER_EXE = "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe";
 const ID = /^[a-f0-9]{64}$/u;
+const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu;
 const RUN_LABEL = "virki.role-test.run";
 const FIXTURE_LABEL = "virki.role-test.fixture";
 const KIND_LABEL = "virki.role-test.kind";
@@ -55,6 +56,24 @@ function safeEnvironment(extra, mode = "windows-local") {
 function argument(args, key) {
   const at = args.indexOf(key);
   return at >= 0 ? args[at + 1] : undefined;
+}
+
+function roleMigrationBuildArgs(args) {
+  const values = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] !== "--build-arg") continue;
+    if (index + 1 >= args.length) return null;
+    values.push(args[++index]);
+  }
+  if (values.length !== 3) return null;
+  const [revision, portal, hub] = values;
+  const value = (entry, name) => entry.startsWith(`${name}=`) ? entry.slice(name.length + 1) : null;
+  const portalHostname = value(portal, "VIRKI_PORTAL_HOSTNAME");
+  const hubHostname = value(hub, "VIRKI_HUB_HOSTNAME");
+  if (!/^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(revision) ||
+      !portalHostname || !HOSTNAME.test(portalHostname) || !hubHostname || !HOSTNAME.test(hubHostname) ||
+      portalHostname.toLowerCase() === hubHostname.toLowerCase()) return null;
+  return values;
 }
 
 function identicalArgs(actual, expected) {
@@ -270,13 +289,13 @@ function requireReviewedRoleArguments(args, state) {
       identicalArgs(args, ["volume", "ls", "--quiet", "--filter", `name=^${args[4].slice(6, -1)}$`]);
     else if (sub === "inspect") allowed = args.length === 4 && args[2] === VOLUME_FORMAT && state.volumes.has(args[3]);
   } else if (op === "buildx" && sub === "build") {
-    const tag = args[16];
-    allowed = /^virki-role-test-migrator:[a-f0-9]{24}$/u.test(tag ?? "") &&
+    const buildArgs = roleMigrationBuildArgs(args);
+    const tag = argument(args, "--tag");
+    allowed = !!buildArgs && /^virki-role-test-migrator:[a-f0-9]{24}$/u.test(tag ?? "") &&
       identicalArgs(args, ["buildx", "build", "--load", "--platform", "linux/amd64",
         "--progress", "plain", "--file", "infra/Dockerfile.prod", "--target", "migrator",
-        "--build-arg", args[12], "--label", `${RUN_LABEL}=${state.runId}`,
-        "--tag", tag, "."]) &&
-      /^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(args[12]);
+        ...buildArgs.flatMap((buildArg) => ["--build-arg", buildArg]),
+        "--label", `${RUN_LABEL}=${state.runId}`, "--tag", tag, "."]);
   } else if (op === "create") {
     allowed = fixture(args[2]) && identicalArgs(args, expectedPostgresCreate(args[2], state.runId));
   } else if (op === "run") {
@@ -755,13 +774,13 @@ export class OwnedRoleDocker {
     let transformed = args;
     let creation;
     if (op === "buildx" && sub === "build") {
+      const buildArgs = roleMigrationBuildArgs(args);
       if (!args.includes("--load") || argument(args, "--platform") !== "linux/amd64" ||
         argument(args, "--progress") !== "plain" ||
         argument(args, "--file") !== "infra/Dockerfile.prod" ||
         argument(args, "--target") !== "migrator" ||
-        args.length !== 18 || args.at(-1) !== "." ||
+        args.length !== 22 || !buildArgs || args.at(-1) !== "." ||
         !/^virki-role-test-migrator:[a-f0-9]{24}$/u.test(argument(args, "--tag") ?? "") ||
-        !/^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(argument(args, "--build-arg") ?? "") ||
         !args.includes("--label") || args[args.indexOf("--label") + 1] !== `${RUN_LABEL}=${this.runId}`) {
         throw Error("Role fixture rejected unexpected migration image build.");
       }

@@ -496,6 +496,9 @@ jobs:
           # Hosted runner policy opts in to local disposable Docker only; the
           # runner environment and daemon identity are not cryptographic proof.
           VIRKI_ROLE_FIXTURE_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' && '1' || '0' }}
+          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
+          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
+          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
         run: npm run test:database:roles
 
       - name: Validate database backup and restore

@@ -384,7 +384,7 @@ test("private GHCR transport requires CI-run-bound exact digests and isolates th
   assert.match(transport, /org\.opencontainers\.image\.revision[\s\S]*?org\.opencontainers\.image\.source/u);
   assert.match(transport, /docker image tag "\$canonical_runtime_image@\$\{fields\[3\]#runtime_digest=\}" "virki-production-ci:/u);
   assert.match(transport, /docker image tag "\$canonical_migrator_image@\$\{fields\[4\]#migrator_digest=\}" "virki-migrator-ci:/u);
-  assert.doesNotMatch(transport, /ghcr\.io\/bielxdh3\/virki/u);
+  assert.equal(transport.includes("ghcr.io/bielxdh3/virki"), false);
   assert.doesNotMatch(transport, /docker build|docker load|--password=|docker system prune/u);
   assert.match(preflightScript, /for name in \.env \.env\.oidc \.env\.oidc-data \.ghcr-read-token/u);
 });

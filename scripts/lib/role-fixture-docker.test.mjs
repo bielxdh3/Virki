@@ -342,6 +342,8 @@ test("rejects unpinned migration build, unsafe privileges, and missing Buildx pu
 const roleImageBuild = ["buildx", "build", "--load", "--platform", "linux/amd64",
   "--progress", "plain", "--file", "infra/Dockerfile.prod", "--target", "migrator",
   "--build-arg", `VIRKI_BUILD_REVISION=${"f".repeat(40)}`,
+  "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
+  "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
   "--label", `virki.role-test.run=${runId}`, "--tag", `virki-role-test-migrator:${runId}`, "."];
 
 test("RED→GREEN: Windows Buildx executes only signed ProgramFiles binary with fresh private config and pinned default builder", () => {
