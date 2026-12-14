@@ -16,7 +16,7 @@ import { runProductionPreflight, SSH_OPTIONS } from "./production-preflight.mjs"
 const TRUST_FILES = ["ledger.json", "ssh-known-hosts", "transport-policy.json", "trust-policy.json"];
 const POLICY_FIELDS = [
   "version", "mode", "enabled", "expectedRevision", "sshAlias", "host", "port", "root",
-  "knownHostsSha256", "runtimeExpandedBytes", "migratorExpandedBytes", "databaseBytes",
+  "protectedContainerNames", "knownHostsSha256", "runtimeExpandedBytes", "migratorExpandedBytes", "databaseBytes",
 ];
 const SHA = /^[a-f0-9]{40}$/u;
 const HASH = /^[a-f0-9]{64}$/u;
