@@ -35,7 +35,12 @@ import {
   verifyLoginRecoveryCode,
   verifyTotpCode
 } from "./security";
-import { createRateLimitIdentifierHash } from "./rate-limit-config";
+import {
+  createLoginAccountRateLimitIdentifierHash,
+  createLoginAttemptRateLimitIdentifierHash,
+  createRateLimitIdentifierHash,
+  scopeLoginRateLimitEmail
+} from "./rate-limit-config";
 
 test("login ceremony diagnostics expose only fixed failure stages", () => {
   assert.equal(getLoginCeremonyFailureStage(new LoginCeremonyStartError("outbox-enqueue")), "outbox-enqueue");
@@ -570,6 +575,13 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
   };
   const mfaOperations: string[] = [];
   const revocations = { sessions: 0, elevations: 0, devices: 0, challenges: 0, oidcArtifacts: 0, passkeys: 0, passkeyChallenges: 0 };
+  const scopedLoginEmail = scopeLoginRateLimitEmail(email, role).toLowerCase();
+  const accountLoginLimitHash = createLoginAccountRateLimitIdentifierHash(scopedLoginEmail);
+  const sourceLoginLimitHash = createLoginAttemptRateLimitIdentifierHash(scopedLoginEmail, "203.0.113.25");
+  const loginRateLimitRows = new Map<string, { identifierHash: string; attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date }>([
+    [accountLoginLimitHash, { identifierHash: accountLoginLimitHash, attempts: 25, windowStartedAt: now, blockedUntil: new Date(now.getTime() + 60_000), expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }],
+    [sourceLoginLimitHash, { identifierHash: sourceLoginLimitHash, attempts: 3, windowStartedAt: now, blockedUntil: null, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) }]
+  ]);
   let oidcAccountIdHash: unknown;
   let requestStatus = "APPROVED";
   let passwordHash = "old-password-hash";
@@ -585,8 +597,23 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
       return 1;
     },
     loginRateLimit: {
-      findUnique: async () => null,
-      create: async () => ({})
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => loginRateLimitRows.get(where.identifierHash) ?? null,
+      create: async ({ data }: { data: { identifierHash: string; attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date } }) => {
+        loginRateLimitRows.set(data.identifierHash, data);
+        return data;
+      },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: Partial<{ attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date }> }) => {
+        const current = loginRateLimitRows.get(where.identifierHash);
+        if (!current) throw new Error("Expected rate-limit row.");
+        loginRateLimitRows.set(where.identifierHash, { ...current, ...data });
+        return { count: 1 };
+      },
+      deleteMany: async ({ where }: { where: { identifierHash: string | { in: string[] } } }) => {
+        const identifiers = typeof where.identifierHash === "string" ? [where.identifierHash] : where.identifierHash.in;
+        let count = 0;
+        for (const identifierHash of identifiers) if (loginRateLimitRows.delete(identifierHash)) count += 1;
+        return { count };
+      }
     },
     accountRecoveryRequest: {
       findUnique: async () => ({ ...request, status: requestStatus }),
@@ -681,6 +708,8 @@ test(`approved ${role} password recovery atomically invalidates old passkeys, TO
   assert.equal(totpFactor.status, "REVOKED");
   assert.equal(userUpdateData?.secondFactorMethod, "EMAIL");
   assert.deepEqual(recoveryCodes, []);
+  assert.equal(loginRateLimitRows.has(accountLoginLimitHash), false, "password recovery clears the account-wide password backoff");
+  assert.equal(loginRateLimitRows.has(sourceLoginLimitHash), true, "recovery preserves the existing origin-specific request budget");
   assert.equal(auditEvent, "ACCOUNT_RECOVERY_CONSUMED");
 });
 }

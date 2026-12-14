@@ -34,6 +34,9 @@ const DUMMY_PASSWORD_HASH =
 const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
 const LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS = 20;
+const LOGIN_ACCOUNT_MAX_BACKOFF_ATTEMPTS = LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS + 5;
+const LOGIN_ACCOUNT_BACKOFF_BASE_MS = 30_000;
+const LOGIN_ACCOUNT_BACKOFF_MAX_MS = 15 * 60 * 1000;
 const LOGIN_RATE_LIMIT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const LOGIN_RATE_LIMIT_LOCK_TIMEOUT_MS = 5_000;
 const LOGIN_SOURCE_RATE_LIMIT_MAX_ATTEMPTS = 30;
@@ -94,9 +97,12 @@ export type LoginAuthenticationResult =
       failureMode: "invalid-credentials" | "rate-limited" | "limiter-unavailable";
     };
 
-type LoginAttemptReservation =
-  | { accountBlocked: true; accountWindowStartedAt: null }
-  | { accountBlocked: false; accountWindowStartedAt: Date };
+type LoginAttemptReservation = {
+  accountAttemptReserved: true;
+  accountAttempts: number;
+  accountWindowStartedAt: Date;
+  accountRecovery: boolean;
+};
 
 type AuthenticationUserRecord = {
   id: string;
@@ -397,9 +403,9 @@ export async function authenticateUserWithRateLimit(
     const activeSourceReservation = sourceReservation;
     const activeSourceIdentifier = sourceIdentifier;
     authenticationTransactionStarted = true;
-    // Short transaction: blocked accounts keep a source/account-source reservation so a
-    // valid password can recover the account bucket without allowing unbounded guesses.
-    // Argon2id runs after the transaction, with no account lock held.
+    // Reserve the shared account attempt under the account lock. An active backoff
+    // denies every origin; Argon2id runs only for the single reservation allowed
+    // after the cooldown, with no database lock held during verification.
     const reservation = await prisma.$transaction<LoginAuthenticationResult | LoginAttemptReservation>(
       async (transaction) => {
         await lockLoginRateLimitIdentifier(transaction, accountIdentifierHash);
@@ -414,7 +420,22 @@ export async function authenticateUserWithRateLimit(
           select: { attempts: true, windowStartedAt: true, blockedUntil: true }
         });
 
-        const accountBlocked = Boolean(accountEntry && isLoginRateLimitBlocked(accountEntry, checkedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS));
+        const accountBlockedUntil = accountEntry
+          ? accountEntry.blockedUntil ?? (accountEntry.attempts >= LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS
+            ? getRateLimitWindowResetAt(accountEntry.windowStartedAt)
+            : null)
+          : null;
+        if (accountBlockedUntil && accountBlockedUntil > checkedAt) {
+          if (activeSourceIdentifier && activeSourceReservation) {
+            await refundRateLimitAttemptInTransaction(
+              transaction,
+              activeSourceIdentifier,
+              activeSourceReservation.windowStartedAt,
+              LOGIN_SOURCE_RATE_LIMIT_MAX_ATTEMPTS
+            );
+          }
+          return { user: null, failureMode: "rate-limited" };
+        }
         if (entry && isLoginRateLimitBlocked(entry, checkedAt)) {
           if (activeSourceIdentifier && activeSourceReservation) {
             await refundRateLimitAttemptInTransaction(
@@ -427,21 +448,19 @@ export async function authenticateUserWithRateLimit(
           return { user: null, failureMode: "rate-limited" };
         }
 
-        if (accountBlocked) {
-          await recordFailedLoginEntry(transaction, identifierHash, checkedAt);
-          return { accountBlocked: true, accountWindowStartedAt: null };
-        }
-
+        const accountWindowExpired = !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, checkedAt);
+        const accountAttempts = accountWindowExpired
+          ? 1
+          : Math.min(accountEntry.attempts + 1, LOGIN_ACCOUNT_MAX_BACKOFF_ATTEMPTS);
+        const accountWindowStartedAt = accountWindowExpired ? checkedAt : accountEntry.windowStartedAt;
+        const accountRecovery = !accountWindowExpired && accountEntry.attempts >= LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS;
         await recordFailedLoginEntry(transaction, identifierHash, checkedAt);
-        await recordFailedLoginEntry(transaction, accountIdentifierHash, checkedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
-        return {
-          accountBlocked: false,
-          accountWindowStartedAt: !accountEntry || isRateLimitWindowExpired(accountEntry.windowStartedAt, checkedAt) ? checkedAt : accountEntry.windowStartedAt
-        };
+        await recordAccountPasswordAttemptInTransaction(transaction, accountIdentifierHash, checkedAt, accountEntry);
+        return { accountAttemptReserved: true, accountAttempts, accountWindowStartedAt, accountRecovery };
       },
       { maxWait: 5_000, timeout: 15_000 }
     );
-    if (!("accountBlocked" in reservation)) {
+    if (!("accountAttemptReserved" in reservation)) {
       sourceReservation = null;
       return reservation;
     }
@@ -453,9 +472,10 @@ export async function authenticateUserWithRateLimit(
       password,
       requiredRole
     );
-    if (!user) return { user: null, failureMode: reservation.accountBlocked ? "rate-limited" : "invalid-credentials" };
+    if (!user) return { user: null, failureMode: "invalid-credentials" };
 
-    // A correct password releases its own reservations and resets only this browser/source pair.
+    // A correct password releases only its own reservations; a proven account can recover
+    // an old backoff only when no later account attempts were reserved concurrently.
     await prisma.$transaction(
       async (transaction) => {
         await lockLoginRateLimitIdentifier(transaction, accountIdentifierHash);
@@ -468,12 +488,24 @@ export async function authenticateUserWithRateLimit(
             LOGIN_SOURCE_RATE_LIMIT_MAX_ATTEMPTS
           );
         }
-        if (!reservation.accountBlocked) {
-          await refundRateLimitAttemptInTransaction(transaction, rateLimitEmail, reservation.accountWindowStartedAt, LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS);
-        }
-        await transaction.loginRateLimit.deleteMany({
-          where: { identifierHash: { in: reservation.accountBlocked ? [accountIdentifierHash, identifierHash] : [identifierHash] } }
+        await transaction.loginRateLimit.deleteMany({ where: { identifierHash: { in: [identifierHash] } } });
+        const currentAccountEntry = await transaction.loginRateLimit.findUnique({
+          where: { identifierHash: accountIdentifierHash },
+          select: { attempts: true, windowStartedAt: true }
         });
+        const canClearAccountBackoff = reservation.accountRecovery &&
+          currentAccountEntry?.attempts === reservation.accountAttempts &&
+          currentAccountEntry.windowStartedAt.getTime() === reservation.accountWindowStartedAt.getTime();
+        if (canClearAccountBackoff) {
+          await transaction.loginRateLimit.deleteMany({ where: { identifierHash: { in: [accountIdentifierHash] } } });
+        } else {
+          await refundRateLimitAttemptInTransaction(
+            transaction,
+            rateLimitEmail,
+            reservation.accountWindowStartedAt,
+            LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS
+          );
+        }
       },
       { maxWait: 5_000, timeout: 15_000 }
     );
@@ -711,6 +743,40 @@ async function recordFailedLoginEntry(
       expiresAt
     }
   });
+}
+
+async function recordAccountPasswordAttemptInTransaction(
+  transaction: Prisma.TransactionClient,
+  identifierHash: string,
+  now: Date,
+  existing: { attempts: number; windowStartedAt: Date } | null
+): Promise<void> {
+  const expiresAt = new Date(now.getTime() + LOGIN_RATE_LIMIT_RETENTION_MS);
+  if (!existing || isRateLimitWindowExpired(existing.windowStartedAt, now)) {
+    const data = { attempts: 1, windowStartedAt: now, blockedUntil: null, expiresAt };
+    if (existing) await transaction.loginRateLimit.update({ where: { identifierHash }, data });
+    else await transaction.loginRateLimit.create({ data: { identifierHash, ...data } });
+    return;
+  }
+
+  const attempts = Math.min(existing.attempts + 1, LOGIN_ACCOUNT_MAX_BACKOFF_ATTEMPTS);
+  const backoffMs = getLoginAccountBackoffMs(attempts);
+  // Set the shared cooldown before Argon2 so concurrent origins cannot all reserve password checks.
+  await transaction.loginRateLimit.update({
+    where: { identifierHash },
+    data: {
+      attempts,
+      windowStartedAt: existing.windowStartedAt,
+      blockedUntil: backoffMs === null ? null : new Date(now.getTime() + backoffMs),
+      expiresAt
+    }
+  });
+}
+
+function getLoginAccountBackoffMs(attempts: number): number | null {
+  if (attempts < LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS) return null;
+  const step = Math.min(attempts - LOGIN_ACCOUNT_RATE_LIMIT_MAX_ATTEMPTS, 5);
+  return Math.min(LOGIN_ACCOUNT_BACKOFF_BASE_MS * 2 ** step, LOGIN_ACCOUNT_BACKOFF_MAX_MS);
 }
 
 function isLoginRateLimitBlocked(
