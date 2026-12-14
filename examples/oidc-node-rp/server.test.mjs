@@ -398,3 +398,44 @@ test('callback cannot consume a predecessor session minted by a different issuer
   assert.equal(sessions.has(hashId(previous)), true);
   assert.equal(sessions.size, 1);
 });
+
+test('synthetic existing RP links a new pairwise subject to the authenticated local account and retains its legacy link', () => {
+  // Test-only model of an RP-owned identity table; no issuer, external RP, or real user data is involved.
+  const issuer = ISSUER;
+  const clientId = 'existing-rp-client';
+  const accounts = new Set(['local-account-1', 'local-account-2']);
+  const identities = new Map();
+  const key = ({ issuer: identityIssuer, clientId: identityClient, subject }) =>
+    JSON.stringify([identityIssuer, identityClient, subject]);
+  const findAccount = (identity) => identities.get(key(identity)) ?? null;
+  const linkAuthenticatedIdentity = ({ authenticatedAccountId, ...identity }) => {
+    assert.ok(accounts.has(authenticatedAccountId), 'linking requires an existing authenticated local account');
+    const identityKey = key(identity);
+    const owner = identities.get(identityKey);
+    assert.ok(!owner || owner === authenticatedAccountId, 'an OIDC identity already linked elsewhere cannot be claimed');
+    identities.set(identityKey, authenticatedAccountId);
+  };
+  const legacyIdentity = { issuer, clientId, subject: 'legacy-public-user-id' };
+  const pairwiseIdentity = { issuer, clientId, subject: 'new-opaque-pairwise-subject' };
+  const conflictingIdentity = { issuer, clientId, subject: 'subject-owned-by-another-account' };
+
+  identities.set(key(legacyIdentity), 'local-account-1');
+  identities.set(key(conflictingIdentity), 'local-account-2');
+
+  assert.equal(findAccount(legacyIdentity), 'local-account-1', 'the exact legacy identity resolves before linking');
+  assert.equal(findAccount({ ...legacyIdentity, clientId: 'another-rp-client' }), null,
+    'a linked subject is isolated to this RP client');
+  assert.equal(findAccount({ ...legacyIdentity, issuer: 'https://another-issuer.example.test' }), null,
+    'a linked subject is isolated to this issuer');
+  assert.equal(findAccount({ ...pairwiseIdentity, email: 'existing-user@example.test' }), null,
+    'an unknown subject must not be joined by a matching email');
+  assert.throws(() => linkAuthenticatedIdentity({ ...pairwiseIdentity, authenticatedAccountId: null }),
+    /existing authenticated local account/u);
+  assert.throws(() => linkAuthenticatedIdentity({ ...conflictingIdentity, authenticatedAccountId: 'local-account-1' }),
+    /already linked elsewhere/u);
+
+  linkAuthenticatedIdentity({ ...pairwiseIdentity, authenticatedAccountId: 'local-account-1' });
+  assert.equal(findAccount(legacyIdentity), 'local-account-1', 'keep the old subject link during migration');
+  assert.equal(findAccount(pairwiseIdentity), 'local-account-1', 'the new subject resolves to the same RP account');
+  assert.equal(findAccount(conflictingIdentity), 'local-account-2', 'a rejected claim leaves the existing owner unchanged');
+});
