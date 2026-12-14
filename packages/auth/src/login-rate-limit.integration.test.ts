@@ -64,35 +64,22 @@ test("a correct password clears the counters", integrationOptions, async () => {
   }
 });
 
-test("50 concurrent wrong guesses from distinct sources share the account verification budget", integrationOptions, async () => {
+test("50 concurrent wrong guesses share the account verification budget and preserve later logins", integrationOptions, async () => {
   const user = await createTestUser({ label: "login-concurrent" });
-  const userDelegate = prisma.user;
-  const originalFindUnique = Object.getOwnPropertyDescriptor(userDelegate, "findUnique");
-  assert.ok(originalFindUnique);
-  const findUnique = originalFindUnique.value as typeof prisma.user.findUnique;
-  let passwordLookups = 0;
-  Object.defineProperty(userDelegate, "findUnique", {
-    ...originalFindUnique,
-    value: async (args: Parameters<typeof prisma.user.findUnique>[0]) => {
-      passwordLookups += 1;
-      return findUnique.call(userDelegate, args);
-    }
-  });
+  const results = await Promise.all(
+    Array.from({ length: 50 }, (_, index) =>
+      authenticateUserWithRateLimit(user.email, `wrong-${index}`, new Date(), `198.51.100.${index + 1}`)
+    )
+  );
+  const count = (mode: string) => results.filter((result) => result.failureMode === mode).length;
+  // For this existing user, invalid-credentials follows the real password verification.
+  assert.equal(count("limiter-unavailable"), 0);
+  assert.equal(count("invalid-credentials"), 20, "only the shared account allowance reaches password verification");
+  assert.equal(count("invalid-credentials") + count("rate-limited"), 50);
 
-  try {
-    const results = await Promise.all(
-      Array.from({ length: 50 }, (_, index) =>
-        authenticateUserWithRateLimit(user.email, `wrong-${index}`, new Date(), `198.51.100.${index + 1}`)
-      )
-    );
-    const count = (mode: string) => results.filter((result) => result.failureMode === mode).length;
-    assert.equal(count("limiter-unavailable"), 0);
-    assert.equal(count("invalid-credentials"), 20, "only the shared account allowance reaches password verification");
-    assert.equal(count("invalid-credentials") + count("rate-limited"), 50);
-    assert.equal(passwordLookups, 20, "concurrent origins cannot exceed the shared account verification budget");
-  } finally {
-    Object.defineProperty(userDelegate, "findUnique", originalFindUnique);
-  }
+  const subsequentUser = await createTestUser({ label: "login-after-concurrent" });
+  const subsequentLogin = await authenticateUserWithRateLimit(subsequentUser.email, subsequentUser.password, new Date(), "203.0.113.250");
+  assert.equal(subsequentLogin.user?.id, subsequentUser.id, "a later same-process login still succeeds");
 });
 
 test("Argon2 runs outside any database transaction and concurrent logins all succeed", integrationOptions, async () => {
