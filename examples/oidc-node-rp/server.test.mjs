@@ -422,11 +422,13 @@ test('synthetic existing RP links a new pairwise subject to the authenticated lo
   identities.set(key(legacyIdentity), 'local-account-1');
   identities.set(key(conflictingIdentity), 'local-account-2');
 
-  assert.equal(findAccount(legacyIdentity), 'local-account-1');
+  assert.equal(findAccount(legacyIdentity), 'local-account-1', 'the exact legacy identity resolves before linking');
+  assert.equal(findAccount({ ...legacyIdentity, clientId: 'another-rp-client' }), null,
+    'a linked subject is isolated to this RP client');
+  assert.equal(findAccount({ ...legacyIdentity, issuer: 'https://another-issuer.example.test' }), null,
+    'a linked subject is isolated to this issuer');
   assert.equal(findAccount({ ...pairwiseIdentity, email: 'existing-user@example.test' }), null,
     'an unknown subject must not be joined by a matching email');
-  assert.equal(findAccount({ ...pairwiseIdentity, clientId: 'another-rp-client' }), null,
-    'subjects are scoped to the issuer and this RP client');
   assert.throws(() => linkAuthenticatedIdentity({ ...pairwiseIdentity, authenticatedAccountId: null }),
     /existing authenticated local account/u);
   assert.throws(() => linkAuthenticatedIdentity({ ...conflictingIdentity, authenticatedAccountId: 'local-account-1' }),
