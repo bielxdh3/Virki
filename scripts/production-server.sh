@@ -2239,6 +2239,10 @@ install_source() {
   [[ -f "$role_script" && ! -L "$role_script" ]] || fail 'PostgreSQL role initializer is missing or unsafe.'
   chmod 644 -- "$role_script"
   [[ "$(stat -c '%a' -- "$role_script")" == 644 ]] || fail 'PostgreSQL role initializer is not readable by the database container.'
+  # apply_email_worker_database_role checks this mode again after migrations.
+  local worker_role_script="$release/infra/postgres-init/11-virki-email-worker-role.sh"
+  [[ -f "$worker_role_script" && ! -L "$worker_role_script" ]] || fail 'Email-worker PostgreSQL role initializer is missing or unsafe.'
+  chmod 644 -- "$worker_role_script"
   rm -f -- "$archive" || fail 'Verified source archive could not be removed after staging.'
   if [[ "$preserve_live_markers" == true ]]; then
     # A prepared, immutable rescue source is NOT an activated release.
