@@ -1221,6 +1221,13 @@ recovery_snapshot_sql() {
     # initializes PROCESSING leases from updatedAt. Do not fabricate a lease
     # when the column already exists, including an intentional NULL value.
     recovery_lease_expression="CASE WHEN to_jsonb(message) ? 'processingLeaseExpiresAt' THEN to_jsonb(message)->>'processingLeaseExpiresAt' WHEN \"status\"::text = 'PROCESSING' THEN to_jsonb(message)->>'updatedAt' ELSE NULL END"
+    # The pairwise migration replaces raw selectors inside these keys with their
+    # SHA-256. Predict exactly that rewrite, and only while the migration is
+    # still pending (the legacy column exists), so it is never applied twice.
+    local rekey_prefix selector_pending='EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('\''public."SecurityElevation"'\'') AND attname = '\''requestKey'\'' AND NOT attisdropped)'
+    for rekey_prefix in admin-elevation admin-credential-email-recovered security-ceremony security-ceremony-email-proof account-recovery-approved recovery-new-mail; do
+      recovery_key_expression="CASE WHEN $selector_pending AND starts_with(\"idempotencyKey\", '$rekey_prefix:') THEN '$rekey_prefix:' || encode(sha256(convert_to(substring(\"idempotencyKey\" FROM $((${#rekey_prefix} + 2))), 'UTF8')), 'hex') ELSE $recovery_key_expression END"
+    done
   elif [[ "$snapshot_phase" != after_migrations ]]; then
     fail 'Recovery outbox snapshot phase is invalid.'
   fi
@@ -2098,6 +2105,10 @@ install_source() {
   [[ -f "$role_script" && ! -L "$role_script" ]] || fail 'PostgreSQL role initializer is missing or unsafe.'
   chmod 644 -- "$role_script"
   [[ "$(stat -c '%a' -- "$role_script")" == 644 ]] || fail 'PostgreSQL role initializer is not readable by the database container.'
+  # apply_email_worker_database_role checks this mode again after migrations.
+  local worker_role_script="$release/infra/postgres-init/11-virki-email-worker-role.sh"
+  [[ -f "$worker_role_script" && ! -L "$worker_role_script" ]] || fail 'Email-worker PostgreSQL role initializer is missing or unsafe.'
+  chmod 644 -- "$worker_role_script"
   rm -f -- "$archive" || fail 'Verified source archive could not be removed after staging.'
   if [[ "$preserve_live_markers" == true ]]; then
     # A prepared, immutable rescue source is NOT an activated release.
