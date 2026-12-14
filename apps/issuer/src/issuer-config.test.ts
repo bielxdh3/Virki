@@ -11,7 +11,7 @@ test("production fails closed without an issuer", () => {
 });
 
 test("non-production keeps the fallback", () => {
-  assert.equal(readIssuer(env({ NODE_ENV: "development" })), "https://portal.biel.dev.br");
+  assert.equal(readIssuer(env({ NODE_ENV: "development" })), "http://localhost:3003");
 });
 
 test("issuer validation is preserved", () => {

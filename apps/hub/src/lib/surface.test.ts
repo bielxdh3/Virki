@@ -4,10 +4,23 @@ import { getSurface, getSurfaceBaseUrl, hasSameOrigin, requestHost, safeReturnTo
 
 test("surfaces use the verified Host header and exact configured hostnames", () => {
   const headers = new Headers({ host: "portal.biel.dev.br", "x-forwarded-host": "hub.biel.dev.br" });
+  const env = { VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br" };
   assert.equal(requestHost(headers), "portal.biel.dev.br");
-  assert.equal(getSurface(headers), "portal");
-  assert.equal(getSurface(new Headers({ host: "hub.biel.dev.br" })), "hub");
-  assert.equal(getSurface(new Headers({ host: "portal.biel.dev.br.attacker.invalid" })), "unknown");
+  assert.equal(getSurface(headers, env), "portal");
+  assert.equal(getSurface(new Headers({ host: "hub.biel.dev.br" }), env), "hub");
+  assert.equal(getSurface(new Headers({ host: "portal.biel.dev.br.attacker.invalid" }), env), "unknown");
+});
+
+test("production surface routing requires distinct configured hosts", () => {
+  assert.throws(() => getSurface(new Headers({ host: "portal.example.test" }), { NODE_ENV: "production" }),
+    /VIRKI_PORTAL_HOSTNAME is required in production/u);
+  assert.throws(() => getSurface(new Headers({ host: "auth.example.test" }), {
+    NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "auth.example.test", VIRKI_HUB_HOSTNAME: "hub.auth.example.test"
+  }), /non-overlapping/u);
+
+  const install = { NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_HOSTNAME: "hub.example.test" };
+  assert.equal(getSurface(new Headers({ host: "portal.example.test" }), install), "portal");
+  assert.equal(getSurface(new Headers({ host: "hub.example.test" }), install), "hub");
 });
 
 test("return targets remain relative and reject protocol-relative or auth-loop destinations", () => {
@@ -50,16 +63,19 @@ test("production redirect origins use canonical surface hosts, never the interna
   const headers = new Headers({ host: "portal.biel.dev.br", "x-forwarded-host": "attacker.invalid" });
   const base = getSurfaceBaseUrl(headers, "http://hub:3001/login", {
     NODE_ENV: "production",
-    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br"
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
   });
   assert.equal(base?.origin, "https://portal.biel.dev.br");
   assert.equal(getSurfaceBaseUrl(headers, "http://hub:3001/login", {
     NODE_ENV: "production",
     VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
     VIRKI_PORTAL_URL: "https://attacker.invalid"
   }), null);
   assert.equal(getSurfaceBaseUrl(headers, "http://hub:3001/login", {
     NODE_ENV: "production",
-    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br/path"
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br/path",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
   }), null);
 });

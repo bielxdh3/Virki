@@ -21,7 +21,7 @@ test("native ADMIN passkey audit selection budgets only unverified actors", () =
 
 test("native ADMIN passkey Origin flood is bounded while a verified ADMIN denial remains audited", async () => {
   const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "CLOUDFLARE_ACCESS_JWT_REQUIRED",
-    "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
+    "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
     "VIRKI_AUDIT_HASH_SECRET"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalAudit = prisma.auditLog.create;
@@ -33,7 +33,7 @@ test("native ADMIN passkey Origin flood is bounded while a verified ADMIN denial
   try {
     Object.assign(process.env, {
       NODE_ENV: "production", VIRKI_HUB_PERIMETER_MODE: "native",
-      CLOUDFLARE_ACCESS_JWT_REQUIRED: "false", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
+      CLOUDFLARE_ACCESS_JWT_REQUIRED: "false", VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
       VIRKI_PASSKEYS_ENABLED: "true", VIRKI_ADMIN_PASSKEYS_ENABLED: "true",
       VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
     });
@@ -85,7 +85,7 @@ test("native ADMIN passkey Origin flood is bounded while a verified ADMIN denial
 
 test("same-Origin native ADMIN passkey proof rejection cannot generate unlimited anonymous audit writes", async () => {
   const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "CLOUDFLARE_ACCESS_JWT_REQUIRED",
-    "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
+    "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
     "VIRKI_AUDIT_HASH_SECRET"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalAudit = prisma.auditLog.create;
@@ -94,7 +94,7 @@ test("same-Origin native ADMIN passkey proof rejection cannot generate unlimited
     Reflect.set(process.env, "NODE_ENV", "production");
     Object.assign(process.env, {
       VIRKI_HUB_PERIMETER_MODE: "native", CLOUDFLARE_ACCESS_JWT_REQUIRED: "false",
-      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PASSKEYS_ENABLED: "true",
+      VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PASSKEYS_ENABLED: "true",
       VIRKI_ADMIN_PASSKEYS_ENABLED: "true", VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
     });
     prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => {
@@ -128,7 +128,7 @@ test("native ADMIN passkey with forged well-shaped cookie and bad CSRF must not 
   const { createRequestStoreForAPI } = await import("next/dist/server/async-storage/request-store");
   const { NextRequest } = await import("next/server");
   const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "CLOUDFLARE_ACCESS_JWT_REQUIRED",
-    "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
+    "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED",
     "VIRKI_AUDIT_HASH_SECRET"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalLookup = prisma.session.findUnique;
@@ -141,7 +141,7 @@ test("native ADMIN passkey with forged well-shaped cookie and bad CSRF must not 
     Reflect.set(process.env, "NODE_ENV", "production");
     Object.assign(process.env, {
       VIRKI_HUB_PERIMETER_MODE: "native", CLOUDFLARE_ACCESS_JWT_REQUIRED: "false",
-      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PASSKEYS_ENABLED: "true",
+      VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PASSKEYS_ENABLED: "true",
       VIRKI_ADMIN_PASSKEYS_ENABLED: "true", VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
     });
     prisma.session.findUnique = (async () => {
@@ -213,9 +213,9 @@ test("ADMIN passkey login remains blocked and forged portal-host enrollment cann
   assert.equal((await request("hub.biel.dev.br", "admin-register-options")).status, 404, "ADMIN flag closed before session/database access");
 });
 
-test("staging RP opt-in routes only the exact configured portal host, never production or a spoof", async (t) => {
+test("configured production RPs route only their exact hosts and retain the passkey feature gate", async (t) => {
   const keys = [
-    "NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "VIRKI_STAGING_PASSKEY_RP_ENABLED",
+    "NODE_ENV", "VIRKI_HUB_PERIMETER_MODE",
     "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME",
     "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED"
   ] as const;
@@ -232,7 +232,6 @@ test("staging RP opt-in routes only the exact configured portal host, never prod
   Object.assign(process.env, {
     NODE_ENV: "production",
     VIRKI_HUB_PERIMETER_MODE: "native",
-    VIRKI_STAGING_PASSKEY_RP_ENABLED: "true",
     VIRKI_PORTAL_HOSTNAME: portal,
     VIRKI_HUB_HOSTNAME: hub,
     VIRKI_PASSKEYS_ENABLED: "true",
@@ -244,14 +243,14 @@ test("staging RP opt-in routes only the exact configured portal host, never prod
     body: JSON.stringify({ action })
   }));
 
-  assert.equal((await probe(portal)).status, 400, "the exact staging portal reaches the unrecognized-action guard");
-  assert.equal((await probe("portal.biel.dev.br")).status, 404, "production passkeys cannot be reached from staging");
-  assert.equal((await probe(`evil.${portal}`)).status, 404, "subdomain spoofing never inherits a staging RP");
+  assert.equal((await probe(portal)).status, 400, "the configured portal reaches the unrecognized-action guard without a staging-only switch");
+  assert.equal((await probe("portal.biel.dev.br")).status, 404, "a previous hostname is rejected after the configured host changes");
+  assert.equal((await probe(`evil.${portal}`)).status, 404, "subdomain spoofing never inherits a configured RP");
   assert.equal((await probe(hub)).status, 404, "USER RP cannot become the ADMIN host");
   assert.equal((await probe(portal, "admin-unsupported")).status, 404, "ADMIN RP cannot become the USER host");
 
-  process.env.VIRKI_STAGING_PASSKEY_RP_ENABLED = "false";
-  assert.equal((await probe(portal)).status, 404, "changing a hostname alone must never enable staging passkeys");
+  process.env.VIRKI_PASSKEYS_ENABLED = "false";
+  assert.equal((await probe(portal)).status, 404, "the master passkey feature flag remains closed");
 });
 
 test("rejected passkey login and management ceremonies generate sanitized audit events outside failed transactions", async (t) => {

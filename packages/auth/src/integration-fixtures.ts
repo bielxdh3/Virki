@@ -11,6 +11,10 @@ import type { ElevationScope } from "./elevation-scopes";
 export const integrationEnabled = process.env.VIRKI_INTEGRATION_ENABLED === "true";
 export const integrationOptions = { skip: integrationEnabled ? false : "disposable integration database not configured" } as const;
 
+// Keep real-database integration fixtures bound to the existing tested host pair.
+process.env.VIRKI_PORTAL_HOSTNAME = "portal.biel.dev.br";
+process.env.VIRKI_HUB_HOSTNAME = "hub.biel.dev.br";
+
 export function uniqueEmail(label: string): string {
   // RFC mailbox local parts are at most 64 UTF-8 bytes. All fixture labels
   // are ASCII; preserve the UUID's uniqueness while respecting that bound.

@@ -1,0 +1,1 @@
+ALTER TABLE "PasskeyCredential" ALTER COLUMN "rpID" DROP DEFAULT;

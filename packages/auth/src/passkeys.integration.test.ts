@@ -568,7 +568,7 @@ test("account lock delay cannot convert an expired or revoked acting session int
   const user = await createTestUser({ label: "passkey-lock-expiry" });
   const session = await prisma.session.create({ data: { userId: user.id, tokenHash: randomBytes(32).toString("hex"), expiresAt: new Date(Date.now() + 60_000) } });
   const row = await prisma.passkeyCredential.create({ data: {
-    userId: user.id, credentialId: randomBytes(32).toString("base64url"), publicKey: randomBytes(32), counter: 0n,
+    userId: user.id, credentialId: randomBytes(32).toString("base64url"), rpID: "portal.biel.dev.br", publicKey: randomBytes(32), counter: 0n,
     transports: ["internal"], backupEligible: false, backupState: false, name: "Original"
   } });
   let pending!: Promise<unknown>;

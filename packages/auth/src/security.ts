@@ -28,6 +28,7 @@ import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialI
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
+import { configuredSurfaceHostname } from "./surface-hostnames";
 
 export { DEVICE_COOKIE_NAME } from "./constants";
 export { hashRecoveryRequestKey };
@@ -1564,13 +1565,13 @@ function isTrustedClientAddress(value: string | undefined): value is string {
   return Boolean(value && value.length <= 64 && value === value.trim() && !value.includes(",") && isIP(value));
 }
 
-export function getRecoveryActionBaseUrl(role: AccountRecoveryRole): URL | null {
-  const configured = (role === "ADMIN" ? process.env.VIRKI_HUB_URL : process.env.VIRKI_PORTAL_URL)?.trim();
+export function getRecoveryActionBaseUrl(role: AccountRecoveryRole, env: Readonly<Record<string, string | undefined>> = process.env): URL | null {
+  const expectedHost = configuredSurfaceHostname(env, role === "ADMIN" ? "hub" : "portal").toLowerCase();
+  const configured = (role === "ADMIN" ? env.VIRKI_HUB_URL : env.VIRKI_PORTAL_URL)?.trim();
   if (!configured) return null;
   try {
     const url = new URL(configured);
-    const expectedHost = (role === "ADMIN" ? process.env.VIRKI_HUB_HOSTNAME ?? "hub.biel.dev.br" : process.env.VIRKI_PORTAL_HOSTNAME ?? "portal.biel.dev.br").toLowerCase();
-    const production = process.env.NODE_ENV === "production";
+    const production = env.NODE_ENV === "production";
     if ((url.protocol !== "https:" && (production || url.protocol !== "http:")) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "") || (production && (url.hostname.toLowerCase() !== expectedHost || url.port !== ""))) return null;
     return url;
   } catch {
