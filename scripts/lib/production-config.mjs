@@ -20,7 +20,13 @@ export function readProductionConfig({ env = process.env, configPath = privateCo
     host: env.VIRKI_PRODUCTION_HOST ?? fileConfig.host ?? "",
     port: env.VIRKI_PRODUCTION_PORT ?? fileConfig.port ?? "",
     root: env.VIRKI_PRODUCTION_ROOT ?? fileConfig.root ?? "",
+    protectedContainerNames: fileConfig.protectedContainerNames,
   };
+}
+
+export function isValidProtectedContainerNames(names) {
+  return Array.isArray(names) && names.length > 0 && new Set(names).size === names.length &&
+    names.every((name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u.test(name));
 }
 
 export function isValidProductionConfig(config) {
@@ -32,6 +38,7 @@ export function isValidProductionConfig(config) {
     Number.isInteger(port) && port >= 1 && port <= 65535 &&
     typeof config.root === "string" &&
     /^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/u.test(config.root) &&
-    !config.root.split("/").some((segment) => segment === "." || segment === "..")
+    !config.root.split("/").some((segment) => segment === "." || segment === "..") &&
+    isValidProtectedContainerNames(config.protectedContainerNames)
   );
 }

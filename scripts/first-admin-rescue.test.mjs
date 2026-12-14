@@ -3,18 +3,19 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { verifyOwnerApprovedFirstAdminRescue } from "./deploy-production.mjs";
+import { CANONICAL_OWNER } from "./lib/repository-identity.mjs";
 
 const revision = "a".repeat(40);
 const ci = { runId: 12345, codeqlRunId: 12346 };
 const pointer = {
-  version: 1, source_commit: revision, approved_by: "bielxdh3",
+  version: 1, source_commit: revision, approved_by: CANONICAL_OWNER,
   approved_at: "2026-10-15T15:00:00Z",
   ci_run: ci.runId, codeql_run: ci.codeqlRunId, approval_run: 12347
 };
 const approvalRun = {
   id: 12347, name: "Authorize Virki production release",
   event: "workflow_dispatch", status: "completed", conclusion: "success",
-  head_branch: "main", head_sha: revision, actor: { login: "bielxdh3" }
+  head_branch: "main", head_sha: revision, actor: { login: CANONICAL_OWNER }
 };
 function executeWith({ approved = pointer, run = approvalRun } = {}) {
   const calls = [];

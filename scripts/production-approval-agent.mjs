@@ -6,19 +6,20 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readProductionConfig, isValidProductionConfig } from "./lib/production-config.mjs";
+import { CANONICAL_OWNER, CANONICAL_REMOTE, CANONICAL_REPOSITORY } from "./lib/repository-identity.mjs";
+import { isValidProductionConfig, isValidProtectedContainerNames, readProductionConfig } from "./lib/production-config.mjs";
 import { SSH_OPTIONS } from "./production-preflight.mjs";
 import { verifyRemoteMainHead } from "./production-main-head-check.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const remote = "https://github.com/bielxdh3/Virki.git";
-const pointerApi = "repos/bielxdh3/Virki/contents/production.json?ref=production";
+const remote = CANONICAL_REMOTE;
+const pointerApi = `repos/${CANONICAL_REPOSITORY}/contents/production.json?ref=production`;
 
 export function parseApprovedProductionPointer(value) {
   const v = typeof value === "string" ? JSON.parse(value) : value;
   if (!v || typeof v !== "object" || Array.isArray(v) ||
     v.version !== 1 || !/^[0-9a-f]{40}$/u.test(v.source_commit ?? "") ||
-    v.approved_by !== "bielxdh3" ||
+    v.approved_by !== CANONICAL_OWNER ||
     !Number.isSafeInteger(v.ci_run) || v.ci_run <= 0 ||
     !Number.isSafeInteger(v.codeql_run) || v.codeql_run <= 0 ||
     !Number.isSafeInteger(v.approval_run) || v.approval_run <= 0 ||
@@ -119,12 +120,21 @@ function assertInitialized(config) {
   readRemote(config, "set -eu\nroot=$1\ntest -f \"$root/.virki-first-install\"\ntest -L \"$root/current\"\ntest -f \"$root/.ghcr-read-token\"\ntest -f \"$root/.virki-production-host\"\n");
 }
 
-function demanageContainers(config) {
-  const names = readRemote(config, "set -eu\ndocker ps --format '{{.Names}}'\n")
-    .split(/\r?\n/u).map(x => x.trim()).filter(Boolean)
-    .filter(name => /demanage/iu.test(name)).sort();
-  if (names.length < 3) throw new Error("deManage services are not all running.");
-  return names.join("\n");
+export function protectedContainerSnapshot(config, output) {
+  if (!isValidProtectedContainerNames(config?.protectedContainerNames) || typeof output !== "string") {
+    throw new Error("Protected-container operator configuration is missing or invalid.");
+  }
+  const running = new Set(output.split(/\r?\n/u).map((name) => name.trim()).filter(Boolean));
+  const expected = [...config.protectedContainerNames].sort();
+  if (expected.some((name) => !running.has(name))) {
+    throw new Error("A configured protected container is not running.");
+  }
+  return expected.join("\n");
+}
+
+function protectedContainers(config) {
+  const output = readRemote(config, "set -eu\ndocker ps --format '{{.Names}}'\n");
+  return protectedContainerSnapshot(config, output);
 }
 
 export async function run({
@@ -137,7 +147,7 @@ export async function run({
   isValidProductionConfig: configIsValid = isValidProductionConfig,
   readState: getState = readState,
   assertInitialized: verifyInitialized = assertInitialized,
-  demanageContainers: getDemanageContainers = demanageContainers,
+  protectedContainers: getProtectedContainers = protectedContainers,
   verifyRemoteMainHead: verifyMainHead = verifyRemoteMainHead,
   writeDurableApprovalState: writeApprovalState = writeDurableApprovalState,
 } = {}) {
@@ -158,7 +168,7 @@ export async function run({
   // Prove that the pointer was written by a completed owner-triggered
   // workflow_dispatch on the exact commit, not by editing production.json.
   const approvalRun = JSON.parse(execute("gh", [
-    "api", "repos/bielxdh3/Virki/actions/runs/" + pointer.approval_run
+    "api", `repos/${CANONICAL_REPOSITORY}/actions/runs/${pointer.approval_run}`
   ]));
   if (approvalRun.id !== pointer.approval_run ||
       approvalRun.name !== "Authorize Virki production release" ||
@@ -167,7 +177,7 @@ export async function run({
       approvalRun.conclusion !== "success" ||
       approvalRun.head_branch !== "main" ||
       approvalRun.head_sha !== pointer.source_commit ||
-      approvalRun.actor?.login !== "bielxdh3") {
+      approvalRun.actor?.login !== CANONICAL_OWNER) {
     throw new Error("GitHub owner approval workflow provenance is unverified.");
   }
   const state = getState(stateFile);
@@ -195,7 +205,7 @@ export async function run({
   // pinned SSH identity, Docker, Compose, free space and protected host files.
   execute("npm", ["run", "preflight:prod"]);
   verifyInitialized(config);
-  const before = getDemanageContainers(config);
+  const before = getProtectedContainers(config);
   verifyMainHead(pointer.source_commit, (command, args) => execute(command, args));
 
   // Write before any mutation. A failed or interrupted attempt is latched and
@@ -204,8 +214,8 @@ export async function run({
   try {
     execute("npm", ["run", "deploy:prod"]);
     execute("npm", ["run", "health:prod", "--", "--expected", pointer.source_commit]);
-    if (getDemanageContainers(config) !== before) {
-      throw new Error("deManage container continuity check failed.");
+    if (getProtectedContainers(config) !== before) {
+      throw new Error("Configured protected-container continuity check failed.");
     }
     writeApprovalState(stateFile, { sha: pointer.source_commit, status: "success" });
     process.stdout.write("Virki deployment and local health checks succeeded at " + pointer.source_commit + ".\n");

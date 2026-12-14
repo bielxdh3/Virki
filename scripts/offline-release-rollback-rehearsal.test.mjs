@@ -139,7 +139,8 @@ test("transient disk deficit rejects before backup or maintenance, retry only af
 
 test("existing offline preflight rejects transient disk shortage then permits only a read-only verified retry", linuxRehearsalOnly, async (t) => {
   const f = disposableReleaseFixture(t, prior, candidate);
-  const operatorConfig = { sshAlias: "disposable-fake", host: "rehearsal.invalid", port: "2222", root: "/srv/virki" };
+  const operatorConfig = { sshAlias: "disposable-fake", host: "rehearsal.invalid", port: "2222", root: "/srv/virki",
+    protectedContainerNames: ["fixture-protected-a", "fixture-protected-b"] };
   const sizes = {
     sourceArchiveBytes: 1024 ** 2, runtimeArchiveBytes: 1024 ** 2,
     migratorArchiveBytes: 1024 ** 2, runtimeExpandedBytes: 1024 ** 3,
@@ -157,7 +158,7 @@ test("existing offline preflight rejects transient disk shortage then permits on
       if (options.input.includes("VIRKI_PROBE_MARKER=")) {
         return { status: 0, stdout: "VIRKI_PROBE_ID=simulated\nVIRKI_PROBE_WD=/srv/virki\nVIRKI_PROBE_PLATFORM=linux-native\nVIRKI_PROBE_MARKER=valid\n" };
       }
-      return { status: 0, stdout: `VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=5\nVIRKI_PLATFORM=linux/amd64\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=${diskFreeGiB}\nVIRKI_DEMANAGE_COUNT=2\n` };
+      return { status: 0, stdout: `VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=5\nVIRKI_PLATFORM=linux/amd64\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=${diskFreeGiB}\nVIRKI_PROTECTED_CONTAINERS=verified\n` };
     },
   });
   const denied = await check("6.0");

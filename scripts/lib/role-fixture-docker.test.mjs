@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { CANONICAL_REPOSITORY } from "./repository-identity.mjs";
 import { OwnedRoleDocker, requireRoleFixtureLocalEnvironment, verifyOfficialBuildx, inspectRoleLinuxSocket,
   LINUX_CI_DOCKER, LINUX_CI_ENGINE, runProtectedLinuxRoleJournal } from "./role-fixture-docker.mjs";
 
@@ -17,7 +18,7 @@ const labels = { "virki.role-test.run": runId, "virki.role-test.fixture": fixtur
 const linuxCI = {
   VIRKI_ROLE_FIXTURE_LINUX_CI: "1", GITHUB_ACTIONS: "true", CI: "true",
   RUNNER_OS: "Linux", RUNNER_ENVIRONMENT: "github-hosted",
-  GITHUB_REPOSITORY: "bielxdh3/Virki", GITHUB_RUN_ID: "123456",
+  GITHUB_REPOSITORY: CANONICAL_REPOSITORY, GITHUB_RUN_ID: "123456",
   GITHUB_RUN_ATTEMPT: "1",
 };
 
@@ -160,7 +161,7 @@ test("RED→GREEN: hosted Linux CI is explicit, fixed and denies all ambient dae
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   const step = workflow.match(/ {6}- name: Test isolated PostgreSQL role separation\r?\n([\s\S]*?)(?=\r?\n {6}- name:|$)/u)?.[1];
   assert.ok(step);
-  assert.match(step, /VIRKI_ROLE_FIXTURE_LINUX_CI: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && github\.repository == 'bielxdh3\/Virki' && '1' \|\| '0' \}\}/u);
+  assert.match(step, /VIRKI_ROLE_FIXTURE_LINUX_CI: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && needs\.identity\.outputs\.is_canonical_repository == 'true' && '1' \|\| '0' \}\}/u);
   assert.match(step, /run: npm run test:database:roles/u);
   assert.doesNotMatch(step, /if:\s*\$\{\{/u);
 });

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   approve:
-    if: github.ref == 'refs/heads/main' && github.actor == 'bielxdh3'
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment:
@@ -31,11 +31,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
+      - name: Load checked-in canonical repository identity
+        id: canonical
+        run: node scripts/lib/repository-identity.mjs --workflow-output
+
       - name: Verify exact SHA and CI / CodeQL / GHCR release gates
         id: gate
         shell: bash
+        env:
+          IS_CANONICAL_REPOSITORY: ${{ steps.canonical.outputs.is_canonical_repository }}
+          PROJECT_OWNER: ${{ steps.canonical.outputs.repository_owner }}
+          RUNTIME_PACKAGE: ${{ steps.canonical.outputs.runtime_package }}
+          MIGRATOR_PACKAGE: ${{ steps.canonical.outputs.migrator_package }}
+          EVIDENCE_PACKAGE: ${{ steps.canonical.outputs.evidence_package }}
         run: |
           set -euo pipefail
+          [[ "$IS_CANONICAL_REPOSITORY" == true && "$GITHUB_ACTOR" == "$PROJECT_OWNER" ]]
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
           git fetch --no-tags origin main
           [[ "$(git rev-parse origin/main)" == "$TARGET_SHA" ]] || {
@@ -110,8 +121,8 @@ jobs:
             echo "::error::Both architecture-specific image jobs must have succeeded."
             exit 1
           }
-          for package in virki-runtime virki-migrator virki-evidence; do
-            [[ "$(gh api "users/bielxdh3/packages/container/$package" --jq '.visibility')" == "private" ]] || {
+          for package in "$RUNTIME_PACKAGE" "$MIGRATOR_PACKAGE" "$EVIDENCE_PACKAGE"; do
+            [[ "$(gh api "users/$PROJECT_OWNER/packages/container/$package" --jq '.visibility')" == "private" ]] || {
               echo "::error::Missing or non-private GHCR package: $package"
               exit 1
             }

@@ -1,9 +1,10 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { CANONICAL_REMOTE } from "./repository-identity.mjs";
 
 // This library only validates a supplied attestation. It deliberately does not
 // enable an offline production gate or read keys from the release itself.
 const RELEASE_GATE = "OWNER_APPROVED_OFFLINE_SIGNED_AMD64_V1";
-const CANONICAL_REPOSITORY = "https://github.com/bielxdh3/Virki.git";
+const CANONICAL_REPOSITORY = CANONICAL_REMOTE;
 const MAX_MANIFEST_BYTES = 8192;
 const MAX_IMAGE_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_VALIDITY_SECONDS = 24 * 60 * 60;

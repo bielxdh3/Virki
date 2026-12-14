@@ -41,9 +41,19 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "/app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m",
     "--detach", "--name", "public-run", "--network", runtime.network, "--label", label,
     "--publish", "127.0.0.1::3000", "--env", "NODE_ENV=production",
+    "--env", "PUBLIC_SITE_URL=https://biel.dev.br",
     "--env", "VIRKI_PORTAL_URL=https://portal.biel.dev.br", img,
     "npm", "run", "start", "--workspace", "@virki/public-site"];
   check(runtime, "create-public", publicArgs);
+  const configurableDomainArgs = publicArgs.map((value) =>
+    value === "PUBLIC_SITE_URL=https://biel.dev.br" ? "PUBLIC_SITE_URL=https://public.example.test" :
+      value === "VIRKI_PORTAL_URL=https://portal.biel.dev.br" ? "VIRKI_PORTAL_URL=https://portal.example.test" : value);
+  check(runtime, "create-public", configurableDomainArgs);
+  const invalidPublicOriginArgs = publicArgs.map((value) => value === "PUBLIC_SITE_URL=https://biel.dev.br"
+    ? "PUBLIC_SITE_URL=https://public.example.test/path" : value);
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    stage: "create-public", args: invalidPublicOriginArgs }), /refused/u,
+  "the disposable runtime policy must accept an HTTPS origin, not a URL with a path");
   // These mounts are part of the reviewed privilege boundary; accepting an
   // omitted or duplicate tmpfs silently changes runtime security semantics.
   const firstTmpfs = publicArgs.indexOf("--tmpfs");

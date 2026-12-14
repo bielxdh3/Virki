@@ -1,0 +1,10 @@
+{
+  "owner": "bielxdh3",
+  "repository": "Virki",
+  "registry": "ghcr.io",
+  "packages": {
+    "runtime": "virki-runtime",
+    "migrator": "virki-migrator",
+    "evidence": "virki-evidence"
+  }
+}

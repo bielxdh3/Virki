@@ -1,10 +1,8 @@
 import { lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CANONICAL_OWNER, CANONICAL_SOURCE, EVIDENCE_IMAGE, EVIDENCE_PACKAGE, GHCR_REGISTRY } from "./repository-identity.mjs";
 import { CANONICAL_VIRKI_REPOSITORY, normalizeRevision, ProductionRevisionError } from "./production-revision.mjs";
-
-const PACKAGE = "ghcr.io/bielxdh3/virki-evidence";
-const SOURCE = "https://github.com/bielxdh3/Virki";
 
 // GitHub's private GHCR API and registry require a classic read:packages PAT.
 // Unattended deployment must not reuse its fine-grained repository/Actions
@@ -76,21 +74,21 @@ export function downloadGhcrEvidence({ revision, runId, logRunId = runId, kind, 
   };
   try {
     const registry = selectGhcrReadCredential();
-    const response = run("gh", ["api", "users/bielxdh3/packages/container/virki-evidence"], registry.apiOptions);
+    const response = run("gh", ["api", `users/${CANONICAL_OWNER}/packages/container/${EVIDENCE_PACKAGE}`], registry.apiOptions);
     const pkg = JSON.parse(response);
-    if (pkg.visibility !== "private" || pkg.owner?.login !== "bielxdh3"
+    if (pkg.visibility !== "private" || pkg.owner?.login !== CANONICAL_OWNER
       || pkg.repository?.full_name !== CANONICAL_VIRKI_REPOSITORY) throw new ProductionRevisionError("COMMAND_FAILED");
     const log = run("gh", ["run", "view", String(logRunId), "--repo", CANONICAL_VIRKI_REPOSITORY, "--log"]);
     const digest = evidenceDigestFromRunLog(log, { revision, runId, kind, platform });
-    reference = `${PACKAGE}@${digest}`;
+    reference = `${EVIDENCE_IMAGE}@${digest}`;
     const token = registry.token ?? run("gh", ["auth", "token"]);
     if (!token) throw new ProductionRevisionError("COMMAND_FAILED");
     const fs = { ...process.env, DOCKER_CONFIG: authDir };
     const docker = (args, extra = {}) => run("docker", args, { ...extra, env: fs });
-    docker(["login", "ghcr.io", "--username", "bielxdh3", "--password-stdin"], { input: `${token}\n` });
+    docker(["login", GHCR_REGISTRY, "--username", CANONICAL_OWNER, "--password-stdin"], { input: `${token}\n` });
     docker(["pull", reference]);
     const fields = docker(["image", "inspect", reference, "--format", '{{index .Config.Labels "org.opencontainers.image.source"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "virki.evidence.run-id"}}|{{index .Config.Labels "virki.evidence.kind"}}|{{index .Config.Labels "virki.evidence.platform"}}|{{.Os}}/{{.Architecture}}']).split("|");
-    if (fields.length !== 6 || fields[0] !== SOURCE || fields[1] !== revision || fields[2] !== String(runId)
+    if (fields.length !== 6 || fields[0] !== CANONICAL_SOURCE || fields[1] !== revision || fields[2] !== String(runId)
       || fields[3] !== kind || fields[4] !== (platform ? `linux/${platform}` : "none")
       || fields[5] !== (kind === "images" ? `linux/${platform}` : "linux/amd64")) {
       throw new ProductionRevisionError("COMMAND_FAILED");
@@ -109,7 +107,7 @@ export function downloadGhcrEvidence({ revision, runId, logRunId = runId, kind, 
       if (!metadata.isFile() || metadata.size === 0 || metadata.size > 20 * 1024 * 1024) throw new ProductionRevisionError("COMMAND_FAILED");
     }
     if (kind === "images" && entries.length !== 1) throw new ProductionRevisionError("COMMAND_FAILED");
-    const final = JSON.parse(run("gh", ["api", "users/bielxdh3/packages/container/virki-evidence"], registry.apiOptions));
+    const final = JSON.parse(run("gh", ["api", `users/${CANONICAL_OWNER}/packages/container/${EVIDENCE_PACKAGE}`], registry.apiOptions));
     if (final.visibility !== "private" || final.repository?.full_name !== CANONICAL_VIRKI_REPOSITORY) {
       throw new ProductionRevisionError("COMMAND_FAILED");
     }

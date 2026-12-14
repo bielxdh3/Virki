@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CANONICAL_REPOSITORY } from "./repository-identity.mjs";
 import { runProtectedWindowsJournalOperation, verifyTrustedWindowsDockerCli, LOCAL_ENGINE } from "../../infra/offline/disposable-local-docker.mjs";
 
 const DOCKER_EXE = "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe";
@@ -24,7 +25,7 @@ export function requireRoleFixtureLocalEnvironment(env = process.env, platform =
   const linuxCI = platform === "linux" && env.VIRKI_ROLE_FIXTURE_LINUX_CI === "1" &&
     env.GITHUB_ACTIONS === "true" && env.CI === "true" &&
     env.RUNNER_OS === "Linux" && env.RUNNER_ENVIRONMENT === "github-hosted" &&
-    env.GITHUB_REPOSITORY === "bielxdh3/Virki" &&
+    env.GITHUB_REPOSITORY === CANONICAL_REPOSITORY &&
     /^[1-9][0-9]{0,19}$/u.test(env.GITHUB_RUN_ID ?? "") &&
     /^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ATTEMPT ?? "");
   const windows = platform === "win32" && !env.VIRKI_ROLE_FIXTURE_LINUX_CI;

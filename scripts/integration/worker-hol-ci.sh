@@ -8,7 +8,9 @@ umask 077
 refuse() { printf 'Mandatory email worker HOL CI refused: %s\n' "$1" >&2; exit 1; }
 [[ "${GITHUB_ACTIONS:-}" == true && "${CI:-}" == true &&
    "${RUNNER_OS:-}" == Linux && "${VIRKI_HOL_RUNNER_ENVIRONMENT:-}" == github-hosted &&
-   "${GITHUB_REPOSITORY:-}" == bielxdh3/Virki ]] || refuse 'GitHub-hosted Linux identity is required'
+   -n "${GITHUB_REPOSITORY:-}" ]] || refuse 'GitHub-hosted Linux identity is required'
+node "$GITHUB_WORKSPACE/scripts/lib/repository-identity.mjs" --assert-github-repository >/dev/null ||
+  refuse 'Canonical GitHub repository identity is required'
 [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] || refuse 'CI run identity missing'
 [[ -d "${GITHUB_WORKSPACE:-/nonexistent}" && -f "$GITHUB_WORKSPACE/scripts/integration/worker-hol.mjs" &&
    -f "$GITHUB_WORKSPACE/infra/postgres-init/10-virki-database-roles.sh" &&

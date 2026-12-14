@@ -279,7 +279,13 @@ test("production services use preloaded exact-revision images without remote bui
 
 test("portal host reaches the hub OIDC proxy and Cloudflare tunnel uses no www alias", () => {
   const hub = serviceBlock(productionCompose, "hub");
-  assert.match(hub, /VIRKI_PORTAL_HOSTNAME:.*portal\.biel\.dev\.br/u);
+  const publicSite = serviceBlock(productionCompose, "public-site");
+  assert.match(publicSite, /PUBLIC_SITE_URL:\s*https:\/\/\$\{VIRKI_PUBLIC_SITE_HOSTNAME:\?/u);
+  assert.match(environmentTemplate, /^VIRKI_PUBLIC_SITE_HOSTNAME=/mu);
+  assert.doesNotMatch(publicSite, /PUBLIC_SITE_URL:\s*\$\{PUBLIC_SITE_URL:-https:\/\//u,
+    "production public origin must be derived from the required configured host");
+  assert.match(hub, /VIRKI_PORTAL_HOSTNAME: \$\{VIRKI_PORTAL_HOSTNAME:\?/u);
+  assert.match(hub, /VIRKI_HUB_HOSTNAME: \$\{VIRKI_HUB_HOSTNAME:\?/u);
   assert.match(serviceBlock(productionCompose, "public-site"), /VIRKI_PORTAL_URL: \$\{VIRKI_PORTAL_URL:-\}/u);
   assert.match(hub, /VIRKI_PORTAL_URL: \$\{VIRKI_PORTAL_URL:-\}/u);
   assert.doesNotMatch(productionCompose, /VIRKI_PORTAL_URL:\s*\$\{VIRKI_PORTAL_URL:-https:\/\/portal\.biel\.dev\.br\}/u);

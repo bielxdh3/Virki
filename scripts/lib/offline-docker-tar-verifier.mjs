@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { constants, fstatSync, lstatSync, read as readFd } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { CANONICAL_SOURCE } from "./repository-identity.mjs";
 
 // Pure read-only inspection of single-image Docker-save classic and OCI hybrid
 // TARs. Each OCI blob and the full index -> manifest -> config/layers descriptor
 // graph must agree with content digests, sizes, and the Docker save manifest.
 // Do not load/extract archives here. The caller must authenticate the expected
 // image ID and TAR digest independently (e.g. through the owner-signed manifest).
-const SOURCE = "https://github.com/bielxdh3/Virki";
+const SOURCE = CANONICAL_SOURCE;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const GIT_SHA = /^[0-9a-f]{40}$/u;
 const ARCHIVE_SHA = /^[0-9a-f]{64}$/u;
