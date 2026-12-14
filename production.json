@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "source_commit": "c18317554ade2a76dd162f2bbe98d897b64da1ec",
-  "previous_approval": "dd75cd1a1efd8487e76476f52e90df0312913ada",
+  "source_commit": "de023896ebdb2d1b61e5d37a28aed28aa8f4650d",
+  "previous_approval": "c18317554ade2a76dd162f2bbe98d897b64da1ec",
   "approved_by": "bielxdh3",
-  "approved_at": "2026-10-15T15:47:41Z",
-  "ci_run": 38762107125,
-  "codeql_run": 38762107341,
-  "approval_run": 38763424064
+  "approved_at": "2026-12-14T12:41:02Z",
+  "ci_run": 49284051749,
+  "codeql_run": 49284051792,
+  "approval_run": 49287696265
 }
