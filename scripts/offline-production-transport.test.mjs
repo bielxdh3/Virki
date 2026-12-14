@@ -115,6 +115,7 @@ function fixture(t) {
   const operator = {
     version: 1, mode: "offline-signed-v1", enabled: true, expectedRevision: revision,
     sshAlias: "virki-prod", host: "virki.example.test", port: 2222, root: "/srv/virki",
+    protectedContainerNames: ["fixture-protected-db"],
     knownHostsSha256: "", runtimeExpandedBytes: 6 * 1024 ** 3,
     migratorExpandedBytes: 5 * 1024 ** 3, databaseBytes: 4 * 1024 ** 3,
   };

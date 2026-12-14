@@ -864,8 +864,6 @@ jobs:
 
       # The public build and browser fixture need no database credentials.
       - name: Verify public production 200/404 CSP and navigation in real Chromium
-        env:
-          PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
         run: |
           npm run build --workspace @virki/public-site
           npm run test:issue119:public-browser

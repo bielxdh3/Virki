@@ -803,7 +803,7 @@ test("authenticated E2E uses the real PostgreSQL role initializer and scoped dis
   assert.doesNotMatch(e2e, /services:\r?\n\x20+postgres:/u);
 });
 
-test("public production browser validation precedes disposable database credential creation", () => {
+test("public browser validation uses a deterministic origin before disposable database credentials", () => {
   const e2e = workflow.match(/authenticated-e2e:[\s\S]*?(?=\n\x20{2}[a-z-]+:|$)/u)?.[0] ?? "";
   const install = e2e.indexOf("- name: Install Playwright Chromium");
   const publicGate = e2e.indexOf("- name: Verify public production 200/404 CSP and navigation in real Chromium");
@@ -811,8 +811,10 @@ test("public production browser validation precedes disposable database credenti
   assert.ok(install >= 0 && install < publicGate && publicGate < database,
     "public Next build and browser validation must run before database credentials exist");
   const gate = e2e.slice(publicGate, database);
-  assert.ok(gate.includes("PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}"),
-    "the public site build must derive its required production origin from the configured hostname");
+  assert.ok(e2e.includes("PUBLIC_SITE_URL: https://www.example.test"),
+    "the E2E job must use its deterministic, non-production public origin");
+  assert.ok(!gate.includes("PUBLIC_SITE_URL:"),
+    "the browser step must inherit the test origin instead of overriding it with an unset production variable");
   assert.match(gate, /run: \|\r?\n\s+npm run build --workspace @virki\/public-site\r?\n\s+npm run test:issue119:public-browser/u);
   assert.doesNotMatch(gate, /(?:^|\n)\s*(?:if|continue-on-error):/u);
 });
