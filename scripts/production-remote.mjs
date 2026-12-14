@@ -33,7 +33,12 @@ const allowedCommands = new Set([
   "audit-cleanup",
   "sessions-cleanup",
   "config",
+  "rehearse-prepared",
+  "recover-prepared",
 ]);
+
+// The single stopped deploy those two commands may finish; the server pins it too.
+export const PREPARED_RECOVERY_REVISION = "e866c8b656406d81491cebd851f09fcdaa29ce7e";
 
 export function parseRemoteProductionCommand(args) {
   if (args.length === 3 && args[0] === "health" && args[1] === "--expected") {
@@ -109,7 +114,9 @@ export function runRemoteProductionCommand(
 
 function finishRemoteCommand(command, revision, preflightResult, execute, config) {
   if (preflightResult.status !== 0) return preflightResult;
-  const result = runRemoteAction(command, revision, execute, config);
+  // Recovery runs this CI-checked code against the release that stopped.
+  const target = command.endsWith("-prepared") ? PREPARED_RECOVERY_REVISION : revision;
+  const result = runRemoteAction(command, target, execute, config);
   return {
     status: result.status,
     lines: [...preflightResult.lines, ...result.lines],
