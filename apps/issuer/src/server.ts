@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { runWithAuditContext, writeAuditLog } from "@virki/auth/audit";
 import { SESSION_COOKIE_NAME, cleanupExpiredLoginRateLimits, consumeRateLimitAttemptInTransaction, getSessionByToken, hashAuditIdentifier, hashAuditSessionReference, isTrustedClientAddress, writeAuditLogRequired, type AuthenticatedSession } from "@virki/auth";
+import { cleanupExpiredAuthenticationRecords } from "@virki/auth/administration";
 import { prisma } from "@virki/database";
 import Provider, { interactionPolicy, type Account, type KoaContextWithOIDC } from "oidc-provider";
 import { installAuditResponseGate, requireAuditBeforeResponse, useNativeOidcResponse } from "./audit-gate";
@@ -168,7 +169,7 @@ async function cleanupExpiredSecurityData(): Promise<void> {
   }
   try {
     const now = new Date();
-    await Promise.all([deleteExpiredOidcArtifacts(prisma, now), cleanupExpiredLoginRateLimits(now)]);
+    await Promise.all([deleteExpiredOidcArtifacts(prisma, now), cleanupExpiredLoginRateLimits(now), cleanupExpiredAuthenticationRecords(now)]);
   } catch {
     console.error("Expired security data cleanup failed.");
   } finally {
