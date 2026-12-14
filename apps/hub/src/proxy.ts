@@ -76,7 +76,7 @@ export async function proxy(request: NextRequest) {
 export async function evaluateProxyRequest(request: NextRequest, env: Readonly<Record<string, string | undefined>>) {
   const nonce = createNonce();
   const auditRequestId = crypto.randomUUID();
-  const surface = getSurface(request.headers, env as NodeJS.ProcessEnv);
+  const surface = getSurface(request.headers, env);
   const pathname = normalizePath(request.nextUrl.pathname);
   const csp = buildContentSecurityPolicy(nonce, env, { allowExternalFormRedirect: surface === "portal" && (pathname === "/login" || pathname === "/login/verify") });
   const withCsp = <T extends NextResponse>(response: T): T => {
@@ -106,7 +106,7 @@ export async function evaluateProxyRequest(request: NextRequest, env: Readonly<R
   // session-bound internal RSC context.
   const ingressHost = request.headers.get("host");
   if (validInternalHubRsc) {
-    const hubHostname = configuredSurfaceHostname("hub", env as NodeJS.ProcessEnv);
+    const hubHostname = configuredSurfaceHostname("hub", env);
     if (!hubHostname) throw new Error("VIRKI_HUB_HOSTNAME is invalid.");
     forwardedHeaders.set("x-forwarded-host", hubHostname);
   } else if (ingressHost) forwardedHeaders.set("x-forwarded-host", ingressHost);
@@ -196,7 +196,7 @@ function readE2eAccessKeyId(token: string | null): string | undefined {
 }
 
 function loginUrl(request: NextRequest, surface: "hub" | "portal" | "local", env: Readonly<Record<string, string | undefined>>, returnTo: string | null) {
-  const base = getSurfaceBaseUrl(request.headers, request.url, env as NodeJS.ProcessEnv);
+  const base = getSurfaceBaseUrl(request.headers, request.url, env);
   if (!base) return null;
   base.pathname = "/login";
   base.search = "";

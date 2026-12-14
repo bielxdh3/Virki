@@ -3,6 +3,13 @@ export type Surface = "hub" | "portal" | "local" | "unknown";
 export const TRUSTED_REQUEST_PATH_HEADER = "x-virki-request-path";
 
 export type SurfaceHostnames = { portal: string | null; hub: string | null };
+type SurfaceEnvironment = Readonly<{
+  NODE_ENV?: string;
+  VIRKI_HUB_HOSTNAME?: string;
+  VIRKI_PORTAL_HOSTNAME?: string;
+  VIRKI_HUB_URL?: string;
+  VIRKI_PORTAL_URL?: string;
+}>;
 
 export function requestHost(headers: Pick<Headers, "get">): string {
   const host = headers.get("host")?.trim() ?? "";
@@ -76,7 +83,7 @@ function containsUnsafeHostCharacter(value: string): boolean {
   });
 }
 
-export function getSurface(headers: Pick<Headers, "get">, env: NodeJS.ProcessEnv = process.env): Surface {
+export function getSurface(headers: Pick<Headers, "get">, env: SurfaceEnvironment = process.env): Surface {
   const host = requestHost(headers);
   const hostnames = configuredSurfaceHostnames(env);
   if (host === hostnames.hub) return "hub";
@@ -85,7 +92,7 @@ export function getSurface(headers: Pick<Headers, "get">, env: NodeJS.ProcessEnv
   return "unknown";
 }
 
-export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: string, env: NodeJS.ProcessEnv = process.env): URL | null {
+export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: string, env: SurfaceEnvironment = process.env): URL | null {
   const surface = getSurface(headers, env);
   if (surface === "unknown") return null;
   if (surface === "local") return env.NODE_ENV === "production" ? null : safeFallbackUrl(fallback);
@@ -117,11 +124,11 @@ export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: strin
   }
 }
 
-export function configuredSurfaceHostname(surface: "hub" | "portal", env: NodeJS.ProcessEnv = process.env): string | null {
+export function configuredSurfaceHostname(surface: "hub" | "portal", env: SurfaceEnvironment = process.env): string | null {
   return configuredSurfaceHostnames(env)[surface];
 }
 
-function configuredSurfaceHostnames(env: NodeJS.ProcessEnv): SurfaceHostnames {
+function configuredSurfaceHostnames(env: SurfaceEnvironment): SurfaceHostnames {
   const portal = surfaceHostname("portal", env);
   const hub = surfaceHostname("hub", env);
   if (portal && hub && (portal === hub || portal.endsWith(`.${hub}`) || hub.endsWith(`.${portal}`))) {
@@ -130,7 +137,7 @@ function configuredSurfaceHostnames(env: NodeJS.ProcessEnv): SurfaceHostnames {
   return { portal, hub };
 }
 
-function surfaceHostname(surface: "hub" | "portal", env: NodeJS.ProcessEnv): string | null {
+function surfaceHostname(surface: "hub" | "portal", env: SurfaceEnvironment): string | null {
   const name = surface === "hub" ? "VIRKI_HUB_HOSTNAME" : "VIRKI_PORTAL_HOSTNAME";
   const configured = env[name];
   if (!configured) {
