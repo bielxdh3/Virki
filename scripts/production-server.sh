@@ -18,7 +18,7 @@ fail() {
 [[ "$root" =~ ^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ ]] || fail 'Production root is invalid.'
 [[ "$root" != '/' && ! "$root" =~ (^|/)\.\.?(/|$) ]] || fail 'Production root is invalid.'
 
-allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config '
+allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared '
 [[ "$allowed_actions" == *" $action "* ]] || fail 'Production action is not allowed.'
 
 if [[ "$action" == cleanup-deploy-staging ]]; then
@@ -46,6 +46,10 @@ readonly first_install_volume='virki-prod_virki_postgres_data'
 # Exceptional one-time bridge for the proven October 2026 no-ADMIN install.
 # This is NOT a generic permission to bypass an existing ADMIN requirement.
 readonly first_admin_rescue_predecessor='cbd065f2c560fdbc1f32c4c1c4804c352cf84494'
+# The single stopped deploy that recover-prepared may finish.
+readonly recovery_target_revision='e866c8b656406d81491cebd851f09fcdaa29ce7e'
+readonly recovery_target_backup='virki-20261214-164505-304f0b.dump.enc'
+readonly recovery_target_backup_sha256='730cf84dd9ca54c6038cc46a1f43ad009186c774b1db43ff11bb6810c99f415f'
 readonly migration_schema='packages/database/prisma/schema.prisma'
 readonly migration_directory='packages/database/prisma/migrations'
 readonly transition_migration_name='20260922090000_total_identity_security_rebaseline'
@@ -54,7 +58,7 @@ readonly application_services=(public-site hub oidc-issuer session-cleanup audit
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
-readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup '
+readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup rehearse-prepared recover-prepared '
 readonly -a legacy_transition_migrations=(
   20260624190000_initial_schema
   20260624203000_add_login_rate_limit
@@ -547,7 +551,7 @@ apply_clone_database_roles() {
 }
 
 verify_email_worker_role_contract() {
-  local sql privileges
+  local container=${1:-} sql privileges
   sql=$(cat <<'SQL'
 SELECT CASE WHEN
   EXISTS (
@@ -601,7 +605,7 @@ SELECT CASE WHEN
   THEN 'valid' ELSE 'invalid' END
 SQL
 )
-  privileges=$(database_query "$sql") || fail 'Email-worker database role grants could not be verified.'
+  privileges=$(if [[ -n "$container" ]]; then clone_query "$container" "$sql"; else database_query "$sql"; fi) || fail 'Email-worker database role grants could not be verified.'
   [[ "$privileges" == valid ]] || fail 'Email-worker database role does not match the least-privilege contract.'
 }
 
@@ -1949,6 +1953,136 @@ verify_first_install_recovery_backups() {
   fi
 }
 
+# Owner-authorized recovery of exactly one stopped deploy: every migration was
+# applied and verified data is intact, but the email-worker role step failed, so
+# the checkpoint stayed PREPARED. Nothing here is a general checkpoint reset.
+assert_prepared_recovery_target() {
+  [[ "$revision" == "$recovery_target_revision" ]] || fail 'Prepared recovery does not apply to this revision.'
+  read_migration_guard
+  [[ "$migration_guard_phase" == PREPARED ]] || fail 'Prepared recovery applies only to a PREPARED checkpoint.'
+  [[ "$migration_guard_revision" == "$revision" &&
+    "$migration_guard_backup_name" == "$recovery_target_backup" && "$migration_guard_origin_name" == "$recovery_target_backup" &&
+    "$migration_guard_backup_hash" == "$recovery_target_backup_sha256" && "$migration_guard_origin_hash" == "$recovery_target_backup_sha256" ]] ||
+    fail 'Checkpoint does not match the reviewed recovery target.'
+  assert_original_migration_backup
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery requires maintenance mode.'
+  local running service
+  running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
+  for service in cloudflared "${application_services[@]}"; do
+    ! grep -Fxq -- "$service" <<< "$running" || fail 'The Tunnel and every application service must be stopped for recovery.'
+  done
+}
+
+# Row counts of every table, contents of the account, session, factor and mail
+# tables the migrations must not change, and the applied migration names.
+recovery_fingerprint_sql() {
+  cat <<'SQL'
+SELECT 'count:' || relation.relname || '=' || (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relation.relname), false, true, '')))[1]::text
+  FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+  WHERE namespace.nspname = 'public' AND relation.relkind = 'r' AND relation.relname <> '_prisma_migrations'
+SQL
+  local table
+  for table in User Session UserProjectGrant PasskeyCredential TotpFactor RecoveryCode AdministrativeCredential EmailOutboxMessage EmailDeliveryAttempt; do
+    printf "UNION ALL SELECT 'rows:%s=' || md5(coalesce(string_agg(to_jsonb(t)::text, ',' ORDER BY to_jsonb(t)::text), '')) FROM public.\"%s\" AS t\n" "$table" "$table"
+  done
+  printf '%s\n' "UNION ALL SELECT 'migration:' || migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL" 'ORDER BY 1'
+}
+
+clone_admin_query() {
+  local container=$1 sql=$2
+  docker exec -i "$container" psql -U virki_bootstrap -d virki_restore -At -v ON_ERROR_STOP=1 <<< "$sql"
+}
+
+# Restores the original pre-migration backup into a disposable, internal-network
+# database, replays the whole deploy there and compares it with production.
+# Production is only read. The private subshell owns its own cleanup and never
+# removes a backup.
+rehearse_prepared_recovery() {
+  (
+  local isolation_id container db_network override migration_container database_url bootstrap_password runtime_password migrator_password audit_maintenance_password worker_password worker_verifier clone_data production_data
+  assert_backup_encryption_ready
+  isolation_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+  [[ "$isolation_id" =~ ^[a-f0-9]{24}$ ]] || fail 'Could not create a unique restore isolation identifier.'
+  container="virki-restore-$isolation_id"
+  db_network="virki-restore-net-$isolation_id"
+  migration_container="virki-restore-migrate-$isolation_id"
+  override="$temp_dir/restore-$isolation_id.compose.yml"
+  bootstrap_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  runtime_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  migrator_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  audit_maintenance_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  worker_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  # A throwaway, well-formed verifier: the rehearsal never logs in with it.
+  worker_verifier="SCRAM-SHA-256\$4096:$(head -c 16 /dev/urandom | base64 -w0)\$$(head -c 32 /dev/urandom | base64 -w0):$(head -c 32 /dev/urandom | base64 -w0)"
+  local -x POSTGRES_USER=virki_bootstrap POSTGRES_PASSWORD="$bootstrap_password" VIRKI_RUNTIME_DB_PASSWORD="$runtime_password" VIRKI_MIGRATOR_DB_PASSWORD="$migrator_password" VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD="$audit_maintenance_password"
+  database_url="postgresql://virki_migrator:$migrator_password@$container:5432/virki_restore?schema=public"
+  trap 'status=$?; trap - EXIT; set +e; cleanup_clone "$isolation_id" "$override" && verify_clone_cleanup "$isolation_id" "$override" || { printf "%s\n" "Disposable restore resources may remain." >&2; ((status != 0)) || status=1; }; exit "$status"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  docker network create --internal --label "virki.restore.operation=$isolation_id" "$db_network" >/dev/null || fail 'Isolated restore network could not be created.'
+  printf 'services:\n  migrate:\n    networks:\n      - restore\nnetworks:\n  restore:\n    external: true\n    name: %s\n' "$db_network" > "$override"
+  chmod 600 -- "$override"
+  create_clone_storage "$isolation_id"
+  docker run --detach --name "$container" --label "virki.restore.operation=$isolation_id" --network "$db_network" --network-alias "$container" \
+    --mount "type=volume,source=virki-restore-data-$isolation_id,target=/var/lib/postgresql/data,volume-nocopy" \
+    --env PGDATA=/var/lib/postgresql/data/pgdata \
+    --env POSTGRES_DB=virki_restore --env POSTGRES_USER --env POSTGRES_PASSWORD \
+    --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD \
+    --volume "$source_dir/infra/postgres-init/10-virki-database-roles.sh:/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro" \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U virki_bootstrap -d virki_restore' --health-interval 1s --health-timeout 3s --health-retries 60 \
+    postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24 >/dev/null || fail 'Disposable PostgreSQL restore target could not start.'
+  wait_for_clone "$container"
+  node "$source_dir/scripts/backup-encryption.mjs" decrypt "$backup_key_path" "$backup_dir/$migration_guard_origin_name" |
+    docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore >/dev/null ||
+    fail 'The original pre-migration backup could not be restored into the disposable database.'
+  docker exec --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD "$container" sh /docker-entrypoint-initdb.d/10-virki-database-roles.sh || fail 'Restored database role separation could not be applied.'
+  [[ "$(identity_snapshot "$container")" == "$migration_guard_identity" && "$(recovery_snapshot "$container" before_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'The restored backup does not match the checkpoint baseline.'
+  run_clone_migrations "$database_url" "$override" "$migration_container" "$isolation_id" "$container"
+  docker exec --interactive --env "VIRKI_EMAIL_WORKER_DB_PASSWORD=$worker_password" --env "VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER=$worker_verifier" "$container" sh -s \
+    < "$source_dir/infra/postgres-init/11-virki-email-worker-role.sh" >/dev/null || fail 'The email-worker role could not be created in the disposable database.'
+  verify_email_worker_role_contract "$container"
+  verify_first_install_role_contract "$container"
+  [[ "$(identity_snapshot "$container")" == "$migration_guard_identity" && "$(recovery_snapshot "$container" after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Migrating the restored copy changed accounts or mail: invariants differ.'
+
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Production accounts or mail changed since the checkpoint: invariants differ.'
+  clone_data=$(clone_admin_query "$container" "$(recovery_fingerprint_sql)") || fail 'The restored copy could not be fingerprinted.'
+  production_data=$(database_query "$(recovery_fingerprint_sql)") || fail 'Production data could not be fingerprinted.'
+  [[ -n "$clone_data" && "$clone_data" == "$production_data" ]] || fail 'Production data differs from the restored and migrated backup.'
+  printf 'Isolated restore of %s matches production:\n%s\n' "$migration_guard_origin_name" "$clone_data"
+  )
+}
+
+recover_prepared_migration() {
+  assert_prepared_recovery_target
+  rehearse_prepared_recovery
+  assert_prepared_recovery_target
+  # The pending step: the worker role script was staged 0600 by the stopped deploy.
+  local worker_role_script="$source_dir/infra/postgres-init/11-virki-email-worker-role.sh" marker_tmp
+  [[ -f "$worker_role_script" && ! -L "$worker_role_script" ]] || fail 'Email-worker PostgreSQL role initializer is missing or unsafe.'
+  chmod 644 -- "$worker_role_script"
+  reconcile_application_database_roles
+  verify_first_install_role_contract
+  [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Data invariants changed during recovery: checkpoint stays PREPARED.'
+  # The same backup was restored and compared moments ago, so that proof is
+  # current. It is the only marker field that changes.
+  marker_tmp="$verification_path.tmp.$$"
+  printf 'revision=%s\nbackup_name=%s\nbackup_sha256=%s\nverified_at=%s\n' "$revision" "$migration_guard_origin_name" "$migration_guard_origin_hash" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker_tmp"
+  chmod 600 -- "$marker_tmp"
+  mv -f -- "$marker_tmp" "$verification_path"
+  sync -f -- "$verification_path" && sync -f -- "$root" || fail 'Verified backup marker durability could not be confirmed.'
+  write_migration_guard VERIFIED "$migration_guard_identity" "$migration_guard_recovery"
+  assert_migration_guard_verified
+  printf 'Checkpoint VERIFIED. Maintenance stays active and no service was started.\n'
+}
+
 run_migration_status() {
   compose "${migration_status_args[@]}" >/dev/null
   local count
@@ -2244,7 +2378,7 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
 fi
 verify_revision
 
-if [[ "$action" == deploy || "$action" == backup-verify || "$action" == first-install-recovery ]]; then
+if [[ "$action" == deploy || "$action" == backup-verify || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
   assert_backup_encryption_ready
 fi
 
@@ -2436,6 +2570,13 @@ case "$action" in
     else
       create_verified_backup
     fi
+    ;;
+  rehearse-prepared)
+    assert_prepared_recovery_target
+    rehearse_prepared_recovery
+    ;;
+  recover-prepared)
+    recover_prepared_migration
     ;;
   migration-status)
     run_migration_status
