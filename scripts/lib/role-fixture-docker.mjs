@@ -65,14 +65,16 @@ function roleMigrationBuildArgs(args) {
     if (index + 1 >= args.length) return null;
     values.push(args[++index]);
   }
-  if (values.length !== 3) return null;
-  const [revision, portal, hub] = values;
+  if (values.length !== 4) return null;
+  const [revision, publicSite, portal, hub] = values;
   const value = (entry, name) => entry.startsWith(`${name}=`) ? entry.slice(name.length + 1) : null;
+  const publicHostname = value(publicSite, "VIRKI_PUBLIC_SITE_HOSTNAME");
   const portalHostname = value(portal, "VIRKI_PORTAL_HOSTNAME");
   const hubHostname = value(hub, "VIRKI_HUB_HOSTNAME");
   if (!/^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(revision) ||
+      !publicHostname || !HOSTNAME.test(publicHostname) ||
       !portalHostname || !HOSTNAME.test(portalHostname) || !hubHostname || !HOSTNAME.test(hubHostname) ||
-      portalHostname.toLowerCase() === hubHostname.toLowerCase()) return null;
+      new Set([publicHostname, portalHostname, hubHostname].map((hostname) => hostname.toLowerCase())).size !== 3) return null;
   return values;
 }
 
@@ -779,7 +781,7 @@ export class OwnedRoleDocker {
         argument(args, "--progress") !== "plain" ||
         argument(args, "--file") !== "infra/Dockerfile.prod" ||
         argument(args, "--target") !== "migrator" ||
-        args.length !== 22 || !buildArgs || args.at(-1) !== "." ||
+        args.length !== 24 || !buildArgs || args.at(-1) !== "." ||
         !/^virki-role-test-migrator:[a-f0-9]{24}$/u.test(argument(args, "--tag") ?? "") ||
         !args.includes("--label") || args[args.indexOf("--label") + 1] !== `${RUN_LABEL}=${this.runId}`) {
         throw Error("Role fixture rejected unexpected migration image build.");

@@ -479,10 +479,11 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.match(workflow, /needs: \[identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit\][\s\S]*?arch: amd64[\s\S]*?runner: ubuntu-latest[\s\S]*?arch: arm64[\s\S]*?runner: ubuntu-24\.04-arm/u);
   assert.match(workflow, /--target production[\s\S]*?--target migrator/u);
   assert.match(workflow, /VIRKI_BUILD_REVISION=\$\{\{ github\.sha \}\}[\s\S]*?docker image inspect[\s\S]*?node scripts\/production-runtime-smoke\.mjs/u);
-  assert.match(workflow, /--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
+  assert.match(workflow, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
+  assert.match(workflow, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
   assert.match(workflow, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
   assert.match(workflow, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
-  assert.doesNotMatch(workflow, /VIRKI_(?:PORTAL|HUB)_HOSTNAME:\s*\$\{\{\s*vars\.VIRKI_(?:PORTAL|HUB)_HOSTNAME\s*\}\}:-/u);
+  assert.doesNotMatch(workflow, /VIRKI_(?:PUBLIC_SITE|PORTAL|HUB)_HOSTNAME:\s*\$\{\{\s*vars\.VIRKI_(?:PUBLIC_SITE|PORTAL|HUB)_HOSTNAME\s*\}\}:-/u);
   const migratorSmoke = workflow.indexOf("name: Production migrator image smoke");
   const publishStep = workflow.indexOf("name: Publish tested private GHCR images and record exact manifest digests");
   assert.ok(migratorSmoke >= 0 && publishStep > migratorSmoke);
@@ -508,16 +509,21 @@ test("private GHCR images publish only after exact main-push builds pass on both
 });
 
 test("PR runtime smoke builds and supplies the exact-revision migrator fixture", () => {
+  const runtimeBuild = workflow.indexOf("name: Build production Docker image");
   const build = workflow.indexOf("name: Build production migrator image for runtime smoke");
   const smoke = workflow.indexOf("name: Production runtime smoke");
-  assert.ok(build >= 0 && smoke > build,
-    "the PR validation job must build the migrator before running the production runtime smoke");
+  assert.ok(runtimeBuild >= 0 && build > runtimeBuild && smoke > build,
+    "the PR validation job must build both production images before running the production runtime smoke");
+  const runtimeBuildStep = workflow.slice(runtimeBuild, build);
+  assert.match(runtimeBuildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
+  assert.match(runtimeBuildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"/u);
   const buildStep = workflow.slice(build, smoke);
   assert.match(buildStep, /if: github\.event_name == 'pull_request'/u);
+  assert.match(buildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
   assert.match(buildStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
   assert.match(buildStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
   assert.match(buildStep, /--target migrator --tag virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
-  assert.match(buildStep, /--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
+  assert.match(buildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
   const nextStep = workflow.indexOf("\n      - name:", smoke + 1);
   const smokeStep = workflow.slice(smoke, nextStep < 0 ? undefined : nextStep);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
@@ -541,9 +547,10 @@ test("main production runtime smoke receives the migrator image built for its ex
   assert.ok(build >= 0 && smoke > build,
     "the main production job must build both images before the runtime smoke");
   const buildStep = publisher.slice(build, smoke);
+  assert.match(buildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
   assert.match(buildStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
   assert.match(buildStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
-  assert.match(buildStep, /--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
+  assert.match(buildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
   const smokeStep = publisher.slice(smoke).split("\n      - name:")[0];
   assert.match(smokeStep, /VIRKI_RUNTIME_IMAGE: virki-production-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
@@ -804,8 +811,19 @@ test("public production browser validation precedes disposable database credenti
   assert.ok(install >= 0 && install < publicGate && publicGate < database,
     "public Next build and browser validation must run before database credentials exist");
   const gate = e2e.slice(publicGate, database);
+  assert.ok(gate.includes("PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}"),
+    "the public site build must derive its required production origin from the configured hostname");
   assert.match(gate, /run: \|\r?\n\s+npm run build --workspace @virki\/public-site\r?\n\s+npm run test:issue119:public-browser/u);
   assert.doesNotMatch(gate, /(?:^|\n)\s*(?:if|continue-on-error):/u);
+});
+
+test("application builds derive the production public origin from the configured hostname", () => {
+  const start = workflow.indexOf("- name: Build applications");
+  assert.ok(start >= 0);
+  const end = workflow.indexOf("\n      - name:", start + 1);
+  const step = workflow.slice(start, end < 0 ? undefined : end);
+  assert.ok(step.includes("PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}"));
+  assert.match(step, /run: npm run build/u);
 });
 
 test("CI and CodeQL run on stacked cdx pull requests while production builds remain main-push only", () => {

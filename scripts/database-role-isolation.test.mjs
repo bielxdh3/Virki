@@ -574,6 +574,7 @@ function buildMigrationRunner(testRunId) {
     "buildx", "build", "--load", "--platform", "linux/amd64", "--progress", "plain",
     "--file", "infra/Dockerfile.prod", "--target", "migrator",
     "--build-arg", `VIRKI_BUILD_REVISION=${revision}`,
+    "--build-arg", `VIRKI_PUBLIC_SITE_HOSTNAME=${productionDomains.publicSite}`,
     "--build-arg", `VIRKI_PORTAL_HOSTNAME=${productionDomains.portal}`,
     "--build-arg", `VIRKI_HUB_HOSTNAME=${productionDomains.hub}`,
     "--label", `virki.role-test.run=${testRunId}`,
