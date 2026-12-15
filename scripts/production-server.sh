@@ -54,6 +54,12 @@ readonly release_dir="$root/releases"
 readonly current_link="$root/current"
 readonly lock_path="$root/.virki-operations.lock"
 source_dir=
+canonical_owner=
+canonical_repository=
+canonical_source=
+canonical_registry=
+canonical_runtime_image=
+canonical_migrator_image=
 readonly temp_dir="$root/.deploy-tmp"
 readonly backup_dir="$root/backups"
 readonly backup_key_dir="${HOME:-}/.config/virki"
@@ -224,8 +230,36 @@ verify_image_manifest() {
   [[ "${fields[3]}" =~ ^runtime_digest=sha256:[0-9a-f]{64}$ && "${fields[4]}" =~ ^migrator_digest=sha256:[0-9a-f]{64}$ ]] || fail 'GHCR provenance digest is invalid.'
 }
 
+load_repository_identity() {
+  local identity_output identity_dir archive
+  local -a identity_fields=()
+  if [[ -n "$source_dir" ]]; then
+    identity_output=$(node "$source_dir/scripts/repository-identity-cli.mjs" --shell-lines) || fail 'Checked-in repository identity could not be read.'
+  else
+    verify_source_archive
+    archive="$temp_dir/source-$revision-$archive_id.tar"
+    identity_dir=$(mktemp -d "$temp_dir/.repository-identity.XXXXXXXX") || fail 'Could not allocate verified repository identity workspace.'
+    identity_output=$(
+      trap 'rm -rf -- "$identity_dir"' EXIT
+      mkdir -p -- "$identity_dir/scripts/lib" || fail 'Verified repository identity workspace could not be prepared.'
+      tar --extract --file "$archive" --to-stdout scripts/repository-identity-cli.mjs > "$identity_dir/scripts/repository-identity-cli.mjs" || fail 'Verified repository identity CLI could not be staged.'
+      tar --extract --file "$archive" --to-stdout scripts/lib/repository-identity.mjs > "$identity_dir/scripts/lib/repository-identity.mjs" || fail 'Verified repository identity module could not be staged.'
+      node "$identity_dir/scripts/repository-identity-cli.mjs" --shell-lines
+    ) || fail 'Checked-in repository identity could not be read.'
+  fi
+  mapfile -t identity_fields <<< "$identity_output"
+  ((${#identity_fields[@]} == 6)) || fail 'Checked-in repository identity is malformed.'
+  canonical_owner=${identity_fields[0]}
+  canonical_repository=${identity_fields[1]}
+  canonical_source=${identity_fields[2]}
+  canonical_registry=${identity_fields[3]}
+  canonical_runtime_image=${identity_fields[4]}
+  canonical_migrator_image=${identity_fields[5]}
+}
+
 load_production_images() {
   verify_image_manifest
+  load_repository_identity
   local manifest="$temp_dir/images-$revision-$image_id.manifest" auth_dir token="$root/.ghcr-read-token" image digest observed expected_platform role
   local -a fields=()
   mapfile -t fields < "$manifest"
@@ -236,19 +270,19 @@ load_production_images() {
     export DOCKER_CONFIG="$auth_dir"
     # Docker may create contexts/ and other files below this isolated directory.
     trap 'rm -rf -- "$auth_dir"' EXIT
-    docker login ghcr.io --username bielxdh3 --password-stdin < "$token" >/dev/null 2>&1 || fail 'Private GHCR login failed.'
+    docker login "$canonical_registry" --username "$canonical_owner" --password-stdin < "$token" >/dev/null 2>&1 || fail 'Private GHCR login failed.'
     for role in runtime migrator; do
       case "$role" in
-        runtime) image='ghcr.io/bielxdh3/virki-runtime'; digest=${fields[3]#runtime_digest=} ;;
-        migrator) image='ghcr.io/bielxdh3/virki-migrator'; digest=${fields[4]#migrator_digest=} ;;
+        runtime) image="$canonical_runtime_image"; digest=${fields[3]#runtime_digest=} ;;
+        migrator) image="$canonical_migrator_image"; digest=${fields[4]#migrator_digest=} ;;
       esac
       docker pull "$image@$digest" >/dev/null 2>&1 || fail 'Exact-digest GHCR image pull failed.'
       observed=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "org.opencontainers.image.source"}}|{{.Os}}/{{.Architecture}}' "$image@$digest") || fail 'Exact-digest GHCR image identity could not be inspected.'
-      [[ "$observed" == "$revision|https://github.com/bielxdh3/Virki|$expected_platform" ]] || fail 'GHCR image labels or architecture differ from accepted CI evidence.'
+      [[ "$observed" == "$revision|$canonical_source|$expected_platform" ]] || fail 'GHCR image labels or architecture differ from accepted CI evidence.'
     done
     # Check both images before changing either accepted local alias.
-    docker image tag "ghcr.io/bielxdh3/virki-runtime@${fields[3]#runtime_digest=}" "virki-production-ci:$revision" || fail 'Could not stage verified runtime image alias.'
-    docker image tag "ghcr.io/bielxdh3/virki-migrator@${fields[4]#migrator_digest=}" "virki-migrator-ci:$revision" || fail 'Could not stage verified migrator image alias.'
+    docker image tag "$canonical_runtime_image@${fields[3]#runtime_digest=}" "virki-production-ci:$revision" || fail 'Could not stage verified runtime image alias.'
+    docker image tag "$canonical_migrator_image@${fields[4]#migrator_digest=}" "virki-migrator-ci:$revision" || fail 'Could not stage verified migrator image alias.'
   ) || fail 'Private GHCR image verification or credential cleanup failed.'
   rm -- "$manifest" || fail 'Verified GHCR provenance manifest could not be removed.'
 }
@@ -1912,6 +1946,7 @@ verify_first_admin_rescue_state() {
 assert_first_admin_rescue_prepared_image() {
   local expected="$revision" actual architecture
   [[ -d "$source_dir" && ! -L "$source_dir" ]] || fail 'Approved first ADMIN rescue source is not installed.'
+  load_repository_identity
   [[ -f "$source_dir/.virki-release" && ! -L "$source_dir/.virki-release" ]] || fail 'Approved first ADMIN rescue release marker is missing.'
   grep -Fxq "revision=$expected" "$source_dir/.virki-release" || fail 'Approved first ADMIN rescue release does not match source revision.'
   [[ -L "$source_dir/.env" && "$(readlink -- "$source_dir/.env")" == "$root/.env" &&
@@ -1930,7 +1965,7 @@ assert_first_admin_rescue_prepared_image() {
     linux/aarch64|linux/arm64) architecture=linux/arm64 ;;
     *) fail 'First ADMIN rescue target architecture is unsupported.' ;;
   esac
-  [[ "$actual" == "$expected|https://github.com/bielxdh3/Virki|$architecture" ]] ||
+  [[ "$actual" == "$expected|$canonical_source|$architecture" ]] ||
     fail 'First ADMIN rescue runtime image identity or architecture is wrong.'
 }
 

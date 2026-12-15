@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import { createDisposableDockerSession } from "./lib/disposable-docker-session.mjs";
 import { isCanonicalNativeAdminRedirect } from "./lib/native-hub-login-redirect.mjs";
 import { classifyIssue119Response, extractIssue119PublicStylesheetPaths,
-  ISSUE119_HEADER_TARGETS } from "./security/issue119-headers-evidence.mjs";
+  createIssue119HeaderTargets } from "./security/issue119-headers-evidence.mjs";
+import { readConfiguredProductionDomains } from "./lib/production-domains.mjs";
 
 const image = process.env.VIRKI_RUNTIME_IMAGE?.trim();
 if (!image) throw new Error("Runtime smoke requires VIRKI_RUNTIME_IMAGE.");
@@ -15,6 +16,8 @@ const migratorImage = process.env.VIRKI_MIGRATOR_IMAGE?.trim();
 if (!/^[a-f0-9]{40}$/u.test(revision ?? "") || migratorImage !== `virki-migrator-ci:${revision}`) {
   throw new Error("Runtime smoke requires the exact-revision migrator image.");
 }
+const domains = readConfiguredProductionDomains();
+const headerTargets = createIssue119HeaderTargets(domains);
 
 const suffix = randomUUID();
 const network = `virki-runtime-${suffix}`;
@@ -37,9 +40,8 @@ const containers = {
   database: `virki-runtime-db-${suffix}`,
   migrator: `virki-runtime-migrator-${suffix}`,
 };
-const publicSiteHost = "www.example.test";
-const portalHost = "portal.example.test";
-const hubHost = "hub.example.test";
+const portalHost = domains.portal;
+const hubHost = domains.hub;
 const signingJwks = JSON.stringify({ keys: [createSigningKey()] });
 const cookieKey = randomBytes(32).toString("base64url");
 const adapterKey = randomBytes(32).toString("hex");
@@ -85,7 +87,7 @@ try {
   session.mutate("create-public", [
     "run", ...runtimeSafetyArgs, "--tmpfs", "/app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", containers.publicSite, "--network", network, "--label", ownerLabel,
     "--publish", "127.0.0.1::3000", "--env", "NODE_ENV=production",
-    "--env", `PUBLIC_SITE_URL=https://${publicSiteHost}`,
+    "--env", `PUBLIC_SITE_URL=https://${domains.publicSite}`,
     "--env", `VIRKI_PORTAL_URL=https://${portalHost}`,
     image, "npm", "run", "start", "--workspace", "@virki/public-site",
   ]);
@@ -161,8 +163,8 @@ try {
   // both public 200 and custom 404 must carry executable nonce evidence,
   // omit X-Powered-By and avoid inline CSS on the error surface.
   for (const [target, observed] of [
-    [ISSUE119_HEADER_TARGETS[0], publicResponse],
-    [ISSUE119_HEADER_TARGETS[1], publicNotFound],
+    [headerTargets[0], publicResponse],
+    [headerTargets[1], publicNotFound],
   ]) {
     const headers = new Headers();
     for (const key of ["content-security-policy", "strict-transport-security",

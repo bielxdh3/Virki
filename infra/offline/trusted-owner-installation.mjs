@@ -35,6 +35,7 @@ const AUDITED_FILES = Object.freeze([
   "scripts/lib/offline-release-ledger.mjs",
   "scripts/lib/offline-source-tar-verifier.mjs",
   "scripts/lib/offline-trusted-release-policy.mjs",
+  "scripts/lib/repository-identity.mjs",
 ]);
 const DOMAIN = Buffer.from("Virki/offline-verifier/owner-install/v1\0", "utf8");
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -532,7 +533,7 @@ export function measureInstalledTrustedVerifierAtUseTime(request = {}) {
   const pins = json(pinsBytes, ["version", "mode", "files", "trustPolicySha256", "ledgerSha256"],
     "independent verifier inventory");
   checkPins(pins, policyBytes, initialLedgerBytes);
-  demand(pins.files.length === 11, "the complete eleven-file reviewed closure is mandatory");
+  demand(pins.files.length === 12, "the complete twelve-file reviewed closure is mandatory");
   const baseline = checkOfflineHostPolicy(policyBytes, initialLedgerBytes,
     host, trust.ownerPublicKeySha256);
   const approvalBytes = readPrivate(bootstrap, "installation-approval.json", 16384, fixture);
@@ -638,7 +639,7 @@ export async function rehearseInstalledVerifierPinnedEsmImport(request = {},
   }
   exactModuleTree(mode.destinations.code, mode.fixture);
   const entry = pathToFileURL(path.join(mode.destinations.code, ...ENTRYPOINT.split("/"))).href;
-  demand(snapshots.has(entry) && snapshots.size === 11, "incomplete ESM snapshot");
+  demand(snapshots.has(entry) && snapshots.size === 12, "incomplete ESM snapshot");
   afterSnapshot?.();
   // Only real Node import() execution through this hook is counted. A disk
   // inode replaced after capture cannot alter the immutable source supplied
@@ -677,7 +678,7 @@ export async function rehearseInstalledVerifierPinnedEsmImport(request = {},
   for (const [url, digest] of consumed) {
     demand(digests.get(url) === digest, "actual Node load differs from approved ESM bytes");
   }
-  demand(consumed.size > 1 && consumed.size <= 11, "unexpected ESM module load graph");
+  demand(consumed.size > 1 && consumed.size <= 12, "unexpected ESM module load graph");
   return Object.freeze({
     status: "DISPOSABLE_NODE22_PINNED_ESM_IMPORT_PROVEN_ONLY",
     pinnedInventoryCount: snapshots.size,

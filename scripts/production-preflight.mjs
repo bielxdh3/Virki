@@ -66,20 +66,25 @@ docker_arch=$(docker info --format '{{.Architecture}}')
 command -v flock >/dev/null 2>&1
 free=$(df -Pk -- "$root" | awk 'NR == 2 { printf "%.1f", $4 / 1024 / 1024 }')
 container_names=$(docker ps --format '{{.Names}}')
-demanage=$(printf '%s\n' "$container_names" | awk 'tolower($0) ~ /demanage/ { count++ } END { print count + 0 }')
+expected_protected_names=("\${@:3}")
+((\${#expected_protected_names[@]} > 0))
+for protected_name in "\${expected_protected_names[@]}"; do
+  [[ "$protected_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]
+  printf '%s\n' "$container_names" | grep -Fxq -- "$protected_name"
+done
 case "$docker_arch" in
   x86_64|amd64) docker_arch=amd64 ;;
   aarch64|arm64) docker_arch=arm64 ;;
   *) exit 1 ;;
 esac
-[[ "$docker_os" == linux && -n "$version" && -n "$info" && -n "$compose" && "$free" =~ ^[0-9]+([.][0-9]+)?$ && "$demanage" =~ ^[0-9]+$ ]]
+[[ "$docker_os" == linux && -n "$version" && -n "$info" && -n "$compose" && "$free" =~ ^[0-9]+([.][0-9]+)?$ ]]
 printf 'VIRKI_DOCKER_VERSION=%s\\n' "$version"
 printf 'VIRKI_DOCKER_INFO=%s\\n' "$info"
 printf 'VIRKI_COMPOSE_VERSION=%s\\n' "$compose"
 printf 'VIRKI_PLATFORM=linux/%s\\n' "$docker_arch"
 printf 'VIRKI_FLOCK=available\\n'
 printf 'VIRKI_DISK_FREE_GB=%s\\n' "$free"
-printf 'VIRKI_DEMANAGE_COUNT=%s\\n' "$demanage"
+printf 'VIRKI_PROTECTED_CONTAINERS=verified\\n'
 `;
 
 export class ProductionPreflightError extends Error {
@@ -129,12 +134,14 @@ export function buildSshArgs(remoteCommand, config = readProductionConfig(), inp
   };
 }
 
-function sshRemoteCommand(scriptName, root) {
-  return `bash -s -- ${scriptName} ${root}`;
+function sshRemoteCommand(scriptName, root, protectedContainerNames = []) {
+  const names = protectedContainerNames.length > 0 ? ` ${protectedContainerNames.join(" ")}` : "";
+  return `bash -s -- ${scriptName} ${root}${names}`;
 }
 
 function runRemoteScript(script, scriptName, execute, config) {
-  const { args, input } = buildSshArgs(sshRemoteCommand(scriptName, config.root), config, script);
+  const protectedNames = scriptName === "docker" ? config.protectedContainerNames : [];
+  const { args, input } = buildSshArgs(sshRemoteCommand(scriptName, config.root, protectedNames), config, script);
   return execute("ssh", args, { input });
 }
 
@@ -237,7 +244,7 @@ export async function runProductionPreflight({
     !/^linux\/(?:amd64|arm64)$/u.test(lineValue(docker.stdout, "VIRKI_PLATFORM=")) ||
     lineValue(docker.stdout, "VIRKI_FLOCK=") !== "available" ||
     !/^\d+(?:\.\d+)?$/u.test(lineValue(docker.stdout, "VIRKI_DISK_FREE_GB=")) ||
-    !/^\d+$/u.test(lineValue(docker.stdout, "VIRKI_DEMANAGE_COUNT="))
+    lineValue(docker.stdout, "VIRKI_PROTECTED_CONTAINERS=") !== "verified"
   ) {
     return { status: 1, lines: [...lines, "Remote Docker, Compose, locking, or disk preflight failed."] };
   }
@@ -262,7 +269,7 @@ export async function runProductionPreflight({
   lines.push("SSH preflight passed with a stable native Linux identity.");
   lines.push(`Remote Docker ${lineValue(docker.stdout, "VIRKI_DOCKER_VERSION=")} / Compose ${lineValue(docker.stdout, "VIRKI_COMPOSE_VERSION=")}.`);
   lines.push(`Remote Docker platform ${lineValue(docker.stdout, "VIRKI_PLATFORM=")}.`);
-  lines.push(`Remote free disk ${lineValue(docker.stdout, "VIRKI_DISK_FREE_GB=")} GB; deManage container names observed ${lineValue(docker.stdout, "VIRKI_DEMANAGE_COUNT=")}.`);
+  lines.push(`Remote free disk ${lineValue(docker.stdout, "VIRKI_DISK_FREE_GB=")} GB; configured protected containers verified.`);
   return { status: 0, lines, platform: lineValue(docker.stdout, "VIRKI_PLATFORM="),
     ...(mode === "offline" ? {
       capacity,

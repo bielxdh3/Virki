@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { CANONICAL_REPOSITORY } from "./lib/repository-identity.mjs";
 import {
   LocalBackupDocker, assertLocalMigrationEnvironment, createBackupOwnerEvidence,
   assertSafeOwnerReceiptParent,
@@ -16,7 +17,7 @@ const nonce = "b".repeat(48);
 const windows = { VIRKI_MIGRATION_VALIDATION_LOCAL_DOCKER: "1" };
 const linux = {
   VIRKI_MIGRATION_VALIDATION_LINUX_CI: "1", GITHUB_ACTIONS: "true", CI: "true",
-  RUNNER_OS: "Linux", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_REPOSITORY: "bielxdh3/Virki",
+  RUNNER_OS: "Linux", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_REPOSITORY: CANONICAL_REPOSITORY,
   GITHUB_RUN_ID: "1234567", GITHUB_RUN_ATTEMPT: "1",
 };
 
@@ -173,7 +174,7 @@ test("CI migration workflow has hosted-only opt-in but never uses uncontrolled D
   const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   const step = workflow.match(/ {6}- name: Validate clean migration baseline or transition plan\r?\n([\s\S]*?)(?=\r?\n {6}- name:|$)/u)?.[1];
   assert.ok(step);
-  assert.match(step, /VIRKI_MIGRATION_VALIDATION_LINUX_CI: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && github\.repository == 'bielxdh3\/Virki' && '1' \|\| '0' \}\}/u);
+  assert.match(step, /VIRKI_MIGRATION_VALIDATION_LINUX_CI: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && needs\.identity\.outputs\.is_canonical_repository == 'true' && '1' \|\| '0' \}\}/u);
   assert.match(step, /run: npm run test:migration/u);
   const { docker, calls } = fixture({ ci: true });
   docker.start({ database: "d", user: "u", password: "p" });

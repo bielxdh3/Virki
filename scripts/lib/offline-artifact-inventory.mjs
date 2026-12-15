@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { CANONICAL_REMOTE, CANONICAL_SOURCE } from "./repository-identity.mjs";
 
 // This module inventories caller-supplied artifacts. It does not parse tar,
 // attest the provenance of Docker metadata, sign anything, or permit deploys.
-const GIT_REMOTE = "https://github.com/bielxdh3/Virki.git";
+const GIT_REMOTE = CANONICAL_REMOTE;
 // Dockerfile OCI labels deliberately omit `.git` from the canonical Git
 // remote. These are distinct identities: never rewrite a claimed OCI label.
-const OCI_SOURCE = "https://github.com/bielxdh3/Virki";
+const OCI_SOURCE = CANONICAL_SOURCE;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;

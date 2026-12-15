@@ -4,6 +4,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { CANONICAL_REPOSITORY } from "./repository-identity.mjs";
 
 // Intended for the local Windows fixture or a GitHub-hosted disposable Linux CI
 // runner. CI identity variables and Docker metadata are spoofable: the hosted
@@ -122,7 +123,7 @@ export function assertLocalBackupEnvironment(env = process.env, platform = proce
   const windows = platform === "win32" && env.VIRKI_BACKUP_VALIDATION_LOCAL_DOCKER === "1" && !env.VIRKI_BACKUP_VALIDATION_LINUX_CI;
   const linuxCI = platform === "linux" && env.VIRKI_BACKUP_VALIDATION_LINUX_CI === "1" && !env.VIRKI_BACKUP_VALIDATION_LOCAL_DOCKER &&
     env.GITHUB_ACTIONS === "true" && env.CI === "true" && env.RUNNER_OS === "Linux" &&
-    env.RUNNER_ENVIRONMENT === "github-hosted" && env.GITHUB_REPOSITORY === "bielxdh3/Virki" &&
+    env.RUNNER_ENVIRONMENT === "github-hosted" && env.GITHUB_REPOSITORY === CANONICAL_REPOSITORY &&
     /^[1-9][0-9]{0,19}$/u.test(env.GITHUB_RUN_ID ?? "") && /^[1-9][0-9]*$/u.test(env.GITHUB_RUN_ATTEMPT ?? "");
   if (!windows && !linuxCI) {
     throw new Error("Backup validation requires explicit Windows Docker Desktop or GitHub-hosted Linux CI opt-in.");

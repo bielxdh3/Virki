@@ -10,6 +10,8 @@ import {
 } from "./production-remote.mjs";
 import { ProductionRevisionError } from "./lib/production-revision.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
+import { CANONICAL_REMOTE } from "./lib/repository-identity.mjs";
+import { runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
 const operatorConfig = {
@@ -17,6 +19,7 @@ const operatorConfig = {
   host: "production.example.invalid",
   port: "2222",
   root: "/srv/virki",
+  protectedContainerNames: ["fixture-protected-a", "fixture-protected-b"],
 };
 
 test("post-deploy health verifies the approved SHA even after main advances without querying remote main", async () => {
@@ -34,7 +37,7 @@ test("post-deploy health verifies the approved SHA even after main advances with
       const key = args.join(" ");
       if (key === "rev-parse --show-toplevel") return { status: 0, stdout: process.cwd() };
       if (key === "branch --show-current") return { status: 0, stdout: "main" };
-      if (key === "remote get-url origin") return { status: 0, stdout: "https://github.com/bielxdh3/Virki.git" };
+      if (key === "remote get-url origin") return { status: 0, stdout: CANONICAL_REMOTE };
       if (key === "rev-parse --verify HEAD") return { status: 0, stdout: revision };
       return { status: 0, stdout: "" };
     },
@@ -162,6 +165,24 @@ test("production configuration accepts only safe absolute Linux roots", () => {
   assert.equal(isValidProductionConfig({ ...operatorConfig, root: "/" }), false);
 });
 
+test("production configuration requires an explicit safe protected-container list", () => {
+  assert.equal(isValidProductionConfig(operatorConfig), true);
+  for (const protectedContainerNames of [undefined, [], ["fixture-protected-a", "fixture-protected-a"],
+    ["../unexpected"], ["-option"]]) {
+    assert.equal(isValidProductionConfig({ ...operatorConfig, protectedContainerNames }), false);
+  }
+});
+
+test("preflight refuses missing protected-container configuration before SSH", async () => {
+  let calls = 0;
+  const result = await runProductionPreflight({
+    config: { ...operatorConfig, protectedContainerNames: undefined },
+    execute: () => { calls += 1; return { status: 1, stdout: "", stderr: "" }; },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(calls, 0);
+});
+
 test("remote actions use a fixed list and a non-interactive Linux Bash runner", () => {
   for (const action of ["stage", "start", "stop", "status", "ports", "revision", "health", "logs", "backup-verify", "maintenance-on", "maintenance-off", "config"]) {
     assert.equal(parseRemoteProductionCommand([action]), action);
@@ -177,6 +198,18 @@ test("remote actions use a fixed list and a non-interactive Linux Bash runner", 
   assert.ok(args.includes("StrictHostKeyChecking=yes"));
   assert.equal(args.join(" ").includes("powershell"), false);
   assert.throws(() => buildRemoteSshArgs("status", "bad", operatorConfig), /Revision is invalid/u);
+});
+
+test("prepared recovery commands are pinned to the approved release and backup while generic guards remain", () => {
+  const server = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+  for (const action of ["rehearse-prepared", "recover-prepared"]) {
+    assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
+    assert.match(server, new RegExp(`readonly prepared_recovery_${action === "rehearse-prepared" ? "revision" : "backup_name"}='[^']+'`, "u"));
+  }
+  assert.match(server, /readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'/u);
+  assert.match(server, /readonly prepared_recovery_backup_name='virki-20261215-015329-9c328c\.dump\.enc'/u);
+  assert.match(server, /assert_prepared_recovery_target\(\)/u);
+  assert.match(server, /assert_migration_guard_verified/u);
 });
 
 test("first ADMIN bootstrap uses a protected SSH TTY and carries no credential as an argument", () => {

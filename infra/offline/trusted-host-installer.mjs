@@ -24,6 +24,7 @@ export const AUDITED_VERIFIER_FILES = Object.freeze([
   "scripts/lib/offline-release-ledger.mjs",
   "scripts/lib/offline-source-tar-verifier.mjs",
   "scripts/lib/offline-trusted-release-policy.mjs",
+  "scripts/lib/repository-identity.mjs",
 ]);
 
 const OPERATOR_FILES = Object.freeze([

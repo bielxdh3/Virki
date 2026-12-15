@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import test from "node:test";
 import { downloadGhcrEvidence, evidenceDigestFromRunLog, evidenceTag } from "./lib/ghcr-evidence.mjs";
+import { CANONICAL_OWNER, CANONICAL_REPOSITORY, CANONICAL_SOURCE, EVIDENCE_IMAGE } from "./lib/repository-identity.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
 const containerId = "f".repeat(64);
-const validPackage = JSON.stringify({ visibility: "private", owner: { login: "bielxdh3" }, repository: { full_name: "bielxdh3/Virki" } });
+const validPackage = JSON.stringify({ visibility: "private", owner: { login: CANONICAL_OWNER }, repository: { full_name: CANONICAL_REPOSITORY } });
 const digest = `sha256:${"a".repeat(64)}`;
 const logProof = (kind, sha = revision, runId = 67890, suppliedDigest = digest) => {
   const step = kind === "codeql" ? "Store reviewed CodeQL SARIF in private GHCR evidence" : "Store exact-run image digests in private GHCR evidence";
@@ -31,7 +32,7 @@ function fixture(mode = "valid", kind = "codeql") {
     if (args[0] === "pull") return { status: mode === "pull-failed" ? 1 : 0, stdout: "" };
     if (args[0] === "image") {
       const arch = kind === "codeql" ? "amd64" : (mode === "valid-arm64" ? "arm64" : "amd64");
-      const fields = ["https://github.com/bielxdh3/Virki", revision, "67890", kind, kind === "codeql" ? "none" : `linux/${arch}`, `linux/${arch}`];
+      const fields = [CANONICAL_SOURCE, revision, "67890", kind, kind === "codeql" ? "none" : `linux/${arch}`, `linux/${arch}`];
       if (mode === "foreign-run") fields[2] = "67891";
       if (mode === "wrong-arch") fields[5] = "linux/arm64";
       return { status: 0, stdout: fields.join("|") };
@@ -92,7 +93,7 @@ for (const kind of ["codeql", "images"]) {
     try {
       assert.ok(existsSync(proof.contents));
       assert.ok(readFileSync(path.join(proof.contents, kind === "codeql" ? "report.sarif" : "virki-production-images.manifest"), "utf8"));
-      const expectedReference = `ghcr.io/bielxdh3/virki-evidence@${digest}`;
+      const expectedReference = `${EVIDENCE_IMAGE}@${digest}`;
       const pulled = calls.find((call) => call.command === "docker" && call.args[0] === "pull");
       const inspected = calls.find((call) => call.command === "docker" && call.args[0] === "image" && call.args[1] === "inspect");
       const created = calls.find((call) => call.command === "docker" && call.args[0] === "create");

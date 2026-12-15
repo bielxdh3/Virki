@@ -3,12 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-
-export const EDGE_HOSTS = Object.freeze([
-  'biel.dev.br',
-  'hub.biel.dev.br',
-  'portal.biel.dev.br',
-]);
+import { readConfiguredProductionDomains, validateProductionDomains } from '../lib/production-domains.mjs';
 
 export const TLS_PROBES = Object.freeze([
   { flag: '-tls1', expected: 'TLSv1', permitted: false },
@@ -35,6 +30,11 @@ export function classifyTlsProbe(probe, result) {
   return 'inconclusive';
 }
 
+export function configuredEdgeHosts(domains) {
+  const configured = validateProductionDomains(domains);
+  return Object.freeze([configured.publicSite, configured.hub, configured.portal]);
+}
+
 function spawnTlsProbe(host, probe) {
   // Hosts are fixed and arguments are passed as argv, never as shell source.
   const args = ['s_client', '-brief', '-connect', `${host}:443`, '-servername', host,
@@ -46,9 +46,10 @@ function spawnTlsProbe(host, probe) {
   });
 }
 
-export function collectEdgeEvidence(runProbe = spawnTlsProbe) {
+export function collectEdgeEvidence(runProbe = spawnTlsProbe,
+  hosts = configuredEdgeHosts(readConfiguredProductionDomains())) {
   const checks = [];
-  for (const host of EDGE_HOSTS) {
+  for (const host of hosts) {
     for (const probe of TLS_PROBES) {
       const result = runProbe(host, probe);
       checks.push({ host, protocol: probe.expected, required: probe.permitted ? 'accept' : 'reject',

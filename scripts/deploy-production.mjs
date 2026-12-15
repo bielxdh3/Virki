@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, read
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CANONICAL_OWNER, CANONICAL_REPOSITORY } from "./lib/repository-identity.mjs";
 import {
   inspectProductionSource,
   ProductionRevisionError,
@@ -99,11 +100,11 @@ export function verifyOwnerApprovedFirstAdminRescue({ revision, ci, execute = ru
   let pointer, run;
   try {
     const encoded = requireSuccess(execute("gh", [
-      "api", "repos/bielxdh3/Virki/contents/production.json?ref=production", "--jq", ".content"
+      "api", `repos/${CANONICAL_REPOSITORY}/contents/production.json?ref=production`, "--jq", ".content"
     ], { cwd: repositoryRoot }), "First ADMIN rescue approval pointer is unavailable.");
     pointer = parseApprovedProductionPointer(Buffer.from(encoded.replace(/\s/gu, ""), "base64").toString("utf8"));
     const raw = requireSuccess(execute("gh", [
-      "api", `repos/bielxdh3/Virki/actions/runs/${pointer.approval_run}`
+      "api", `repos/${CANONICAL_REPOSITORY}/actions/runs/${pointer.approval_run}`
     ], { cwd: repositoryRoot }), "First ADMIN rescue approval provenance is unavailable.");
     run = JSON.parse(raw);
   } catch {
@@ -114,7 +115,7 @@ export function verifyOwnerApprovedFirstAdminRescue({ revision, ci, execute = ru
     run.id !== pointer.approval_run || run.name !== "Authorize Virki production release" ||
     run.event !== "workflow_dispatch" || run.status !== "completed" ||
     run.conclusion !== "success" || run.head_branch !== "main" ||
-    run.head_sha !== revision || run.actor?.login !== "bielxdh3") {
+    run.head_sha !== revision || run.actor?.login !== CANONICAL_OWNER) {
     throw new ProductionRevisionError("COMMAND_FAILED", "First ADMIN rescue requires a successful owner-approved exact-SHA release.");
   }
 }

@@ -37,6 +37,7 @@ const config = {
   host: "production.example.invalid",
   port: "2222",
   root: "/srv/virki",
+  protectedContainerNames: ["fixture-protected-a", "fixture-protected-b"],
 };
 const preflightScript = readFileSync(new URL("./production-preflight.mjs", import.meta.url), "utf8");
 const serverScript = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
@@ -65,7 +66,7 @@ test("native Linux preflight requires eight stable probes, the marker, and Docke
         assert.ok(options.input.includes("*microsoft*"));
         return { status: 0, stdout: "VIRKI_PROBE_ID=host\nVIRKI_PROBE_WD=/srv/virki\nVIRKI_PROBE_PLATFORM=linux-native\nVIRKI_PROBE_MARKER=valid\n" };
       }
-      return { status: 0, stdout: "VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=2\nVIRKI_PLATFORM=linux/amd64\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=100\nVIRKI_DEMANAGE_COUNT=2\n" };
+      return { status: 0, stdout: "VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=2\nVIRKI_PLATFORM=linux/amd64\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=100\nVIRKI_PROTECTED_CONTAINERS=verified\n" };
     },
   });
 
@@ -77,13 +78,23 @@ test("native Linux preflight requires eight stable probes, the marker, and Docke
   assert.equal(isValidProductionConfig({ ...config, root: "C:\\Virki" }), false);
 });
 
-test("Docker preflight fails closed when container-name visibility is unavailable", { skip: process.platform !== "linux" }, () => {
+test("Docker preflight verifies configured protected names and fails closed when one is absent", () => {
   const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-docker-preflight-"));
   const binDirectory = path.join(temporaryDirectory, "bin");
   const root = path.join(temporaryDirectory, "root");
+  const protectedContainerNames = ["fixture-protected-a", "fixture-protected-b"];
+  const bash = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
   try {
     mkdirSync(binDirectory);
     mkdirSync(root);
+    for (const command of ["df", "flock"]) {
+      const file = path.join(binDirectory, command);
+      const body = command === "df"
+        ? "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1024000 0 1024000 0%% /tmp\\n'\n"
+        : "#!/bin/sh\nexit 0\n";
+      writeFileSync(file, body);
+      chmodSync(file, 0o700);
+    }
     const docker = path.join(binDirectory, "docker");
     writeFileSync(docker, `#!/bin/sh
 if [ "$1" = version ]; then printf '29.8.1\\n'; exit 0; fi
@@ -97,19 +108,26 @@ if [ "$1" = info ]; then
   esac
   exit 0
 fi
-if [ "$1" = ps ]; then exit 42; fi
+if [ "$1" = ps ]; then printf '%s\\n' "$FIXTURE_CONTAINER_NAMES"; exit 0; fi
 exit 2
 `);
     chmodSync(docker, 0o700);
 
-    const result = spawnSync("bash", ["-s", "--", "docker", root], {
+    const run = (names) => spawnSync(bash, ["-s", "--", "docker", root, ...protectedContainerNames], {
       encoding: "utf8",
       input: DOCKER_SCRIPT,
-      env: { ...process.env, PATH: `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}` },
+      env: { ...process.env, PATH: `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+        FIXTURE_CONTAINER_NAMES: names.join("\n") },
     });
 
-    assert.notEqual(result.status, 0);
-    assert.doesNotMatch(result.stdout ?? "", /VIRKI_DEMANAGE_COUNT=0/u);
+    const positive = run(protectedContainerNames);
+    assert.equal(positive.status, 0, positive.stderr);
+    assert.match(positive.stdout, /VIRKI_PROTECTED_CONTAINERS=verified/u);
+    assert.doesNotMatch(positive.stdout, /fixture-protected-/u, "preflight does not disclose protected resource names");
+
+    const negative = run([protectedContainerNames[0]]);
+    assert.notEqual(negative.status, 0);
+    assert.doesNotMatch(negative.stdout, /VIRKI_PROTECTED_CONTAINERS=verified/u);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -273,7 +291,7 @@ test("preflight fails closed when the host cannot serialize state-changing opera
       if (remoteCalls <= 8) {
         return { status: 0, stdout: "VIRKI_PROBE_ID=host\nVIRKI_PROBE_WD=/srv/virki\nVIRKI_PROBE_PLATFORM=linux-native\nVIRKI_PROBE_MARKER=valid\n" };
       }
-      return { status: 0, stdout: "VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=2\nVIRKI_PLATFORM=linux/amd64\nVIRKI_DISK_FREE_GB=100\nVIRKI_DEMANAGE_COUNT=2\n" };
+      return { status: 0, stdout: "VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=2\nVIRKI_PLATFORM=linux/amd64\nVIRKI_DISK_FREE_GB=100\nVIRKI_PROTECTED_CONTAINERS=verified\n" };
     },
   });
   assert.equal(result.status, 1);
@@ -362,10 +380,12 @@ test("private GHCR transport requires CI-run-bound exact digests and isolates th
   assert.ok(transport.includes("^migrator_digest=sha256:[0-9a-f]{64}$"));
   assert.match(transport, /\.ghcr-read-token[\s\S]*?stat -c '%a'[\s\S]*?== 600/u);
   assert.match(transport, /mktemp -d[\s\S]*?DOCKER_CONFIG[\s\S]*?--password-stdin < "\$token"/u);
+  assert.match(transport, /load_repository_identity\(\)[\s\S]*?repository-identity-cli\.mjs" --shell-lines/u);
   assert.match(transport, /docker pull "\$image@\$digest"/u);
   assert.match(transport, /org\.opencontainers\.image\.revision[\s\S]*?org\.opencontainers\.image\.source/u);
-  assert.match(transport, /docker image tag "ghcr\.io\/bielxdh3\/virki-runtime@[\s\S]*?" "virki-production-ci:/u);
-  assert.match(transport, /docker image tag "ghcr\.io\/bielxdh3\/virki-migrator@[\s\S]*?" "virki-migrator-ci:/u);
+  assert.match(transport, /docker image tag "\$canonical_runtime_image@\$\{fields\[3\]#runtime_digest=\}" "virki-production-ci:/u);
+  assert.match(transport, /docker image tag "\$canonical_migrator_image@\$\{fields\[4\]#migrator_digest=\}" "virki-migrator-ci:/u);
+  assert.equal(transport.includes("ghcr.io/bielxdh3/virki"), false);
   assert.doesNotMatch(transport, /docker build|docker load|--password=|docker system prune/u);
   assert.match(preflightScript, /for name in \.env \.env\.oidc \.env\.oidc-data \.ghcr-read-token/u);
 });

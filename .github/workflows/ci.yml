@@ -24,6 +24,20 @@ jobs:
     name: Verify Virki identity
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      is_canonical_repository: ${{ steps.canonical.outputs.is_canonical_repository }}
+      canonical_repository: ${{ steps.canonical.outputs.canonical_repository }}
+      repository_owner: ${{ steps.canonical.outputs.repository_owner }}
+      repository_source: ${{ steps.canonical.outputs.repository_source }}
+      repository_remote: ${{ steps.canonical.outputs.repository_remote }}
+      container_registry: ${{ steps.canonical.outputs.container_registry }}
+      runtime_package: ${{ steps.canonical.outputs.runtime_package }}
+      migrator_package: ${{ steps.canonical.outputs.migrator_package }}
+      evidence_package: ${{ steps.canonical.outputs.evidence_package }}
+      runtime_image: ${{ steps.canonical.outputs.runtime_image }}
+      migrator_image: ${{ steps.canonical.outputs.migrator_image }}
+      evidence_image: ${{ steps.canonical.outputs.evidence_image }}
+      ci_workflow: ${{ steps.canonical.outputs.ci_workflow }}
 
     steps:
       - name: Checkout
@@ -33,6 +47,10 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.20.0
+
+      - name: Load checked-in canonical repository identity
+        id: canonical
+        run: node scripts/repository-identity-cli.mjs --workflow-output
 
       - name: Reject legacy project identifiers
         run: npm run identity:verify
@@ -93,6 +111,7 @@ jobs:
 
   validate:
     name: Validate
+    needs: identity
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -323,7 +342,7 @@ jobs:
         run: node --test scripts/cloudflared-staging.test.mjs
 
       - name: Root-protected offline transport test fixtures
-        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' }}
+        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' }}
         # The normal runner cannot open the fixture's 0700 root-only trust
         # directory. Keep the positive-path tamper tests mandatory under a
         # bounded sudo Node process; no SSH, Docker or deploy commands run.
@@ -381,7 +400,7 @@ jobs:
           node --test scripts/production-ops.test.mjs scripts/production-ci.test.mjs scripts/e2e/verify-passkey-browser-gate.test.mjs scripts/production-compose.test.mjs scripts/production-image-provenance.test.mjs scripts/production-image-assertion.test.mjs scripts/ghcr-transport-integration.test.mjs scripts/ghcr-publication.test.mjs scripts/ghcr-evidence.test.mjs
 
       - name: Verify native machine-id inode race defenses as root
-        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' }}
+        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' }}
         # This test uses private temporary instrumented module copies; it
         # neither changes /etc/machine-id nor authorizes production admission.
         run: sudo "$(command -v node)" --test infra/offline/trusted-owner-machine-id-race.test.mjs
@@ -436,7 +455,7 @@ jobs:
           "$toolchain/go/bin/go" test -mod=vendor -count=1 -v ./solver/llbsolver -run '^TestLocalContext'
 
       - name: Native owner authority (C4) cross-UID/GID SO_PEERCRED tests as root
-        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' }}
+        if: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' }}
         run: sudo bash infra/offline/native-owner-authority/owner-crossuid-v23.integration.sh
 
       - name: Read-only backup inventory tests
@@ -463,27 +482,27 @@ jobs:
       - name: Public surface tests
         run: npm run test:public-site
 
-      - name: Validate disposable migration Docker ownership and CI admission
-        run: node --test scripts/migration-validation-docker.test.mjs scripts/backup-validation-docker.test.mjs scripts/production-recovery-snapshot.test.mjs scripts/production-prepared-recovery.test.mjs scripts/production-role-scripts.test.mjs
+      - name: Validate disposable migration Docker ownership, generic recovery, and CI admission
+        run: node --test scripts/migration-validation-docker.test.mjs scripts/backup-validation-docker.test.mjs scripts/production-recovery-snapshot.test.mjs scripts/production-migration-guard.test.mjs scripts/production-role-scripts.test.mjs
 
       - name: Validate clean migration baseline or transition plan
         env:
           # Hosted runner is trusted by CI policy, not attested by Docker info.
-          VIRKI_MIGRATION_VALIDATION_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' && '1' || '0' }}
+          VIRKI_MIGRATION_VALIDATION_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' && '1' || '0' }}
         run: npm run test:migration
 
       - name: Test isolated PostgreSQL role separation
         env:
           # Hosted runner policy opts in to local disposable Docker only; the
           # runner environment and daemon identity are not cryptographic proof.
-          VIRKI_ROLE_FIXTURE_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' && '1' || '0' }}
+          VIRKI_ROLE_FIXTURE_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' && '1' || '0' }}
         run: npm run test:database:roles
 
       - name: Validate database backup and restore
         env:
           # Workflow-scoped opt-in. These runner contexts restrict intended
           # execution; they are not cryptographic runner/daemon attestation.
-          VIRKI_BACKUP_VALIDATION_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' && '1' || '0' }}
+          VIRKI_BACKUP_VALIDATION_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' && '1' || '0' }}
         run: npm run test:backup:restore
 
       - name: Build applications
@@ -548,6 +567,9 @@ jobs:
           VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: amd64
           VIRKI_BUILD_REVISION: ${{ github.sha }}
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: npm run test:production:runtime
 
       - name: Validate production Compose config
@@ -571,7 +593,7 @@ jobs:
 
   production-images:
     name: Build tested production images (${{ matrix.arch }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.identity.outputs.is_canonical_repository == 'true'
     # GHCR publication requires every independent audit to succeed.
     needs: [identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit]
     permissions:
@@ -611,8 +633,8 @@ jobs:
           VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
           VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
         run: |
-          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target production --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
-          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+          docker build --build-arg "VIRKI_BUILD_REVISION=${{ github.sha }}" --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target production --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+          docker build --build-arg "VIRKI_BUILD_REVISION=${{ github.sha }}" --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Verify image revisions and runtime dependency boundary
         env:
@@ -634,6 +656,9 @@ jobs:
           VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: ${{ matrix.arch }}
           VIRKI_BUILD_REVISION: ${{ github.sha }}
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: node scripts/production-runtime-smoke.mjs
 
       - name: Production migrator image smoke
@@ -648,6 +673,14 @@ jobs:
         env:
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_OWNER: ${{ needs.identity.outputs.repository_owner }}
+          CONTAINER_REGISTRY: ${{ needs.identity.outputs.container_registry }}
+          RUNTIME_PACKAGE: ${{ needs.identity.outputs.runtime_package }}
+          MIGRATOR_PACKAGE: ${{ needs.identity.outputs.migrator_package }}
+          EVIDENCE_PACKAGE: ${{ needs.identity.outputs.evidence_package }}
+          RUNTIME_IMAGE: ${{ needs.identity.outputs.runtime_image }}
+          MIGRATOR_IMAGE: ${{ needs.identity.outputs.migrator_image }}
+          EVIDENCE_IMAGE: ${{ needs.identity.outputs.evidence_image }}
           EXPECTED_ARCH: ${{ matrix.arch }}
           ACCEPTED_SHA: ${{ github.sha }}
           ACCEPTED_RUN_ID: ${{ github.run_id }}
@@ -656,13 +689,13 @@ jobs:
           set -euo pipefail
           # Refuse first publication or any pre-existing public package until the owner
           # has explicitly provisioned and verified both private GHCR packages.
-          for package in virki-runtime virki-migrator; do
-            visibility=$(gh api "users/bielxdh3/packages/container/$package" --jq '.visibility')
+          for package in "$RUNTIME_PACKAGE" "$MIGRATOR_PACKAGE"; do
+            visibility=$(gh api "users/$PROJECT_OWNER/packages/container/$package" --jq '.visibility')
             test "$visibility" = private
           done
-          printf '%s' "$GHCR_PASSWORD" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin >/dev/null
-          runtime=ghcr.io/bielxdh3/virki-runtime
-          migrator=ghcr.io/bielxdh3/virki-migrator
+          printf '%s' "$GHCR_PASSWORD" | docker login "$CONTAINER_REGISTRY" --username "$GHCR_USERNAME" --password-stdin >/dev/null
+          runtime="$RUNTIME_IMAGE"
+          migrator="$MIGRATOR_IMAGE"
           docker tag "virki-production-ci:$ACCEPTED_SHA" "$runtime:$ACCEPTED_SHA-$EXPECTED_ARCH"
           docker tag "virki-migrator-ci:$ACCEPTED_SHA" "$migrator:$ACCEPTED_SHA-$EXPECTED_ARCH"
           runtime_output=$(docker push "$runtime:$ACCEPTED_SHA-$EXPECTED_ARCH")
@@ -670,8 +703,8 @@ jobs:
           runtime_digest=$(printf '%s\n' "$runtime_output" | sed -nE 's/^.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p')
           migrator_digest=$(printf '%s\n' "$migrator_output" | sed -nE 's/^.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p')
           [[ "$runtime_digest" =~ ^sha256:[a-f0-9]{64}$ && "$migrator_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          for package in virki-runtime virki-migrator; do
-            visibility=$(gh api "users/bielxdh3/packages/container/$package" --jq '.visibility')
+          for package in "$RUNTIME_PACKAGE" "$MIGRATOR_PACKAGE"; do
+            visibility=$(gh api "users/$PROJECT_OWNER/packages/container/$package" --jq '.visibility')
             test "$visibility" = private
           done
           printf 'revision=%s\nrun_id=%s\nplatform=linux/%s\nruntime_digest=%s\nmigrator_digest=%s\n' \
@@ -683,14 +716,14 @@ jobs:
       - name: Attest published runtime image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/bielxdh3/virki-runtime
+          subject-name: ${{ needs.identity.outputs.runtime_image }}
           subject-digest: ${{ steps.publish-images.outputs.runtime_digest }}
           push-to-registry: false
 
       - name: Attest published migrator image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/bielxdh3/virki-migrator
+          subject-name: ${{ needs.identity.outputs.migrator_image }}
           subject-digest: ${{ steps.publish-images.outputs.migrator_digest }}
           push-to-registry: false
 
@@ -699,46 +732,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUNTIME_DIGEST: ${{ steps.publish-images.outputs.runtime_digest }}
           MIGRATOR_DIGEST: ${{ steps.publish-images.outputs.migrator_digest }}
+          PROJECT_REPOSITORY: ${{ needs.identity.outputs.canonical_repository }}
+          CI_WORKFLOW: ${{ needs.identity.outputs.ci_workflow }}
+          RUNTIME_IMAGE: ${{ needs.identity.outputs.runtime_image }}
+          MIGRATOR_IMAGE: ${{ needs.identity.outputs.migrator_image }}
         run: |
           set -euo pipefail
           verify_image() {
             local image="$1" digest="$2"
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
             gh attestation verify "oci://$image@$digest" \
-              --repo bielxdh3/Virki \
-              --signer-workflow bielxdh3/Virki/.github/workflows/ci.yml \
+              --repo "$PROJECT_REPOSITORY" \
+              --signer-workflow "$CI_WORKFLOW" \
               --source-digest "$GITHUB_SHA" \
               --signer-digest "$GITHUB_SHA" \
               --source-ref refs/heads/main \
               --deny-self-hosted-runners \
               --predicate-type https://slsa.dev/provenance/v1
           }
-          verify_image ghcr.io/bielxdh3/virki-runtime "$RUNTIME_DIGEST"
-          verify_image ghcr.io/bielxdh3/virki-migrator "$MIGRATOR_DIGEST"
+          verify_image "$RUNTIME_IMAGE" "$RUNTIME_DIGEST"
+          verify_image "$MIGRATOR_IMAGE" "$MIGRATOR_DIGEST"
 
       - name: Store exact-run image digests in private GHCR evidence
         env:
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          PROJECT_OWNER: ${{ needs.identity.outputs.repository_owner }}
+          CONTAINER_REGISTRY: ${{ needs.identity.outputs.container_registry }}
+          EVIDENCE_PACKAGE: ${{ needs.identity.outputs.evidence_package }}
+          EVIDENCE_IMAGE: ${{ needs.identity.outputs.evidence_image }}
           ACCEPTED_SHA: ${{ github.sha }}
           ACCEPTED_RUN_ID: ${{ github.run_id }}
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          test "$(gh api users/bielxdh3/packages/container/virki-evidence --jq .visibility)" = private
+          test "$(gh api "users/$PROJECT_OWNER/packages/container/$EVIDENCE_PACKAGE" --jq .visibility)" = private
           mkdir evidence
           cp "$RUNNER_TEMP/virki-production-images.manifest" evidence/
           mkdir -m 700 "$RUNNER_TEMP/ghcr-evidence-auth"
           export DOCKER_CONFIG="$RUNNER_TEMP/ghcr-evidence-auth"
           trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-          printf '%s' "$GHCR_PASSWORD" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin >/dev/null
-          ref="ghcr.io/bielxdh3/virki-evidence:$ACCEPTED_SHA-$ACCEPTED_RUN_ID-images-$EXPECTED_ARCH"
+          printf '%s' "$GHCR_PASSWORD" | docker login "$CONTAINER_REGISTRY" --username "$GHCR_USERNAME" --password-stdin >/dev/null
+          ref="$EVIDENCE_IMAGE:$ACCEPTED_SHA-$ACCEPTED_RUN_ID-images-$EXPECTED_ARCH"
           docker build --build-arg "VIRKI_BUILD_REVISION=$ACCEPTED_SHA" --build-arg "VIRKI_EVIDENCE_RUN_ID=$ACCEPTED_RUN_ID" --build-arg VIRKI_EVIDENCE_KIND=images --build-arg "VIRKI_EVIDENCE_PLATFORM=linux/$EXPECTED_ARCH" -f infra/Dockerfile.evidence -t "$ref" .
           push_result=$(docker push "$ref")
           digest=$(printf '%s\n' "$push_result" | sed -nE 's/^.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          test "$(gh api users/bielxdh3/packages/container/virki-evidence --jq .visibility)" = private
+          test "$(gh api "users/$PROJECT_OWNER/packages/container/$EVIDENCE_PACKAGE" --jq .visibility)" = private
           printf 'VIRKI_EVIDENCE_DIGEST revision=%s run=%s kind=images platform=linux/%s digest=%s\n' "$ACCEPTED_SHA" "$ACCEPTED_RUN_ID" "$EXPECTED_ARCH" "$digest"
 
   email-worker-hol:

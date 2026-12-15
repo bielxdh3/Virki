@@ -16,7 +16,7 @@ import { runProductionPreflight, SSH_OPTIONS } from "./production-preflight.mjs"
 const TRUST_FILES = ["ledger.json", "ssh-known-hosts", "transport-policy.json", "trust-policy.json"];
 const POLICY_FIELDS = [
   "version", "mode", "enabled", "expectedRevision", "sshAlias", "host", "port", "root",
-  "knownHostsSha256", "runtimeExpandedBytes", "migratorExpandedBytes", "databaseBytes",
+  "protectedContainerNames", "knownHostsSha256", "runtimeExpandedBytes", "migratorExpandedBytes", "databaseBytes",
 ];
 const SHA = /^[a-f0-9]{40}$/u;
 const HASH = /^[a-f0-9]{64}$/u;
@@ -119,7 +119,8 @@ function readOperatorPolicy(raw, pinnedKnownHosts) {
     [p.runtimeExpandedBytes, p.migratorExpandedBytes, p.databaseBytes].every(
       (n) => Number.isSafeInteger(n) && n > 0 && n <= MAX_CAPACITY),
   "operator has not independently accepted this SHA/SSH fingerprint/capacity budget");
-  const config = { sshAlias: p.sshAlias, host: p.host, port: p.port, root: p.root };
+  const config = { sshAlias: p.sshAlias, host: p.host, port: p.port, root: p.root,
+    protectedContainerNames: p.protectedContainerNames };
   requireIt(isValidProductionConfig(config), "invalid pinned SSH endpoint");
   const hostLine = Number(p.port) === 22 ? p.host : "[" + p.host + "]:" + p.port;
   const known = new TextDecoder("utf-8", { fatal: true }).decode(pinnedKnownHosts);

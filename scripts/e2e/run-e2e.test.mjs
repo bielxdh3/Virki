@@ -20,6 +20,8 @@ test("OIDC readiness probes provide valid sources for production quota checks", 
   assert.equal((globalSetupSource.match(/headers:\s*issuerReadinessHeaders/gu) ?? []).length, 2,
     "both discovery and JWKS readiness requests must use the synthetic source address");
   const productionRuntimeSmokeSource = readFileSync(resolve(repositoryRoot, "scripts/production-runtime-smoke.mjs"), "utf8");
+  assert.match(productionRuntimeSmokeSource, /const portalHost = domains\.portal;/u,
+    "the direct smoke probe must bind the Portal host to configured production domains");
   assert.match(productionRuntimeSmokeSource,
     /waitForResponse\(`http:\/\/127\.0\.0\.1:\$\{hubPort\}\/\.well-known\/openid-configuration`,\s*\{\s*host: portalHost,\s*"cf-connecting-ip": "127\.0\.0\.1"/u,
     "the production runtime smoke must provide a synthetic source to its direct discovery probe");

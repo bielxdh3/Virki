@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { CANONICAL_REPOSITORY, repositoryIdentityWorkflowOutputs } from "./lib/repository-identity.mjs";
 
 // Exercise the actual workflow Bash step without a registry or Docker daemon.
 const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8").replace(/\r\n/gu, "\n");
@@ -11,6 +12,7 @@ const end = workflow.indexOf("\n      - name:", begin);
 assert.ok(step >= 0 && begin > step && end > begin, "CI publishing step must be found in the actual workflow.");
 const publication = workflow.slice(begin, end).split("\n").map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");
 const sha = "0123456789abcdef0123456789abcdef01234567";
+const identity = repositoryIdentityWorkflowOutputs(CANONICAL_REPOSITORY);
 const command = process.platform === "win32" ? "ssh" : "bash";
 const args = process.platform === "win32"
   ? ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "servidor", "bash -s"]
@@ -22,6 +24,14 @@ set -Eeuo pipefail
 GHCR_USERNAME=fixture-user
 GHCR_PASSWORD=fixture-token-not-real
 GH_TOKEN=fixture-token-not-real
+PROJECT_OWNER=${identity.repository_owner}
+CONTAINER_REGISTRY=${identity.container_registry}
+RUNTIME_PACKAGE=${identity.runtime_package}
+MIGRATOR_PACKAGE=${identity.migrator_package}
+EVIDENCE_PACKAGE=${identity.evidence_package}
+RUNTIME_IMAGE=${identity.runtime_image}
+MIGRATOR_IMAGE=${identity.migrator_image}
+EVIDENCE_IMAGE=${identity.evidence_image}
 EXPECTED_ARCH=amd64
 ACCEPTED_SHA=${sha}
 ACCEPTED_RUN_ID=42
