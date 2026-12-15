@@ -11,7 +11,7 @@ const ROLE_SETUP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const ROLE_SETUP_SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "infra",
   "postgres-init", "10-virki-database-roles.sh");
 const ENV_NAMES = {
-  "create-public": new Set(["NODE_ENV", "VIRKI_PORTAL_URL"]),
+  "create-public": new Set(["NODE_ENV", "PUBLIC_SITE_URL", "VIRKI_PORTAL_URL"]),
   "create-issuer": new Set(["NODE_ENV", "OIDC_ISSUER_PORT", "VIRKI_OIDC_ISSUER",
     "VIRKI_OIDC_SIGNING_JWKS", "VIRKI_OIDC_COOKIE_KEY", "VIRKI_OIDC_ADAPTER_KEY",
     "VIRKI_TOTP_ENCRYPTION_KEY", "VIRKI_RATE_LIMIT_HASH_SECRET", "DATABASE_URL"]),
@@ -37,13 +37,14 @@ const ENV_NAMES = {
 };
 const FIXED_ENV = new Map([
   ["NODE_ENV", "production"],
-  ["VIRKI_PORTAL_URL", "https://portal.biel.dev.br"],
-  ["VIRKI_HUB_URL", "https://hub.biel.dev.br"],
-  ["VIRKI_HUB_HOSTNAME", "hub.biel.dev.br"],
-  ["VIRKI_PORTAL_HOSTNAME", "portal.biel.dev.br"],
+  ["PUBLIC_SITE_URL", "https://www.example.test"],
+  ["VIRKI_PORTAL_URL", "https://portal.example.test"],
+  ["VIRKI_HUB_URL", "https://hub.example.test"],
+  ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
   ["VIRKI_OIDC_PROXY_URL", "http://oidc-issuer:3003"],
   ["OIDC_ISSUER_PORT", "3003"],
-  ["VIRKI_OIDC_ISSUER", "https://portal.biel.dev.br"],
+  ["VIRKI_OIDC_ISSUER", "https://portal.example.test"],
   // The value is pinned per-stage instead of being shared with all profiles.
   ["CLOUDFLARE_ACCESS_JWT_REQUIRED", "true"],
   ["CLOUDFLARE_ACCESS_AUDIENCE", "runtime-smoke-audience"],
