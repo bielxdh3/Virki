@@ -489,6 +489,9 @@ jobs:
       - name: Build applications
         env:
           PUBLIC_SITE_URL: https://www.example.test
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: npm run build
 
       - name: Build production Docker image
