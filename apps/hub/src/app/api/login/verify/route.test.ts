@@ -7,7 +7,7 @@ import { prisma } from "@virki/database";
 import { POST } from "./route";
 
 test("native Hub invalid verification ceremony cannot amplify unbounded anonymous AuditLog writes", async () => {
-  const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "VIRKI_HUB_URL", "VIRKI_HUB_HOSTNAME", "VIRKI_CSRF_SIGNING_KEY", "VIRKI_AUDIT_HASH_SECRET"] as const;
+  const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "VIRKI_HUB_URL", "VIRKI_HUB_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_CSRF_SIGNING_KEY", "VIRKI_AUDIT_HASH_SECRET"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const original = prisma.auditLog.create;
   const originalSessionLookup = prisma.session.findUnique;
@@ -15,7 +15,8 @@ test("native Hub invalid verification ceremony cannot amplify unbounded anonymou
   try {
     Object.assign(process.env, {
       NODE_ENV: "production", VIRKI_HUB_PERIMETER_MODE: "native", VIRKI_HUB_URL: "https://hub.biel.dev.br",
-      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_CSRF_SIGNING_KEY: "11".repeat(32),
+      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_CSRF_SIGNING_KEY: "11".repeat(32),
       VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
     });
     prisma.auditLog.create = (async () => { writes++; return {}; }) as unknown as typeof original;

@@ -12,6 +12,15 @@ const roleSetupPath = path.join(repositoryRoot, "infra", "postgres-init", "10-vi
 const e2eRoleSetupPath = path.join(repositoryRoot, "scripts", "e2e", "20-virki-e2e-runtime-test-role.sh");
 const postgresImage = "postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3";
 const productionDomains = readConfiguredProductionDomains();
+const runtimeDeleteTableNames = [
+  "AccountRecoveryRequest", "AdministrativeRecoveryCode", "DeviceChallenge", "LoginRateLimit",
+  "OidcArtifact", "PasskeyChallenge", "ProjectConnection", "RecoveryCode", "RecoveryEmailRebind",
+  "SecurityElevation", "Session", "TrustedDevice"
+];
+const cleanupDeleteTableNames = [
+  "AccountRecoveryRequest", "DeviceChallenge", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
+  "RecoveryEmailRebind", "SecurityElevation", "Session", "TrustedDevice"
+];
 const testRunId = randomBytes(12).toString("hex");
 const guardedDocker = new OwnedRoleDocker({ runId: testRunId, cwd: repositoryRoot });
 
@@ -372,6 +381,29 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
 
     const runtimePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND has_table_privilege('virki_runtime', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime', 'public."User"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."RecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."AdministrativeRecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."PasskeyChallenge"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."ProjectConnection"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."Session"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."LoginRateLimit"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."OidcArtifact"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."AuditLog"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailOutboxMessage"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailDeliveryAttempt"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRUNCATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'REFERENCES') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRIGGER') AND has_type_privilege('virki_runtime', 'public."UserRole"', 'USAGE') AND NOT has_function_privilege('virki_runtime', 'public.digest(text,text)', 'EXECUTE');`, "inspect runtime grants");
     assert.equal(runtimePrivileges.trim(), "t", "Runtime must retain application deletion paths without User, audit, or mail-table deletion.");
+    const runtimeDeleteTableNamesSql = runtimeDeleteTableNames.map((tableName) => `'${tableName}'`).join(", ");
+    const runtimeDeletePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
+      NOT EXISTS (
+        SELECT 1
+        FROM unnest(ARRAY[${runtimeDeleteTableNamesSql}]::text[]) AS expected(table_name)
+        WHERE to_regclass(format('public.%I', expected.table_name)) IS NULL
+          OR NOT has_table_privilege('virki_runtime', format('public.%I', expected.table_name), 'DELETE')
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_class AS relation
+        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'public'
+          AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+          AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')
+          AND relation.relname <> ALL (ARRAY[${runtimeDeleteTableNamesSql}]::text[])
+      );`, "inspect exact runtime DELETE privileges");
+    assert.equal(runtimeDeletePrivileges.trim(), "t", "Runtime must retain DELETE only on reviewed application and cleanup tables.");
+    const cleanupDeleteProbe = cleanupDeleteTableNames.map((tableName) => `DELETE FROM public."${tableName}" WHERE false;`).join("\n");
+    runPsql(name, "virki_runtime", runtimePassword, cleanupDeleteProbe, "verify runtime can execute every cleanup DELETE");
+    const deniedRuntimeUserDelete = runPsql(name, "virki_runtime", runtimePassword, `DELETE FROM public."User" WHERE false;`, "deny runtime deletion from User", { allowFailure: true });
+    assert.notEqual(deniedRuntimeUserDelete.status, 0, "Runtime must not delete User rows.");
+    assert.match(deniedRuntimeUserDelete.stderr ?? "", /permission denied/u, "User deletion must fail due to PostgreSQL privileges.");
     const auditPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
       has_table_privilege('virki_runtime', 'public."AuditLog"', 'SELECT')
       AND has_column_privilege('virki_runtime', 'public."AuditLog"', 'id', 'INSERT')

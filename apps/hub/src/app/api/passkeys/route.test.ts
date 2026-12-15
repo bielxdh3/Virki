@@ -7,6 +7,7 @@ import { prisma } from "@virki/database";
 import { hashPassword, hashSessionToken, SESSION_COOKIE_NAME } from "@virki/auth";
 import { POST } from "./route";
 import { shouldBoundNativePasskeyDenial } from "../../../lib/native-passkey-denial";
+import { getSurface } from "../../../lib/surface";
 
 test("native ADMIN passkey audit selection budgets only unverified actors", () => {
   assert.equal(shouldBoundNativePasskeyDenial(true, "hub", undefined, true), true);
@@ -192,14 +193,25 @@ test("native ADMIN passkey with forged well-shaped cookie and bad CSRF must not 
 });
 
 test("ADMIN passkey login remains blocked and forged portal-host enrollment cannot reach hub", async (t) => {
-  const oldUser = process.env.VIRKI_PASSKEYS_ENABLED;
-  const oldAdmin = process.env.VIRKI_ADMIN_PASSKEYS_ENABLED;
-  process.env.VIRKI_PASSKEYS_ENABLED = "true";
-  process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = "true";
-  t.after(() => {
-    if (oldUser === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = oldUser;
-    if (oldAdmin === undefined) delete process.env.VIRKI_ADMIN_PASSKEYS_ENABLED; else process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = oldAdmin;
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME",
+    "VIRKI_PASSKEYS_ENABLED", "VIRKI_ADMIN_PASSKEYS_ENABLED"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<typeof keys[number], string | undefined>;
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
+    VIRKI_PASSKEYS_ENABLED: "true",
+    VIRKI_ADMIN_PASSKEYS_ENABLED: "true"
   });
+  t.after(() => {
+    for (const key of keys) {
+      const value = before[key];
+      if (value === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, value);
+    }
+  });
+  assert.equal(getSurface(new Headers({ host: "hub.biel.dev.br" })), "hub");
+  assert.equal(getSurface(new Headers({ host: "portal.biel.dev.br" })), "portal");
   async function request(host: string, action: string, origin = `https://${host}`) {
     return POST(new Request(`https://${host}/api/passkeys`, {
       method: "POST", headers: { host, origin, "content-type": "application/json" }, body: JSON.stringify({ action })
@@ -255,10 +267,19 @@ test("configured production RPs route only their exact hosts and retain the pass
 
 test("rejected passkey login and management ceremonies generate sanitized audit events outside failed transactions", async (t) => {
   const beforeFlag = process.env.VIRKI_PASSKEYS_ENABLED;
+  const beforePortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const beforeHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const portalHostname = "portal.example.test";
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PORTAL_HOSTNAME = portalHostname;
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
   t.after(() => {
     if (beforeFlag === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
     else process.env.VIRKI_PASSKEYS_ENABLED = beforeFlag;
+    if (beforePortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = beforePortalHostname;
+    if (beforeHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = beforeHubHostname;
   });
 
   const events: Array<Record<string, unknown>> = [];
@@ -279,9 +300,9 @@ test("rejected passkey login and management ceremonies generate sanitized audit 
   }));
 
   async function rejected(action: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) {
-    const response = await POST(new Request("https://portal.biel.dev.br/api/passkeys", {
+    const response = await POST(new Request(`https://${portalHostname}/api/passkeys`, {
       method: "POST", headers: {
-        host: "portal.biel.dev.br", origin: "https://portal.biel.dev.br", "content-type": "application/json",
+        host: portalHostname, origin: `https://${portalHostname}`, "content-type": "application/json",
         "x-virki-audit-request-id": "35d3f69b-8c6e-4840-ae54-e1bd573c2926", ...headers
       }, body: JSON.stringify({ action, ...extra })
     }));
@@ -300,9 +321,9 @@ test("rejected passkey login and management ceremonies generate sanitized audit 
   assert.ok(events.every(item => item.requestId === "35d3f69b-8c6e-4840-ae54-e1bd573c2926"));
   assert.doesNotMatch(JSON.stringify(events), /private@example|wrong-password|private-credential-id|invalid-assertion|invalid-csrf/u);
 
-  const originResponse = await POST(new Request("https://portal.biel.dev.br/api/passkeys", {
+  const originResponse = await POST(new Request(`https://${portalHostname}/api/passkeys`, {
     method: "POST", headers: {
-      host: "portal.biel.dev.br", origin: "https://attacker.invalid", "content-type": "application/json"
+      host: portalHostname, origin: "https://attacker.invalid", "content-type": "application/json"
     }, body: JSON.stringify({ action: "login-options", email: "private@example.invalid", password: "wrong-password" })
   }));
   assert.equal(originResponse.status, 403);
