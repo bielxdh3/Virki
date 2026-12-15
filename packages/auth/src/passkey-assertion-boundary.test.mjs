@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { isAuthenticationResponseJSON } from "./passkey-response.ts";
@@ -115,4 +116,99 @@ test("recovery rejects malformed passkey assertions before database lookup", asy
     "A".repeat(43), "k".repeat(32), "b".repeat(43), malformedAssertion, "USER", "portal.example.test"
   ));
   assert.deepEqual(lookups, [], "malformed assertions must be rejected before recovery, challenge, or credential lookup");
+});
+
+test("registration rejects malformed responses before consuming the enrollment challenge", async () => {
+  const token = "A".repeat(43);
+  const challenge = "c".repeat(43);
+  let challengeLookups = 0;
+  let challengeConsumes = 0;
+  let verificationCalls = 0;
+  const rpID = "portal.example.test";
+  const origin = `https://${rpID}`;
+  const row = {
+    id: "challenge-row", ceremony: "REGISTRATION", browserHash: createHash("sha256").update(`browser:${token}`).digest("hex"),
+    rpID, origin, sessionId: "session-id", userId: "user-id", proofHash: null,
+    expiresAt: new Date(Date.now() + 60_000)
+  };
+  const prisma = {
+    $transaction: async callback => callback(prisma),
+    passkeyChallenge: {
+      findUnique: async () => { challengeLookups += 1; return row; },
+      updateMany: async () => { challengeConsumes += 1; return { count: 1 }; }
+    },
+    user: { findUnique: async () => ({ id: "user-id", email: "user@example.test", passwordHash: "hash", isActive: true, accountStatus: "ACTIVE", role: "USER" }) },
+    session: { count: async () => 1 }
+  };
+  globalThis.__virkiPasskeyRegistrationTest = { prisma, setVerificationCalls: () => { verificationCalls += 1; } };
+
+  const modules = new Map([
+    ["@virki/database", `
+      export const Prisma = { TransactionIsolationLevel: { ReadCommitted: "ReadCommitted", Serializable: "Serializable" } };
+      export const prisma = globalThis.__virkiPasskeyRegistrationTest.prisma;
+    `],
+    ["@simplewebauthn/server", `
+      export const generateAuthenticationOptions = async () => ({});
+      export const generateRegistrationOptions = async () => ({});
+      export const verifyAuthenticationResponse = async () => ({ verified: false });
+      export const verifyRegistrationResponse = async () => {
+        globalThis.__virkiPasskeyRegistrationTest.setVerificationCalls();
+        return { verified: false };
+      };
+    `],
+    ["./index", `
+      export const authenticateUserWithRateLimit = async () => ({});
+      export const consumeRateLimitAttemptInTransaction = async () => ({ allowed: true });
+      export const generateSessionToken = () => "session-token";
+      export const getSessionExpiresAt = () => new Date();
+      export const hashSessionToken = value => value;
+      export const isTrustedClientAddress = () => true;
+      export const normalizeEmail = value => value;
+      export const verifyPassword = async () => true;
+    `],
+    ["./audit", `export const writeAuditLogInTransaction = async () => {};`],
+    ["./elevation-authorization", `
+      export const assertSecurityElevationCurrentAfterWrite = async () => {};
+      export const requireSecurityElevationInTransaction = async () => "proof";
+    `],
+    ["./security", `
+      export const consumeSecurityProofAttempt = async () => {};
+      export const decryptTotpSecret = () => null;
+      export const lockActiveLoginAccountInTransaction = async () => true;
+      export const verifyTotpCode = () => null;
+    `],
+    ["./surface-hostnames", `
+      export const configuredPasskeyRPs = () => ({ USER: { rpID: "portal.example.test", origin: "https://portal.example.test" }, ADMIN: { rpID: "hub.example.test", origin: "https://hub.example.test" } });
+      export const expectedConfiguredPasskeyRP = (_env, host) => ({ rpID: host, origin: "https://" + host });
+    `]
+  ]);
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const source = modules.get(specifier);
+      if (source !== undefined) return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+      if (specifier === "./passkey-response") return nextResolve("./passkey-response.ts", context);
+      return nextResolve(specifier, context);
+    }
+  });
+
+  try {
+    const { finishPasskeyRegistration } = await import("./passkeys.ts");
+    const malformedResponse = {
+      id: "credential_id_123",
+      rawId: "credential_id_123",
+      type: "public-key",
+      response: {
+        clientDataJSON: Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin })).toString("base64url"),
+        transports: ["internal"]
+      },
+      clientExtensionResults: {}
+    };
+
+    await assert.rejects(finishPasskeyRegistration("user-id", "session-id", token, malformedResponse, "Synthetic key", rpID));
+    assert.equal(challengeLookups, 0, "malformed registration responses must not reach the enrollment challenge");
+    assert.equal(challengeConsumes, 0, "malformed registration responses must not consume an enrollment challenge");
+    assert.equal(verificationCalls, 0, "malformed registration responses must not reach WebAuthn verification");
+  } finally {
+    delete globalThis.__virkiPasskeyRegistrationTest;
+  }
 });
