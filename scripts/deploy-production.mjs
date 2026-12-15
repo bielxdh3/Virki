@@ -14,6 +14,12 @@ import { readProductionConfig, isValidProductionConfig } from "./lib/production-
 import { verifyImageProvenance } from "./lib/production-image-provenance.mjs";
 import { downloadGhcrEvidence } from "./lib/ghcr-evidence.mjs";
 import { parseApprovedProductionPointer } from "./production-approval-agent.mjs";
+import {
+  addCleanupDiagnostic,
+  createDeployDiagnostic,
+  formatDeployFailure,
+  stripDeployProtocolMarkers,
+} from "./lib/production-diagnostics.mjs";
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const serverScriptPath = "scripts/production-server.sh";
@@ -76,9 +82,15 @@ function isSensitiveArchivePath(entry) {
   return false;
 }
 
-function requireSuccess(result, message) {
-  if (!result || result.status !== 0) throw new ProductionRevisionError("COMMAND_FAILED", message);
-  return result.stdout ?? "";
+function requireSuccess(result, message, diagnosticOptions) {
+  if (!result || result.status !== 0) {
+    if (diagnosticOptions) {
+      const diagnostic = createDeployDiagnostic(result ?? {}, { ...diagnosticOptions, summary: message });
+      throw new ProductionRevisionError("COMMAND_FAILED", formatDeployFailure(message, diagnostic), diagnostic);
+    }
+    throw new ProductionRevisionError("COMMAND_FAILED", message);
+  }
+  return diagnosticOptions?.remote ? stripDeployProtocolMarkers(result.stdout ?? "") : result.stdout ?? "";
 }
 
 export function verifyOwnerApprovedFirstAdminRescue({ revision, ci, execute = runCommand }) {
@@ -310,16 +322,25 @@ function cleanupRemoteStaging(revision, archiveId, script, config, execute) {
 
 function cleanupAfterFailure(error, revision, archiveId, script, config, execute) {
   let cleanupResult;
-  let cleanupFailed = false;
   try {
     cleanupResult = cleanupRemoteStaging(revision, archiveId, script, config, execute);
-  } catch {
-    cleanupFailed = true;
+  } catch (cleanupError) {
+    const spawnErrorCode = typeof cleanupError?.code === "string" && /^[A-Z0-9_]{1,40}$/u.test(cleanupError.code)
+      ? cleanupError.code
+      : undefined;
+    cleanupResult = { status: null, ...(spawnErrorCode ? { spawnErrorCode } : {}) };
   }
-  if (cleanupFailed || cleanupResult?.status !== 0) {
-    throw new ProductionRevisionError("COMMAND_FAILED", "Production operation failed and remote staging cleanup could not be confirmed.");
-  }
-  throw error;
+  const diagnostic = error?.diagnostic ?? createDeployDiagnostic({}, {
+    phase: "remote_deploy",
+    remote: true,
+    summary: "Remote production operation failed.",
+  });
+  const withCleanup = addCleanupDiagnostic(diagnostic, cleanupResult, { remote: true });
+  const message = formatDeployFailure(
+    diagnostic.baseMessage ?? (error instanceof ProductionRevisionError ? error.message : "Remote production operation failed."),
+    withCleanup,
+  );
+  throw new ProductionRevisionError("COMMAND_FAILED", message, withCleanup);
 }
 
 export async function deployProduction({
@@ -362,9 +383,17 @@ export async function deployProduction({
       });
     }
     try {
-      requireSuccess(copyArchive(archive.archivePath, source.revision, archiveId, config, execute), "Verified source archive transfer failed.");
+      requireSuccess(
+        copyArchive(archive.archivePath, source.revision, archiveId, config, execute),
+        "Verified source archive transfer failed.",
+        { phase: "source_transfer" },
+      );
       if (imageArchive) {
-        requireSuccess(copyImageArchive(imageArchive.archivePath, source.revision, archiveId, config, execute), "Exact-revision production image transfer failed.");
+        requireSuccess(
+          copyImageArchive(imageArchive.archivePath, source.revision, archiveId, config, execute),
+          "Exact-revision production image transfer failed.",
+          { phase: "image_transfer" },
+        );
       }
     } catch (error) {
       cleanupAfterFailure(error, source.revision, archiveId, sourceCode, config, execute);
@@ -389,6 +418,7 @@ export async function deployProduction({
           : action === "first-admin-rescue-prepare"
             ? "First ADMIN rescue preparation stopped; original installed release, identity markers, and persistent data were preserved."
           : "Remote deployment stopped. Maintenance remains active if production mutation had begun.",
+        { phase: "remote_deploy", remote: true },
       );
     } catch (error) {
       cleanupAfterFailure(error, source.revision, archiveId, sourceCode, config, execute);

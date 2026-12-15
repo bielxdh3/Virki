@@ -29,10 +29,11 @@ const ERROR_MESSAGES = Object.freeze({
 });
 
 export class ProductionRevisionError extends Error {
-  constructor(code) {
-    super(ERROR_MESSAGES[code] ?? ERROR_MESSAGES.COMMAND_FAILED);
+  constructor(code, message, diagnostic) {
+    super(message ?? ERROR_MESSAGES[code] ?? ERROR_MESSAGES.COMMAND_FAILED);
     this.name = "ProductionRevisionError";
     this.code = code;
+    if (diagnostic) this.diagnostic = diagnostic;
   }
 }
 
@@ -60,13 +61,12 @@ export function runCommand(command, args, options = {}) {
     stdio: options.interactive ? "inherit" : options.input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
   });
 
-  if (result.error) {
-    return { status: 1, stdout: "" };
-  }
-
   return {
-    status: Number.isInteger(result.status) ? result.status : 1,
+    status: Number.isInteger(result.status) ? result.status : null,
     stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+    ...(result.error?.code && /^[A-Z0-9_]{1,40}$/u.test(result.error.code) ? { spawnErrorCode: result.error.code } : {}),
+    ...(typeof result.signal === "string" ? { signal: result.signal } : {}),
   };
 }
 

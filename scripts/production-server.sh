@@ -9,10 +9,30 @@ archive_hash=${4:-}
 archive_id=${5:-}
 image_hash=${6:-}
 image_id=${7:-}
+deploy_diagnostics_enabled=false
+deploy_diagnostic_phase=deploy_setup
+deploy_migrator_log_path=
+if [[ "$action" == deploy ]]; then deploy_diagnostics_enabled=true; fi
+
+report_deploy_diagnostic() {
+  [[ "$deploy_diagnostics_enabled" == true ]] || return 0
+  local status=$1
+  [[ "$status" =~ ^[1-9][0-9]{0,2}$ ]] && ((status <= 255)) || status=1
+  case "$deploy_diagnostic_phase" in
+    deploy_setup|compose_config|maintenance|backup|prepared_checkpoint|postgres_restart|postgres_readiness|database_role_transition|migration_history|migrator|migration_status|schema_verification|role_reconciliation|role_contract|invariant_verification|verified_checkpoint|service_resume) ;;
+    *) deploy_diagnostic_phase=deploy_setup ;;
+  esac
+  printf 'VIRKI_DEPLOY_DIAGNOSTIC phase=%s primary_status=%s\n' "$deploy_diagnostic_phase" "$status" >&2
+}
 
 fail() {
-  printf '%s\n' "$1" >&2
-  exit 1
+  local status=$?
+  local message=$1
+  if (($# > 1)); then status=$2; fi
+  [[ "$status" =~ ^[1-9][0-9]{0,2}$ ]] && ((status <= 255)) || status=1
+  printf '%s\n' "$message" >&2
+  report_deploy_diagnostic "$status"
+  exit "$status"
 }
 
 [[ "$root" =~ ^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ ]] || fail 'Production root is invalid.'
@@ -20,6 +40,10 @@ fail() {
 
 allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared '
 [[ "$allowed_actions" == *" $action "* ]] || fail 'Production action is not allowed.'
+if [[ "$action" == deploy ]]; then
+  trap 'report_deploy_diagnostic "$?"' ERR
+  printf 'VIRKI_REMOTE_DEPLOY_STARTED=1\n'
+fi
 
 if [[ "$action" == cleanup-deploy-staging ]]; then
   archive_id=$archive_hash
@@ -2116,26 +2140,102 @@ run_migration_status() {
   printf 'Prisma reports all %s committed migration records current.\n' "$count"
 }
 
+capture_sanitized_migrator_log() {
+  local output_file=$1
+  LC_ALL=C awk -v output_file="$output_file" -v max_bytes=4096 '
+    function contains_sensitive_value(line, lower) {
+      lower = tolower(line)
+      return lower ~ /(password|passwd|token|secret|authorization|cookie|access[_-]?key|api[_-]?key|private[_-]?key|credential|database[_-]?(url|uri)|dsn)[[:alnum:]_.-]*[[:space:]]*[:=]/ ||
+        lower ~ /:\/\/[^\/:[:space:]@]+:[^\/:[:space:]@]+@/ ||
+        lower ~ /bearer[[:space:]]+[a-z0-9._~+\/=-]+/ ||
+        lower ~ /-----begin .*private key-----/ ||
+        lower ~ /eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+/
+    }
+    BEGIN {
+      marker = "[truncated]"
+      payload_limit = max_bytes - length(marker) - 2
+    }
+    {
+      line = $0
+      gsub(/\033\[[0-9;]*[A-Za-z]/, "", line)
+      gsub(/[[:cntrl:]]/, " ", line)
+      if (contains_sensitive_value(line)) line = "[REDACTED sensitive migrator output]"
+      record = line "\n"
+      remaining = payload_limit - written
+      if (remaining > 0) {
+        chunk = length(record)
+        if (chunk > remaining) chunk = remaining
+        printf "%.*s", chunk, record >> output_file
+        written += chunk
+        if (chunk < length(record)) truncated = 1
+      } else truncated = 1
+    }
+    END {
+      close(output_file)
+      if (truncated) printf "\n%s\n", marker >> output_file
+    }
+  '
+}
+
+run_logged_production_migrator() {
+  deploy_diagnostic_phase=migrator
+  deploy_migrator_log_path=$(mktemp "$temp_dir/migrator-diagnostics.XXXXXXXX") || fail 'Sanitized migration diagnostics could not be created.'
+  chmod 600 -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics permissions could not be secured.'
+  trap 'rm -f -- "$deploy_migrator_log_path"; stop_routed_services' EXIT
+
+  trap - ERR
+  set +e
+  compose --profile migration run --rm --no-deps migrate 2>&1 | capture_sanitized_migrator_log "$deploy_migrator_log_path"
+  local -a migration_pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  trap 'report_deploy_diagnostic "$?"' ERR
+  local migration_status=${migration_pipeline_status[0]:-1}
+  local capture_status=${migration_pipeline_status[1]:-1}
+
+  if ((capture_status != 0)); then fail 'Sanitized migration diagnostics could not be preserved.' "$capture_status"; fi
+  if ((migration_status != 0)); then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      printf 'VIRKI_MIGRATOR_LOG|%s\n' "$line"
+    done < "$deploy_migrator_log_path"
+    fail 'Committed production migrations could not be applied.' "$migration_status"
+  fi
+
+  rm -f -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics could not be removed.'
+  deploy_migrator_log_path=
+  trap 'stop_routed_services' EXIT
+}
+
 apply_production_migrations() {
   assert_backup_verified
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production migration requires maintenance mode.'
   local before_identity before_recovery after_identity after_recovery
   before_identity=$(identity_snapshot)
   before_recovery=$(recovery_snapshot "" before_migrations)
+  deploy_diagnostic_phase=prepared_checkpoint
   write_migration_guard PREPARED "$before_identity" "$before_recovery"
+  deploy_diagnostic_phase=postgres_restart
   compose up --detach --force-recreate postgres >/dev/null || fail 'Production PostgreSQL could not be restarted with the verified maintenance-role configuration.'
+  deploy_diagnostic_phase=postgres_readiness
   compose exec -T postgres sh -lc 'for attempt in $(seq 1 60); do pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1' || fail 'Production PostgreSQL did not become ready after its protected restart.'
+  deploy_diagnostic_phase=database_role_transition
   compose exec -T postgres sh -s < "$source_dir/infra/postgres-init/10-virki-database-roles.sh" >/dev/null || fail 'Production database role transition could not be applied after backup verification.'
+  deploy_diagnostic_phase=migration_history
   normalize_migration_history '' '' '' '' ''
-  compose --profile migration run --rm --no-deps migrate
+  run_logged_production_migrator
+  deploy_diagnostic_phase=migration_status
   run_migration_status
+  deploy_diagnostic_phase=schema_verification
   verify_migration_schema '' '' '' ''
+  deploy_diagnostic_phase=role_reconciliation
   reconcile_application_database_roles
+  deploy_diagnostic_phase=role_contract
   verify_first_install_role_contract
+  deploy_diagnostic_phase=invariant_verification
   after_identity=$(identity_snapshot)
   after_recovery=$(recovery_snapshot "" after_migrations)
   [[ "$before_identity" == "$after_identity" ]] || fail 'Production migration changed ADMIN or USER counts.'
   [[ "$before_recovery" == "$after_recovery" ]] || fail 'Production migration changed encrypted recovery outbox payload or delivery-attempt metadata.'
+  deploy_diagnostic_phase=verified_checkpoint
   write_migration_guard VERIFIED "$before_identity" "$before_recovery"
 }
 
@@ -2502,10 +2602,14 @@ case "$action" in
     compose --profile bootstrap run --rm --no-deps --interactive --tty --env VIRKI_FIRST_INSTALL_BOOTSTRAP=enabled first-admin-bootstrap
     ;;
   deploy)
-    compose config --quiet
+    deploy_diagnostic_phase=compose_config
+    compose config --quiet || fail 'Production Compose configuration is invalid.'
+    deploy_diagnostic_phase=maintenance
     maintenance_on
+    deploy_diagnostic_phase=backup
     create_verified_backup
     apply_production_migrations
+    deploy_diagnostic_phase=service_resume
     resume_services true
     rm -f -- "$verification_path"
     printf 'Native Linux production deployment %s completed and health-checked.\n' "$revision"
