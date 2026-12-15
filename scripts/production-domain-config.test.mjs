@@ -37,3 +37,28 @@ test("production domain configuration rejects missing, malformed, or aliased hos
     assert.throws(() => readConfiguredProductionDomains(env));
   }
 });
+
+test("production domain validation matches the build's DNS and portal/hub separation contract", async () => {
+  const { readConfiguredProductionDomains } = await import(pathToFileURL(modulePath));
+  const valid = {
+    VIRKI_PUBLIC_SITE_HOSTNAME: "www.example.test",
+    VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+    VIRKI_HUB_HOSTNAME: "hub.example.test",
+  };
+  for (const env of [
+    { ...valid, VIRKI_PUBLIC_SITE_HOSTNAME: "192.0.2.1" },
+    { ...valid, VIRKI_PORTAL_HOSTNAME: "192.0.2.1" },
+    { ...valid, VIRKI_HUB_HOSTNAME: "192.0.2.1" },
+    { ...valid, VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_HOSTNAME: "example.test" },
+    { ...valid, VIRKI_PORTAL_HOSTNAME: "example.test", VIRKI_HUB_HOSTNAME: "portal.example.test" },
+    { ...valid, VIRKI_PUBLIC_SITE_HOSTNAME: "WWW.example.test" },
+  ]) {
+    assert.throws(() => readConfiguredProductionDomains(env));
+  }
+
+  assert.deepEqual(readConfiguredProductionDomains(valid), {
+    publicSite: "www.example.test",
+    portal: "portal.example.test",
+    hub: "hub.example.test",
+  });
+});
