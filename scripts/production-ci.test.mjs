@@ -47,6 +47,34 @@ test("CI, CodeQL evidence, and approval workflows load the checked-in canonical 
     "the approval gate also binds the owner action to the canonical repository identity");
 });
 
+test("prepared recovery CI is limited to canonical same-repository PR 211 on hosted Linux", () => {
+  const stepGate = (name) => {
+    const start = workflow.indexOf(`- name: ${name}`);
+    assert.notEqual(start, -1, `missing CI step ${name}`);
+    const next = workflow.indexOf("\n      - name:", start + name.length + 8);
+    const step = workflow.slice(start, next < 0 ? workflow.length : next);
+    const match = step.match(/^\s+if: (.+)$/mu);
+    assert.ok(match, `missing CI gate for ${name}`);
+    return match[1];
+  };
+  const steps = [
+    "Checkout accepted prepared recovery release",
+    "Rehearse synthetic PREPARED to VERIFIED recovery on disposable PostgreSQL",
+    "Clean accepted prepared recovery checkout"
+  ];
+
+  for (const name of steps) {
+    const gate = stepGate(name);
+    assert.match(gate, /github.event_name == 'pull_request'/u);
+    assert.match(gate, /github.event.pull_request.number == 211/u);
+    assert.match(gate, /needs.identity.outputs.is_canonical_repository == 'true'/u);
+    assert.match(gate, /github.event.pull_request.head.repo.full_name == github.repository/u);
+    assert.match(gate, /runner.environment == 'github-hosted'/u);
+    assert.match(gate, /runner.os == 'Linux'/u);
+  }
+  assert.match(stepGate("Clean accepted prepared recovery checkout"), /always\(\)/u);
+});
+
 test("CodeQL evidence replay uses trusted identity code when the analyzed SHA predates its CLI", () => {
   assert.match(codeqlEvidenceWorkflow,
     /- name: Check out the exact analyzed CodeQL revision[\s\S]*?ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/u);
