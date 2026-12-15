@@ -347,7 +347,7 @@ test("staging application services cannot implicitly activate the email worker a
 test("runtime DELETE grants are explicit and default to denied", () => {
   assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
   assert.match(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
-  assert.match(databaseRoleSetup, /ARRAY\[\s*'AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact',\s*'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session'\s*\]/u);
+  assert.match(databaseRoleSetup, /ARRAY\[\s*'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',\s*'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',\s*'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'\s*\]/u);
   assert.match(databaseRoleSetup, /format\('GRANT DELETE ON TABLE public\.%I TO virki_runtime'/u);
   assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO virki_runtime/u);
   assert.match(productionServer, /NOT has_table_privilege\('virki_runtime', 'public\.\\"User\\"', 'DELETE'\)/u);

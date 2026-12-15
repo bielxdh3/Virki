@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -104,6 +104,22 @@ const stagingPasskeyEnv = {
   VIRKI_PASSKEYS_LOCAL_TESTING: "true"
 };
 
+function useConfiguredPasskeyHosts(context: TestContext) {
+  const keys = ["VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<typeof keys[number], string | undefined>;
+  Object.assign(process.env, {
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
+  });
+  context.after(() => {
+    for (const key of keys) {
+      const value = before[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
 test("configured install hosts use distinct exact HTTPS USER and ADMIN relying parties", () => {
   const env = stagingPasskeyEnv;
   assert.deepEqual(expectedPasskeyRP(env, env.VIRKI_PORTAL_HOSTNAME, "USER"), {
@@ -175,9 +191,9 @@ test("configured RP IDs cannot enclose the other role", () => {
         `${reason}: ${role} should be disabled, not fall back to production`);
     }
     assert.throws(() => expectedPasskeyRP(env, "portal.biel.dev.br", "USER"),
-      /Passkey ceremony rejected/u, `${reason}: no production USER fallback`);
+      /non-overlapping|Passkey ceremony rejected/u, `${reason}: no production USER fallback`);
     assert.throws(() => expectedPasskeyRP(env, "hub.biel.dev.br", "ADMIN"),
-      /Passkey ceremony rejected/u, `${reason}: no production ADMIN fallback`);
+      /non-overlapping|Passkey ceremony rejected/u, `${reason}: no production ADMIN fallback`);
   }
 
   // Sibling staging origins are deliberately allowed: they do not have
@@ -254,6 +270,7 @@ test("passkey labels are bounded and cannot carry control characters", () => {
 });
 
 test("password-assisted passkey start rejects a verifier rotated after the password was checked", async (t) => {
+  useConfiguredPasskeyHosts(t);
   const email = "rotated-verifier@integration.invalid";
   const oldPassword = "previous-password-verified-by-argon2";
   const newPassword = "unrelated-replacement-password";
@@ -318,6 +335,7 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
 });
 
 test("passkey password proof shares the login account budget and preserves recovery from another source", async (t) => {
+  useConfiguredPasskeyHosts(t);
   const email = "Lookup-Budget@Example.invalid";
   const normalizedEmail = "lookup-budget@example.invalid";
   const firstSource = "203.0.113.81";

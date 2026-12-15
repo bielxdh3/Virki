@@ -272,8 +272,9 @@ DECLARE
   table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
-    'AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact',
-    'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session'
+    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',
+    'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',
+    'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'
   ] LOOP
     IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
       EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_runtime', table_name);
