@@ -490,6 +490,17 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.ok(workflow.includes("VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}"));
   assert.ok(workflow.includes("node scripts/production-migrator-smoke.mjs"));
   assert.ok(workflow.includes("packages: write"));
+  const publishEnd = workflow.indexOf("\n      - name:", publishStep + 1);
+  const publishBlock = workflow.slice(publishStep, publishEnd < 0 ? undefined : publishEnd);
+  for (const [name, output] of [
+    ["PROJECT_OWNER", "repository_owner"], ["CONTAINER_REGISTRY", "container_registry"],
+    ["RUNTIME_PACKAGE", "runtime_package"], ["MIGRATOR_PACKAGE", "migrator_package"],
+    ["EVIDENCE_PACKAGE", "evidence_package"], ["RUNTIME_IMAGE", "runtime_image"],
+    ["MIGRATOR_IMAGE", "migrator_image"], ["EVIDENCE_IMAGE", "evidence_image"],
+  ]) {
+    assert.ok(publishBlock.includes(`${name}: \${{ needs.identity.outputs.${output} }}`),
+      `${name} must be wired from the canonical identity job output.`);
+  }
   const runtimePackage = workflow.indexOf('runtime="$RUNTIME_IMAGE"');
   const migratorPackage = workflow.indexOf('migrator="$MIGRATOR_IMAGE"');
   assert.ok(runtimePackage >= 0 && migratorPackage > runtimePackage);
