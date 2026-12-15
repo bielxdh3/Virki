@@ -28,6 +28,10 @@ function extract(from, to) {
 const backupEncryption = extract("assert_backup_encryption_ready() {", "\nassert_backup_verified() {");
 const roleFunctions = extract("verify_first_install_role_contract() {", "\nverify_migrator_tcp_authentication() {");
 const databaseQuery = extract("database_query() {", "\nverify_empty_first_install_recovery_database() {");
+const cloneQuery = extract("clone_query() {", "\nclone_migration_query() {");
+const cloneMigrationQuery = extract("clone_migration_query() {", "\ncurrent_migration_names() {");
+const currentMigrationNames = extract("current_migration_names() {", "\nmigration_sql_name_list() {");
+const migrationSqlNameList = extract("migration_sql_name_list() {", "\nmigration_history_name_set() {");
 const composeWithOverride = extract("compose_with_override() {", "\nassert_revisions() {");
 const migrationFunctions = extract("migration_history_name_set() {", "\n# One-time, owner-authorized recovery");
 const guardFunctions = extract("assert_backup_verified() {", "\n# One-time, owner-authorized recovery");
@@ -197,6 +201,10 @@ function shellHarness() {
     "docker() { command docker --host unix:///var/run/docker.sock \"$@\"; }",
     "od() { local arg; for arg in \"$@\"; do if [[ \"$arg\" == -N12 ]]; then printf \"%s\\n\" \"$VIRKI_FIXTURE_ISOLATION_ID\"; return 0; fi; done; command od \"$@\"; }",
     databaseQuery,
+    cloneQuery,
+    cloneMigrationQuery,
+    currentMigrationNames,
+    migrationSqlNameList,
     composeWithOverride,
     "compose_args() { printf \"%s\\0\" --progress quiet --project-name \"$compose_project\" --project-directory \"$source_dir/infra\" --env-file \"$root/.env\" -f \"$source_dir/infra/docker-compose.prod.yml\" -f \"$source_dir/infra/docker-compose.cloudflare.yml\" -f \"$root/source-network.override.yml\"; }",
     "compose() { if [[ \"$1\" == ps ]]; then return 0; fi; if [[ \"$1\" == exec ]]; then shift; [[ \"$1\" == -T ]] && shift; [[ \"$1\" == postgres ]] || return 90; shift; docker exec --interactive \"$source_container\" \"$@\"; return; fi; local -a args=(); mapfile -d \"\" -t args < <(compose_args); docker compose \"${args[@]}\" \"$@\"; }",
@@ -231,6 +239,10 @@ test("disposable prepared-recovery shell harness parses", { skip: process.platfo
     "the shell fixture must provide the isolated backup-key custody directory");
   assert.match(harness, /^backup_key_path="\$backup_key_dir\/synthetic-backup\.key"$/mu,
     "the shell fixture key path must be rooted in its isolated custody directory");
+  for (const helper of ["clone_query", "clone_migration_query", "current_migration_names", "migration_sql_name_list"]) {
+    assert.match(harness, new RegExp("^" + helper + "\\(\\) \\{$", "mu"),
+      "the shell fixture must include the direct migration dependency " + helper);
+  }
   const result = spawnSync("bash", ["-n"], { input: harness, encoding: "utf8", timeout: 5_000 });
   assert.equal(result.error, undefined, "Bash syntax check could not start");
   assert.equal(result.status, 0, "disposable prepared-recovery shell harness has invalid syntax");
