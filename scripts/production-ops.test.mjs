@@ -8,7 +8,7 @@ import "./production-migration-guard.test.mjs";
 import { fileURLToPath } from "node:url";
 import { deployProduction } from "./deploy-production.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
-import { createDeployDiagnostic, formatDeployFailure } from "./lib/production-diagnostics.mjs";
+import { addCleanupDiagnostic, createDeployDiagnostic, formatDeployFailure } from "./lib/production-diagnostics.mjs";
 import { DOCKER_SCRIPT, runAcceptedProductionPreflight, runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
@@ -546,6 +546,7 @@ test("failed deploy cleanup reports routed-service stop failure separately and p
     serverScript.slice(stopStart, stopEnd),
     serverScript.slice(cleanupStart, cleanupEnd),
     "application_services=(public-site hub email-worker)",
+    "deploy_diagnostics_enabled=true",
     `attempts_path='${attemptsPath}'`,
     `staging_path='${stagingPath}'`,
     "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -568,6 +569,14 @@ test("failed deploy cleanup reports routed-service stop failure separately and p
       assert.match(result.stderr, new RegExp(`Routed service stop (?:confirmed|could not be confirmed) for ${service}\\.`, "u"),
         `stop result must be reported separately for ${service}`);
     }
+    const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "remote_deploy" });
+    const formatted = formatDeployFailure("Remote deployment stopped.",
+      addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true }));
+    assert.match(formatted, /primary status=23/u, "the operator diagnostic must preserve the primary exit status");
+    assert.match(formatted, /cleanup status=0/u, "staging cleanup status must remain separate");
+    assert.match(formatted,
+      /routed service stops=cloudflared:confirmed,public-site:confirmed,hub:failed,email-worker:confirmed/u,
+      "the formatted operator diagnostic must include safe per-service stop results");
     assert.equal(readFileSync(attemptsPath, "utf8").trim().split("\n").join(","),
       "cloudflared,public-site,hub,email-worker", "every routed service must be attempted after one stop fails");
     assert.equal(readFileSync(stagingPath, "utf8"), "attempted\n", "staging cleanup still runs after stop failure");

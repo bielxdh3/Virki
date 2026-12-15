@@ -26,6 +26,16 @@ const allowedPhases = new Set([
 const remoteStartedMarker = "VIRKI_REMOTE_DEPLOY_STARTED=1";
 const diagnosticMarker = /^VIRKI_DEPLOY_DIAGNOSTIC phase=([a-z_]+) primary_status=(\d{1,3})$/u;
 const migratorLogPrefix = "VIRKI_MIGRATOR_LOG|";
+const routedServiceStopMarker = /^VIRKI_ROUTED_SERVICE_STOP service=([a-z-]+) result=(confirmed|failed)$/u;
+const routedServices = new Set([
+  "cloudflared",
+  "public-site",
+  "hub",
+  "oidc-issuer",
+  "session-cleanup",
+  "audit-maintenance",
+  "email-worker",
+]);
 const safeCode = /^[A-Z0-9_]{1,40}$/u;
 
 function validStatus(value) {
@@ -69,6 +79,7 @@ function readProtocol(stdout = "", stderr = "") {
   let remotePhase;
   let remoteStatus;
   const logLines = [];
+  const routedServiceStops = new Map();
 
   for (const stream of [stdout, stderr]) {
     if (typeof stream !== "string") continue;
@@ -86,6 +97,11 @@ function readProtocol(stdout = "", stderr = "") {
         }
         continue;
       }
+      if (line.startsWith("VIRKI_ROUTED_SERVICE_STOP ")) {
+        const stop = line.match(routedServiceStopMarker);
+        if (stop && routedServices.has(stop[1])) routedServiceStops.set(stop[1], stop[2]);
+        continue;
+      }
       if (line.startsWith(migratorLogPrefix)) logLines.push(line.slice(migratorLogPrefix.length));
     }
   }
@@ -94,6 +110,7 @@ function readProtocol(stdout = "", stderr = "") {
     remoteStarted,
     remotePhase,
     remoteStatus,
+    routedServiceStops: [...routedServiceStops].map(([service, result]) => ({ service, result })),
     log: sanitizeMigratorLog(logLines, MAX_PRODUCTION_DIAGNOSTIC_BYTES),
   };
 }
@@ -132,6 +149,7 @@ export function createDeployDiagnostic(result, { phase = "remote_deploy", remote
     primarySignal: signal,
     cleanupSpawnErrorCode: undefined,
     cleanupSignal: undefined,
+    routedServiceStops: protocol.routedServiceStops,
     log: protocol.log,
     baseMessage: summary,
   };
@@ -171,7 +189,13 @@ export function formatDeployFailure(message, diagnostic) {
   const cleanup = diagnostic.cleanupFailureKind === "none"
     ? `cleanup status=${cleanupStatus}`
     : `cleanup status=${cleanupStatus} (${diagnostic.cleanupFailureKind}; cleanup failed)`;
-  const details = `phase=${diagnostic.phase}; primary status=${primaryStatus} (${diagnostic.failureKind}); ${cleanup}`;
+  const routedServiceStops = (Array.isArray(diagnostic.routedServiceStops) ? diagnostic.routedServiceStops : [])
+    .filter((stop) => stop && routedServices.has(stop.service) && (stop.result === "confirmed" || stop.result === "failed"))
+    .map((stop) => `${stop.service}:${stop.result}`);
+  const routedStops = routedServiceStops.length > 0
+    ? `; routed service stops=${routedServiceStops.join(",")}`
+    : "";
+  const details = `phase=${diagnostic.phase}; primary status=${primaryStatus} (${diagnostic.failureKind}); ${cleanup}${routedStops}`;
   const log = diagnostic.log
     ? `\nSanitized migrator output (up to ${MAX_PRODUCTION_DIAGNOSTIC_BYTES} bytes):\n${diagnostic.log}`
     : "";
@@ -180,6 +204,7 @@ export function formatDeployFailure(message, diagnostic) {
 
 export function stripDeployProtocolMarkers(output = "") {
   return output.split(/\r?\n/u)
-    .filter((line) => line !== remoteStartedMarker && !diagnosticMarker.test(line) && !line.startsWith(migratorLogPrefix))
+    .filter((line) => line !== remoteStartedMarker && !diagnosticMarker.test(line) &&
+      !line.startsWith("VIRKI_ROUTED_SERVICE_STOP ") && !line.startsWith(migratorLogPrefix))
     .join("\n");
 }

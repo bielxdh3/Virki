@@ -2301,13 +2301,26 @@ maintenance_on() {
 }
 
 stop_routed_services() {
-  local service stop_failed=0
+  local service stop_result stop_failed=0
   for service in cloudflared "${application_services[@]}"; do
     if compose stop "$service" >/dev/null 2>&1; then
+      stop_result=confirmed
       printf 'Routed service stop confirmed for %s.\n' "$service" >&2
     else
+      stop_result=failed
       printf 'Routed service stop could not be confirmed for %s.\n' "$service" >&2
       stop_failed=1
+    fi
+    if [[ "${deploy_diagnostics_enabled:-false}" == true ]]; then
+      case "$service" in
+        cloudflared|public-site|hub|oidc-issuer|session-cleanup|audit-maintenance|email-worker)
+          printf 'VIRKI_ROUTED_SERVICE_STOP service=%s result=%s\n' "$service" "$stop_result" >&2
+          ;;
+        *)
+          printf '%s\n' 'VIRKI_ROUTED_SERVICE_STOP service=unknown result=failed' >&2
+          stop_failed=1
+          ;;
+      esac
     fi
   done
   return "$stop_failed"
