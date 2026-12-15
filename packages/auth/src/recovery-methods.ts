@@ -3,7 +3,6 @@ import { Prisma, prisma } from "@virki/database";
 import {
   generateAuthenticationOptions, verifyAuthenticationResponse
 } from "@simplewebauthn/server";
-import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { enqueueEmailMessageForClient, getEmailEnqueueStatus, type EmailLocale } from "./email";
 import { isSingleMailboxAddress } from "./email-address";
 import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, lockRateLimitIdentifierInTransaction, writeAuditLogInTransaction } from "./index";
@@ -14,6 +13,7 @@ import {
   isAccountRecoveryEligible, lockActiveRecoveryAccountInTransaction, verifySecurityCode, verifyTotpCode
 } from "./security";
 import { expectedPasskeyRP, hashPasskeyChallenge, passkeysEnabledForRequest, readClientChallenge } from "./passkeys";
+import { isAuthenticationResponseJSON } from "./passkey-response";
 import { configuredSurfaceHostname } from "./surface-hostnames";
 
 export type RecoveryProof = "EMAIL" | "PASSKEY" | "TOTP" | "RECOVERY_CODE";
@@ -454,10 +454,10 @@ export async function startRecoveryPasskeyAssertion(requestId: string, key: stri
   return options;
 }
 
-export async function finishRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, response: AuthenticationResponseJSON, expectedRole: AccountRecoveryRole, host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")): Promise<void> {
+export async function finishRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, response: unknown, expectedRole: AccountRecoveryRole, host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")): Promise<void> {
   if (!isRequestId(requestId) || !passkeysEnabledForRequest(host === "localhost" ? "local" : expectedRole === "ADMIN" ? "hub" : "portal", host, process.env, expectedRole) ||
-    !/^[A-Za-z0-9_-]{8,1400}$/u.test(response?.id ?? "")) throw FAILURE;
-  const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.get");
+    !isAuthenticationResponseJSON(response)) throw FAILURE;
+  const challenge = readClientChallenge(response.response.clientDataJSON, "webauthn.get");
   if (!challenge) throw FAILURE;
   const { rpID, origin } = expectedPasskeyRP(process.env, host, expectedRole);
   const [row, ceremony, credential] = await Promise.all([
