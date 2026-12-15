@@ -714,6 +714,16 @@ test("first install reconciles roles and proves migrator TCP login before Prisma
   assert.doesNotMatch(probe, /127\.0\.0\.1|PGPASSWORD/u);
 });
 
+test("runtime DELETE grants stay aligned with the production least-privilege verifier", () => {
+  const roleScript = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
+  const granted = roleScript.match(/FOREACH table_name IN ARRAY ARRAY\[([\s\S]*?)\]\s+LOOP/u);
+  const verified = serverScript.match(/relation\.relname NOT IN \(([^)]*)\) AND has_table_privilege\('virki_runtime', relation\.oid, 'DELETE'\)/u);
+  assert.ok(granted, "the runtime DELETE grant list must remain explicit");
+  assert.ok(verified, "the production verifier must keep an explicit runtime DELETE allowlist");
+  const names = (value) => [...value.matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
+  assert.deepEqual(names(verified[1]), names(granted[1]));
+});
+
 test("partial first-install recovery is typed, exact-resource-only, and checkpointed", () => {
   const recovery = serverScript.slice(serverScript.indexOf("  first-install-recovery)\n"), serverScript.indexOf("  stage)\n"));
   const guard = serverScript.slice(serverScript.indexOf("verify_first_install_recovery_target() {"), serverScript.indexOf("\nverify_first_install_marker() {"));
