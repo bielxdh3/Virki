@@ -37,8 +37,9 @@ const containers = {
   database: `virki-runtime-db-${suffix}`,
   migrator: `virki-runtime-migrator-${suffix}`,
 };
-const publicHost = "portal.biel.dev.br";
-const hubHost = "hub.biel.dev.br";
+const publicSiteHost = "www.example.test";
+const portalHost = "portal.example.test";
+const hubHost = "hub.example.test";
 const signingJwks = JSON.stringify({ keys: [createSigningKey()] });
 const cookieKey = randomBytes(32).toString("base64url");
 const adapterKey = randomBytes(32).toString("hex");
@@ -84,7 +85,8 @@ try {
   session.mutate("create-public", [
     "run", ...runtimeSafetyArgs, "--tmpfs", "/app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", containers.publicSite, "--network", network, "--label", ownerLabel,
     "--publish", "127.0.0.1::3000", "--env", "NODE_ENV=production",
-    "--env", `VIRKI_PORTAL_URL=https://${publicHost}`,
+    "--env", `PUBLIC_SITE_URL=https://${publicSiteHost}`,
+    "--env", `VIRKI_PORTAL_URL=https://${portalHost}`,
     image, "npm", "run", "start", "--workspace", "@virki/public-site",
   ]);
   const publicPort = readLoopbackPort(containers.publicSite, "3000/tcp");
@@ -92,7 +94,7 @@ try {
   session.mutate("create-issuer", [
     "run", ...runtimeSafetyArgs, "--detach", "--name", containers.issuer, "--network", network, "--label", ownerLabel,
     "--network-alias", "oidc-issuer", "--env", "NODE_ENV=production",
-    "--env", "OIDC_ISSUER_PORT=3003", "--env", `VIRKI_OIDC_ISSUER=https://${publicHost}`,
+    "--env", "OIDC_ISSUER_PORT=3003", "--env", `VIRKI_OIDC_ISSUER=https://${portalHost}`,
     "--env", `VIRKI_OIDC_SIGNING_JWKS=${signingJwks}`,
     "--env", `VIRKI_OIDC_COOKIE_KEY=${cookieKey}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${adapterKey}`,
@@ -106,9 +108,9 @@ try {
     "run", ...runtimeSafetyArgs, "--tmpfs", "/app/apps/hub/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", containers.hub, "--network", network, "--label", ownerLabel,
     "--publish", "127.0.0.1::3001", "--env", "NODE_ENV=production",
     "--env", `VIRKI_HUB_URL=https://${hubHost}`,
-    "--env", `VIRKI_PORTAL_URL=https://${publicHost}`,
+    "--env", `VIRKI_PORTAL_URL=https://${portalHost}`,
     "--env", `VIRKI_HUB_HOSTNAME=${hubHost}`,
-    "--env", `VIRKI_PORTAL_HOSTNAME=${publicHost}`,
+    "--env", `VIRKI_PORTAL_HOSTNAME=${portalHost}`,
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
@@ -135,9 +137,9 @@ try {
     "--publish", "127.0.0.1::3001", "--env", "NODE_ENV=production",
     "--env", "VIRKI_HUB_PERIMETER_MODE=native",
     "--env", `VIRKI_HUB_URL=https://${hubHost}`,
-    "--env", `VIRKI_PORTAL_URL=https://${publicHost}`,
+    "--env", `VIRKI_PORTAL_URL=https://${portalHost}`,
     "--env", `VIRKI_HUB_HOSTNAME=${hubHost}`,
-    "--env", `VIRKI_PORTAL_HOSTNAME=${publicHost}`,
+    "--env", `VIRKI_PORTAL_HOSTNAME=${portalHost}`,
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     "--env", `VIRKI_RATE_LIMIT_HASH_SECRET=${randomBytes(32).toString("hex")}`,
@@ -234,12 +236,12 @@ try {
     throw new Error("The native OCI Hub must serve login and recovery and redirect anonymous ADMIN to its own canonical login.");
   }
   const response = await waitForResponse(`http://127.0.0.1:${hubPort}/.well-known/openid-configuration`, {
-    host: publicHost, "cf-connecting-ip": "127.0.0.1"
+    host: portalHost, "cf-connecting-ip": "127.0.0.1"
   });
   assertSecurityHeaders(response.headers);
   const discovery = JSON.parse(response.body);
   if (
-    discovery.issuer !== `https://${publicHost}` ||
+    discovery.issuer !== `https://${portalHost}` ||
     !Array.isArray(discovery.code_challenge_methods_supported) ||
     !discovery.code_challenge_methods_supported.includes("S256") ||
     !Array.isArray(discovery.response_types_supported) ||
