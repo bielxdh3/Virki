@@ -56,6 +56,7 @@ for (const relative of [
   "infra/offline/trusted-source-git.mjs",
   "scripts/lib/offline-release-ledger.mjs",
   "scripts/lib/offline-release-attestation.mjs",
+  "scripts/lib/repository-identity.mjs",
   "scripts/lib/offline-docker-tar-verifier.mjs",
   "scripts/lib/offline-trusted-release-policy.mjs",
   "scripts/lib/offline-source-tar-verifier.mjs",
