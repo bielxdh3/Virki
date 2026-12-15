@@ -507,7 +507,10 @@ jobs:
 
       - name: Build applications
         env:
-          PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
+          PUBLIC_SITE_URL: https://www.example.test
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: npm run build
 
       - name: Build production Docker image
@@ -545,6 +548,9 @@ jobs:
           VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: amd64
           VIRKI_BUILD_REVISION: ${{ github.sha }}
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: npm run test:production:runtime
 
       - name: Validate production Compose config
@@ -631,9 +637,9 @@ jobs:
           VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: ${{ matrix.arch }}
           VIRKI_BUILD_REVISION: ${{ github.sha }}
-          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
-          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
-          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: node scripts/production-runtime-smoke.mjs
 
       - name: Production migrator image smoke

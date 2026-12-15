@@ -37,8 +37,14 @@ const ENV_NAMES = {
 };
 const FIXED_ENV = new Map([
   ["NODE_ENV", "production"],
+  ["PUBLIC_SITE_URL", "https://www.example.test"],
+  ["VIRKI_PORTAL_URL", "https://portal.example.test"],
+  ["VIRKI_HUB_URL", "https://hub.example.test"],
+  ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
   ["VIRKI_OIDC_PROXY_URL", "http://oidc-issuer:3003"],
   ["OIDC_ISSUER_PORT", "3003"],
+  ["VIRKI_OIDC_ISSUER", "https://portal.example.test"],
   // The value is pinned per-stage instead of being shared with all profiles.
   ["CLOUDFLARE_ACCESS_JWT_REQUIRED", "true"],
   ["CLOUDFLARE_ACCESS_AUDIENCE", "runtime-smoke-audience"],
@@ -47,15 +53,6 @@ const FIXED_ENV = new Map([
 const HEX_SECRETS = new Set(["VIRKI_OIDC_ADAPTER_KEY", "VIRKI_TOTP_ENCRYPTION_KEY",
   "VIRKI_RATE_LIMIT_HASH_SECRET", "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY",
   "VIRKI_EMAIL_OUTBOX_KEY"]);
-const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu;
-
-function isHttpsOrigin(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && HOSTNAME.test(url.hostname) && url.origin === value &&
-      url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password;
-  } catch { return false; }
-}
 
 function validEnvArgument(value, stage) {
   const split = value.indexOf("=");
@@ -70,10 +67,6 @@ function validEnvArgument(value, stage) {
   if (name === "VIRKI_HUB_PERIMETER_MODE") {
     return body === (stage === "create-native-hub" ? "native" : "access");
   }
-  if (["PUBLIC_SITE_URL", "VIRKI_PORTAL_URL", "VIRKI_HUB_URL", "VIRKI_OIDC_ISSUER"].includes(name)) {
-    return isHttpsOrigin(body);
-  }
-  if (["VIRKI_HUB_HOSTNAME", "VIRKI_PORTAL_HOSTNAME"].includes(name)) return HOSTNAME.test(body);
   if (name === "DATABASE_URL") {
     return /^postgresql:\/\/virki_runtime:[a-f0-9]{64}@database:5432\/virki_validation$/u.test(body);
   }

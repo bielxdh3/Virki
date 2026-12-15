@@ -539,6 +539,9 @@ test("PR runtime smoke builds and supplies the exact-revision migrator fixture",
   const smokeStep = workflow.slice(smoke, nextStep < 0 ? undefined : nextStep);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: www\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: portal\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: hub\.example\.test/u);
 });
 
 test("all production Docker builds and the disposable role fixture provide required surface hostnames", () => {
@@ -573,7 +576,7 @@ test("all production Docker builds and the disposable role fixture provide requi
   }
 });
 
-test("main production runtime smoke receives the migrator image built for its exact revision", () => {
+test("main production runtime smoke receives exact images and isolated test surface hosts", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   const build = publisher.indexOf("name: Build production and migrator images");
   const smoke = publisher.indexOf("name: Production runtime smoke");
@@ -589,9 +592,9 @@ test("main production runtime smoke receives the migrator image built for its ex
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_ARCH: \$\{\{ matrix\.arch \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
-  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
-  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
-  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: www\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: portal\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: hub\.example\.test/u);
   assert.match(smokeStep, /^ {8}run: node scripts\/production-runtime-smoke\.mjs$/mu);
   const runtimeSmokeSource = readFileSync(path.join(repositoryRoot, "scripts", "production-runtime-smoke.mjs"), "utf8");
   assert.match(runtimeSmokeSource, /readConfiguredProductionDomains/u);
@@ -852,12 +855,15 @@ test("public browser validation uses a deterministic origin before disposable da
   assert.doesNotMatch(gate, /(?:^|\n)\s*(?:if|continue-on-error):/u);
 });
 
-test("application builds derive the production public origin from the configured hostname", () => {
+test("application builds use a canonical fictional HTTPS origin in CI", () => {
   const start = workflow.indexOf("- name: Build applications");
   assert.ok(start >= 0);
   const end = workflow.indexOf("\n      - name:", start + 1);
   const step = workflow.slice(start, end < 0 ? undefined : end);
-  assert.ok(step.includes("PUBLIC_SITE_URL: https://${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}"));
+  assert.ok(step.includes("PUBLIC_SITE_URL: https://www.example.test"));
+  assert.ok(step.includes("VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test"));
+  assert.ok(step.includes("VIRKI_PORTAL_HOSTNAME: portal.example.test"));
+  assert.ok(step.includes("VIRKI_HUB_HOSTNAME: hub.example.test"));
   assert.match(step, /run: npm run build/u);
 });
 
