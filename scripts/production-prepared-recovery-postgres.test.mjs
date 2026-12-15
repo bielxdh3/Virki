@@ -114,6 +114,20 @@ function writePrivateFile(target, contents) {
   chmodSync(target, 0o600);
 }
 
+function redactFixtureOutput(value, credentials, environment) {
+  const secrets = [
+    ...Object.values(credentials),
+    ...Object.entries(environment)
+      .filter(([name]) => /(?:PASSWORD|SECRET|TOKEN|KEY|VERIFIER|DATABASE_URL)$/u.test(name))
+      .map(([, secret]) => secret),
+  ];
+  const redacted = [...new Set(secrets)].filter((secret) => typeof secret === "string" && secret.length > 0)
+    .reduce((text, secret) => text.replaceAll(secret, "[redacted]"), String(value ?? ""));
+  return redacted
+    .replace(/(postgres(?:ql)?:\/\/[^:/\s]+:)[^@\s]+@/giu, "$1[redacted]@")
+    .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gu, "[redacted private key block]");
+}
+
 function syntheticEnvironment(root, migratorImage, credentials) {
   const databaseUrl = (role, password) => "postgresql://" + role + ":" + password + "@postgres:5432/virki?schema=public";
   const values = {
@@ -214,6 +228,21 @@ test("disposable prepared-recovery shell harness parses", { skip: process.platfo
   const result = spawnSync("bash", ["-n"], { input: shellHarness(), encoding: "utf8", timeout: 5_000 });
   assert.equal(result.error, undefined, "Bash syntax check could not start");
   assert.equal(result.status, 0, "disposable prepared-recovery shell harness has invalid syntax");
+});
+
+test("synthetic recovery failure excerpts redact generated passwords and database URLs", () => {
+  const credentials = { bootstrap: "fixture-bootstrap-password", signer: "fixture-signing-secret" };
+  const migrationPassword = ["fixture", "migrator", "password"].join("-");
+  const environment = { MIGRATION_DATABASE_URL: "postgresql://virki_migrator:" + migrationPassword + "@postgres:5432/virki" };
+  const value = [
+    "POSTGRES_PASSWORD=" + credentials.bootstrap,
+    "VIRKI_CSRF_SIGNING_KEY=" + credentials.signer,
+    environment.MIGRATION_DATABASE_URL,
+  ].join("\n");
+  const result = redactFixtureOutput(value, credentials, environment);
+  assert.doesNotMatch(result, /fixture-bootstrap-password|fixture-signing-secret/u);
+  assert.doesNotMatch(result, new RegExp(migrationPassword));
+  assert.match(result, /\[redacted\]/u);
 });
 
 test("synthetic existing installation restores backup and promotes PREPARED to VERIFIED on real PostgreSQL", {
@@ -354,16 +383,14 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
     if (!healthy) {
       const state = docker(["inspect", "--format", "{{json .State}}", sourceId]);
       const startupLogs = docker(["logs", "--tail", "60", sourceId]);
-      const redactFixtureCredentials = (value) => Object.values(credentials)
-        .reduce((text, secret) => text.replaceAll(secret, "[redacted]"), value);
       const stateText = state.status === 0 ? state.stdout.trim() : state.stderr.trim();
       const logText = [startupLogs.stdout, startupLogs.stderr]
         .map((stream) => stream.trim()).filter(Boolean).join("\n");
-      const diagnostic = redactFixtureCredentials([
+      const diagnostic = redactFixtureOutput([
         "health=" + healthStatus,
         "state=" + stateText,
         "startup logs=" + logText,
-      ].join("\n")).slice(0, 5000);
+      ].join("\n"), credentials, environment).slice(0, 5000);
       assert.equal(healthy, true, "synthetic source PostgreSQL did not become healthy:\n" + diagnostic);
     }
 
@@ -429,7 +456,11 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       },
     });
     if (recovery.error) throw new Error("actual prepared recovery execution failed (" + (recovery.error.code ?? "unknown") + ").");
-    assert.equal(recovery.status, 0, "actual prepared recovery exited " + (recovery.status ?? "unavailable") + "; raw output withheld");
+    const recoveryOutput = redactFixtureOutput(
+      [recovery.stdout, recovery.stderr].filter(Boolean).join("\n"), credentials, environment,
+    ).slice(-5000);
+    assert.equal(recovery.status, 0,
+      "actual prepared recovery exited " + (recovery.status ?? "unavailable") + "; sanitized output:\n" + (recoveryOutput || "[empty]"));
     assert.match(recovery.stdout, /PASS synthetic PostgreSQL restore; PREPARED -> VERIFIED;/u,
       "actual recovery did not report the verified synthetic PostgreSQL rehearsal");
 
