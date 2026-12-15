@@ -387,12 +387,116 @@ test("normal deploy preserves bounded sanitized migrator output before auto-remo
 
   assert.match(logging, /max_bytes=4096/u);
   assert.match(logging, /contains_sensitive_value/u);
-  assert.match(logging, /chmod 600[\s\S]*?trap 'rm -f -- "\$deploy_migrator_log_path"; stop_routed_services' EXIT/u);
+  assert.match(logging, /chmod 600[\s\S]*?deploy_migrator_log_path=/u);
+  assert.doesNotMatch(logging, /trap\s+['"][^\n]*EXIT/u, "migrator logging must leave action-level EXIT cleanup installed");
   assert.match(logging, /compose --profile migration run --rm --no-deps migrate 2>&1 \| capture_sanitized_migrator_log/u);
   assert.match(logging, /PIPESTATUS[\s\S]*?if \(\(migration_status != 0\)\)[\s\S]*?VIRKI_MIGRATOR_LOG\|/u);
   assert.match(deploy, /maintenance_on[\s\S]*?create_verified_backup[\s\S]*?apply_production_migrations[\s\S]*?resume_services true/u);
   assert.match(deploy, /deploy_diagnostic_phase=service_resume/u);
   assert.match(serverScript, /VIRKI_DEPLOY_DIAGNOSTIC phase=%s primary_status=%s/u);
+});
+
+test("migrator diagnostics are sanitized and saved before the runner is disposed", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
+  const migratorStart = captureEnd + 1;
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-"));
+  const sentinel = ["pass", "word", "=", "sentinel-migrator-secret"].join("");
+  const runner = [
+    "set -Eeuo pipefail",
+    "fail() { local status=${2:-1}; printf '%s\\n' \"$1\" >&2; exit \"$status\"; }",
+    "report_deploy_diagnostic() { :; }",
+    `temp_dir='${temporary}'`,
+    "compose() {",
+    `  printf '%s\\n' '${sentinel}'`,
+    "  printf '%s\\n' 'safe migrator diagnostic'",
+    "  for attempt in $(seq 1 100); do",
+    "    if grep -Fxq '[REDACTED sensitive migrator output]' \"$deploy_migrator_log_path\"; then",
+    "      printf '%s\\n' 'saved_before_disposal=1'",
+    "      printf '%s\\n' 'simulated_runner_disposal'",
+    "      return 23",
+    "    fi",
+    "    sleep 0.01",
+    "  done",
+    "  printf '%s\\n' 'saved_before_disposal=0'",
+    "  return 23",
+    "}",
+    serverScript.slice(captureStart, captureEnd),
+    serverScript.slice(migratorStart, migratorEnd),
+    "run_logged_production_migrator",
+  ].join("\n");
+
+  try {
+    assert.ok(captureStart >= 0 && captureEnd > captureStart && migratorEnd > migratorStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.status, 23, result.stderr);
+    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|\[REDACTED sensitive migrator output\]/u);
+    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|safe migrator diagnostic/u);
+    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|saved_before_disposal=1/u);
+    assert.ok(result.stdout.indexOf("saved_before_disposal=1") < result.stdout.indexOf("simulated_runner_disposal"));
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /sentinel-migrator-secret/u);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("deploy staging cleanup remains reachable through migration logging and service resume", () => {
+  const migratorStart = serverScript.indexOf("run_logged_production_migrator() {");
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const migrator = serverScript.slice(migratorStart, migratorEnd);
+  const maintenanceStart = serverScript.indexOf("maintenance_on() {");
+  const maintenanceEnd = serverScript.indexOf("\nstop_routed_services() {", maintenanceStart);
+  const maintenance = serverScript.slice(maintenanceStart, maintenanceEnd);
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const resume = serverScript.slice(resumeStart, resumeEnd);
+  const trapInstallerStart = serverScript.indexOf("install_action_exit_trap() {");
+  const trapInstallerEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", trapInstallerStart);
+  const trapInstaller = serverScript.slice(trapInstallerStart, trapInstallerEnd);
+  const deployCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_deploy() {"), serverScript.indexOf("\ncleanup_failed_first_install() {"));
+
+  assert.doesNotMatch(migrator, /trap\s+['"][^\n]*EXIT/u, "migrator logging must not replace the action cleanup trap");
+  assert.match(maintenance, /install_action_exit_trap/u);
+  assert.match(resume, /install_action_exit_trap/u);
+  assert.match(resume, /if \[\[ "\$action" != deploy \]\]; then\n\s*trap - EXIT/u);
+  assert.match(trapInstaller, /if \[\[ "\$action" == deploy \]\]; then\n\s*trap 'cleanup_failed_deploy "\$\?"' EXIT/u);
+  assert.match(deployCleanup, /cleanup_deploy_migrator_log[\s\S]*?cleanup_deploy_staging "\$revision" "\$archive_id"/u);
+});
+
+test("failed deploy cleanup stops routed services after maintenance marker removal", () => {
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const cleanup = serverScript.slice(cleanupStart, cleanupEnd);
+  const result = spawnSync("bash", ["-c", [
+    cleanup,
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "stop_routed_services() { printf 'routed-services-stopped\\n'; return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { return 0; }",
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "maintenance_path=/virki-test-no-maintenance-marker",
+    "cleanup_failed_deploy 23",
+  ].join("\n")], { encoding: "utf8" });
+
+  assert.equal(result.status, 23);
+  assert.match(result.stdout, /routed-services-stopped/u);
+});
+
+test("first-install failure keeps PostgreSQL and staging cleanup reachable", () => {
+  const firstInstallCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_first_install() {"), serverScript.indexOf("\nactivate_source() {"));
+  const dispatchStart = serverScript.indexOf('if [[ "$action" == first-install ]]; then\n  trap \'cleanup_failed_first_install "$?"\' EXIT');
+  const firstInstallStart = serverScript.indexOf("\n  first-install)\n", serverScript.indexOf('case "$action" in'));
+  const firstInstallEnd = serverScript.indexOf("\n  first-install-recovery)", firstInstallStart);
+  const firstInstall = serverScript.slice(firstInstallStart, firstInstallEnd);
+  const migrationAt = firstInstall.indexOf("compose --profile migration run --rm --no-deps migrate");
+  const trapClearAt = firstInstall.indexOf("trap - EXIT");
+
+  assert.ok(dispatchStart >= 0, "first-install must register its cleanup handler before action dispatch");
+  assert.match(firstInstallCleanup, /compose stop postgres[\s\S]*?cleanup_deploy_staging "\$revision" "\$archive_id"/u);
+  assert.ok(migrationAt >= 0 && trapClearAt > migrationAt, "first-install must retain its failure handler through migrations");
+  assert.doesNotMatch(firstInstall, /trap\s+['"][^\n]*EXIT/u, "first-install must keep its initial failure cleanup handler until success");
 });
 
 test("first install tolerates its own staged revision without allowing unrelated releases", () => {
@@ -1038,7 +1142,7 @@ test("routed services start only after app checks, and failure cleanup preserves
   const resumeTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
   const resumeTrapClear = resume.indexOf("trap - EXIT", resumeTunnel);
   assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts && resumeTunnel > resumeHealth && resumeTrapClear > resumeTunnel);
-  assert.match(resume, /trap 'stop_routed_services' EXIT/u);
+  assert.match(resume, /install_action_exit_trap/u);
 
   const startAt = serverScript.indexOf("  start)\n");
   const restartAt = serverScript.indexOf("  restart)\n", startAt);

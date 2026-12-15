@@ -51,11 +51,13 @@ function sanitizeMigratorLog(lines, maxBytes) {
   );
 
   text = text.split(/\r?\n/u).map((line) => line
+    // eslint-disable-next-line no-control-regex -- Strip terminal escapes from untrusted migrator output.
     .replace(/\u001b\[[0-9;]*[A-Za-z]/gu, "")
     .replace(/\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|TOKEN|SECRET|AUTHORIZATION|COOKIE|ACCESS[_-]?KEY|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|CLIENT[_-]?SECRET|DATABASE[_-]?(?:URL|URI)|DSN)[A-Z0-9_.-]*)\b["']?\s*[:=].*/giu, "$1=[REDACTED]")
     .replace(/\b((?:postgres(?:ql)?|mysql|mariadb|redis|mongodb(?:\+srv)?):\/\/[^:/\s@]+:)[^@/\s]+@/giu, "$1[REDACTED]@")
     .replace(/(Bearer\s+)[^\s,;]+/giu, "$1[REDACTED]")
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, "[REDACTED TOKEN]")
+    // eslint-disable-next-line no-control-regex -- Replace control bytes before formatting untrusted logs.
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " "))
     .join("\n");
 

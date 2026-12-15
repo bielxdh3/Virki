@@ -2166,13 +2166,17 @@ capture_sanitized_migrator_log() {
         chunk = length(record)
         if (chunk > remaining) chunk = remaining
         printf "%.*s", chunk, record >> output_file
+        close(output_file)
         written += chunk
         if (chunk < length(record)) truncated = 1
       } else truncated = 1
     }
     END {
       close(output_file)
-      if (truncated) printf "\n%s\n", marker >> output_file
+      if (truncated) {
+        printf "\n%s\n", marker >> output_file
+        close(output_file)
+      }
     }
   '
 }
@@ -2181,7 +2185,6 @@ run_logged_production_migrator() {
   deploy_diagnostic_phase=migrator
   deploy_migrator_log_path=$(mktemp "$temp_dir/migrator-diagnostics.XXXXXXXX") || fail 'Sanitized migration diagnostics could not be created.'
   chmod 600 -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics permissions could not be secured.'
-  trap 'rm -f -- "$deploy_migrator_log_path"; stop_routed_services' EXIT
 
   trap - ERR
   set +e
@@ -2202,7 +2205,6 @@ run_logged_production_migrator() {
 
   rm -f -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics could not be removed.'
   deploy_migrator_log_path=
-  trap 'stop_routed_services' EXIT
 }
 
 apply_production_migrations() {
@@ -2268,7 +2270,7 @@ maintenance_on() {
     mv -f -- "$maintenance_path.tmp.$$" "$maintenance_path"
     sync -f -- "$maintenance_path" && sync -f -- "$root" || fail 'Production maintenance checkpoint durability could not be verified.'
   fi
-  trap 'stop_routed_services' EXIT
+  install_action_exit_trap
   printf 'Virki application and Tunnel services are in maintenance; PostgreSQL and persistent data remain available.\n'
 }
 
@@ -2296,7 +2298,7 @@ resume_services() {
   recover_interrupted_verified_resume
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production maintenance is not active.'
   assert_backup_verified
-  trap 'stop_routed_services' EXIT
+  install_action_exit_trap
   compose stop cloudflared >/dev/null || fail 'Cloudflare Tunnel must stop before protected resume.'
   assert_tunnel_stopped
   run_migration_status
@@ -2328,7 +2330,9 @@ resume_services() {
   sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
   compose up --detach cloudflared >/dev/null
   assert_tunnel_running
-  trap - EXIT
+  if [[ "$action" != deploy ]]; then
+    trap - EXIT
+  fi
 }
 
 install_source() {
@@ -2416,16 +2420,34 @@ cleanup_deploy_staging() {
   ((cleanup_failed == 0))
 }
 
+cleanup_deploy_migrator_log() {
+  [[ -z "$deploy_migrator_log_path" ]] && return 0
+  rm -f -- "$deploy_migrator_log_path" || return 1
+  deploy_migrator_log_path=
+}
+
 cleanup_failed_deploy() {
   local original_status=$1 cleanup_failed=0
   trap - EXIT
   set +e
+  cleanup_deploy_migrator_log || cleanup_failed=1
+  if ((original_status != 0)); then stop_routed_services || cleanup_failed=1; fi
   verify_cleanup_target && cleanup_deploy_staging "$revision" "$archive_id" || cleanup_failed=1
   if ((cleanup_failed)); then
     printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
     if ((original_status == 0)); then exit 1; fi
   fi
   exit "$original_status"
+}
+
+install_action_exit_trap() {
+  if [[ "$action" == deploy ]]; then
+    trap 'cleanup_failed_deploy "$?"' EXIT
+  elif [[ "$action" == first-install ]]; then
+    trap 'cleanup_failed_first_install "$?"' EXIT
+  else
+    trap 'stop_routed_services' EXIT
+  fi
 }
 
 cleanup_failed_first_install() {
