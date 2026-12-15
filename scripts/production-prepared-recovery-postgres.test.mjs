@@ -307,8 +307,9 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
     const roleScript = path.join(acceptedSource, "infra", "postgres-init", "10-virki-database-roles.sh");
     assert.ok(existsSync(roleScript), "accepted release database role initializer is missing");
     const postgresRun = docker([
-      "run", "--rm", "--pull=never", "--detach", "--name", sourceContainer,
+      "run", "--pull=never", "--detach", "--name", sourceContainer,
       "--label", ownerLabel + "=" + owner,
+      "--user", "70:70",
       "--network", sourceNetwork, "--network-alias", "postgres",
       "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=1024m",
       "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m,uid=70,gid=70,mode=1777",
@@ -336,15 +337,34 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
     assert.equal(inspectedSource[1], owner, "source PostgreSQL owner label changed");
 
     let healthy = false;
+    let healthStatus = "unavailable";
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const status = docker(["inspect", "--format", "{{.State.Health.Status}}", sourceId]);
-      if (status.status === 0 && status.stdout.trim() === "healthy") {
-        healthy = true;
-        break;
+      if (status.status === 0) {
+        healthStatus = status.stdout.trim() || "empty";
+        if (healthStatus === "healthy") {
+          healthy = true;
+          break;
+        }
+      } else {
+        healthStatus = "inspect failed (" + (status.status ?? status.error?.code ?? "unknown") + ")";
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    assert.equal(healthy, true, "synthetic source PostgreSQL did not become healthy");
+    if (!healthy) {
+      const state = docker(["inspect", "--format", "{{json .State}}", sourceId]);
+      const startupLogs = docker(["logs", "--tail", "60", sourceId]);
+      const redactFixtureCredentials = (value) => Object.values(credentials)
+        .reduce((text, secret) => text.replaceAll(secret, "[redacted]"), value);
+      const stateText = state.status === 0 ? state.stdout.trim() : state.stderr.trim();
+      const logText = startupLogs.status === 0 ? startupLogs.stdout.trim() : startupLogs.stderr.trim();
+      const diagnostic = redactFixtureCredentials([
+        "health=" + healthStatus,
+        "state=" + stateText,
+        "startup logs=" + logText,
+      ].join("\n")).slice(0, 5000);
+      assert.equal(healthy, true, "synthetic source PostgreSQL did not become healthy:\n" + diagnostic);
+    }
 
     const sourceMigration = docker([
       "run", "--rm", "--pull=never", "--network", sourceNetwork,
