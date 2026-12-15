@@ -9,8 +9,10 @@ import {
   createPasskeyBrowserToken,
   passkeysEnabledForRequest,
   expectedPasskeyRP,
+  hashPasskeyBrowserToken,
   hashPasskeyChallenge,
   readClientChallenge,
+  finishPasskeyAuthentication,
   startPasskeyRegistration,
   finishPasskeyRegistration,
   startPasskeyAuthentication,
@@ -261,6 +263,73 @@ test("clientData only supplies an exact, bounded challenge; stored digest matche
   assert.equal(readClientChallenge("!", "webauthn.get"), null);
   assert.equal(readClientChallenge(Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: "x" })).toString("base64url"), "webauthn.get"), null);
   assert.equal(hashPasskeyChallenge(challenge), createHash("sha256").update(challenge).digest("hex"));
+});
+
+test("malformed passkey assertions do not consume a one-time challenge", async (t) => {
+  useConfiguredPasskeyHosts(t);
+  const browserToken = createPasskeyBrowserToken();
+  const challenge = "c".repeat(43);
+  const host = "portal.biel.dev.br";
+  const relyingParty = expectedPasskeyRP(process.env, host, "USER");
+  let challengeConsumptions = 0;
+  let credentialLookups = 0;
+
+  function replaceMethod(target: object, name: string, method: unknown) {
+    const original = Reflect.get(target, name);
+    Object.defineProperty(target, name, { value: method, configurable: true, writable: true });
+    t.after(() => Object.defineProperty(target, name, { value: original, configurable: true, writable: true }));
+  }
+
+  replaceMethod(prisma, "$transaction", async (callback: (tx: unknown) => Promise<unknown>) => callback({
+    passkeyChallenge: {
+      findUnique: async () => ({
+        id: "challenge-row",
+        challengeHash: hashPasskeyChallenge(challenge),
+        ceremony: "AUTHENTICATION",
+        browserHash: hashPasskeyBrowserToken(browserToken),
+        userId: null,
+        sessionId: null,
+        rpID: relyingParty.rpID,
+        origin: relyingParty.origin,
+        proofHash: null,
+        consumedAt: null,
+        expiresAt: new Date(Date.now() + 60_000)
+      }),
+      updateMany: async () => {
+        challengeConsumptions += 1;
+        return { count: 1 };
+      }
+    }
+  }));
+  replaceMethod(prisma, "passkeyCredential", {
+    findUnique: async () => {
+      credentialLookups += 1;
+      return {
+        id: "credential-row",
+        userId: "user-123",
+        credentialId: "credential_id_123",
+        rpID: relyingParty.rpID,
+        revokedAt: null,
+        counter: 0n,
+        revision: 0,
+        backupEligible: false,
+        publicKey: Buffer.alloc(0),
+        transports: [],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null }
+      };
+    }
+  });
+
+  const malformedAssertion = {
+    id: "credential_id_123",
+    type: "public-key",
+    response: {
+      clientDataJSON: Buffer.from(JSON.stringify({ type: "webauthn.get", challenge })).toString("base64url")
+    }
+  };
+  await assert.rejects(finishPasskeyAuthentication(browserToken, malformedAssertion, host, "USER"));
+  assert.equal(challengeConsumptions, 0, "an invalid assertion must not consume the challenge");
+  assert.equal(credentialLookups, 0, "an invalid assertion must be rejected before credential lookup");
 });
 
 test("passkey labels are bounded and cannot carry control characters", () => {

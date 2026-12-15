@@ -6,7 +6,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse
 } from "@simplewebauthn/server";
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   authenticateUserWithRateLimit,
   consumeRateLimitAttemptInTransaction,
@@ -20,6 +20,7 @@ import {
 import { writeAuditLogInTransaction } from "./audit";
 import { assertSecurityElevationCurrentAfterWrite, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { consumeSecurityProofAttempt, decryptTotpSecret, lockActiveLoginAccountInTransaction, verifyTotpCode } from "./security";
+import { isAuthenticationResponseJSON } from "./passkey-response";
 import { configuredPasskeyRPs, expectedConfiguredPasskeyRP } from "./surface-hostnames";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
@@ -345,10 +346,11 @@ export async function startPasskeyAuthentication(token: string, source: string, 
   return options;
 }
 
-export async function finishPasskeyAuthentication(token: string, response: AuthenticationResponseJSON, host?: string, role: PasskeyRole = "USER") {
+export async function finishPasskeyAuthentication(token: string, response: unknown, host?: string, role: PasskeyRole = "USER") {
   requireAdminPasskeyFlag(role);
-  const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.get");
-  if (!challenge || !/^[A-Za-z0-9_-]{8,1400}$/u.test(response?.id ?? "")) throw FAILURE;
+  if (!isAuthenticationResponseJSON(response)) throw FAILURE;
+  const challenge = readClientChallenge(response.response.clientDataJSON, "webauthn.get");
+  if (!challenge) throw FAILURE;
   const { rpID, origin } = expectedPasskeyRP(process.env, host, role);
   const row = await consumeChallenge(challenge, "AUTHENTICATION", token, null, rpID, origin);
   const credential = await prisma.passkeyCredential.findUnique({ where: { credentialId: response.id }, include: { user: { select: { isActive: true, accountStatus: true, role: true, emailVerifiedAt: true } } } });

@@ -6,8 +6,9 @@ import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, hashAuditSes
 import { prisma, type Prisma } from "@virki/database";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { ELEVATION_SCOPES, SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
-import { generateAuthenticationOptions, verifyAuthenticationResponse, type AuthenticationResponseJSON } from "@simplewebauthn/server";
+import { generateAuthenticationOptions, verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { expectedPasskeyRP, hashPasskeyBrowserToken, hashPasskeyChallenge, readClientChallenge } from "./passkeys";
+import { isAuthenticationResponseJSON } from "./passkey-response";
 import { AdministrationMutationError, assertAdminSessionCurrentInTransaction, assertSecurityElevationCurrentAfterWrite, lockAdminSessionInTransaction, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 
 export { ELEVATION_SCOPES, ELEVATION_SCOPE_ACTIONS, UI_ELEVATION_SCOPES } from "./elevation-scopes";
@@ -327,17 +328,19 @@ export async function finishSuperSecurityElevationPasskey(input: {
   actor: { id: string; role: string };
   sessionId: string;
   browserToken: string;
-  response: AuthenticationResponseJSON;
+  response: unknown;
   host: string;
   now?: Date;
 }): Promise<{ requestKey: string; expiresAt: Date }> {
+  if (!isAuthenticationResponseJSON(input.response)) throw new AdministrationMutationError();
+  const response = input.response;
   const now = input.now ?? new Date();
   requireAdminPasskeysEnabled();
   await requireAdminSession(input.actor, input.sessionId, now);
   if (!isDatabaseId(input.actor.id) || !isDatabaseId(input.sessionId)) throw new AdministrationMutationError();
   const browserHash = hashPasskeyBrowserToken(input.browserToken);
-  const challenge = readClientChallenge(input.response?.response?.clientDataJSON, "webauthn.get");
-  if (!challenge || typeof input.response?.id !== "string" || !/^[A-Za-z0-9_-]{8,1400}$/u.test(input.response.id)) throw new AdministrationMutationError();
+  const challenge = readClientChallenge(response.response.clientDataJSON, "webauthn.get");
+  if (!challenge) throw new AdministrationMutationError();
   const { rpID, origin } = expectedPasskeyRP(process.env, input.host, "ADMIN");
 
   const ceremony = await prisma.passkeyChallenge.findUnique({ where: { challengeHash: hashPasskeyChallenge(challenge) } });
@@ -346,15 +349,15 @@ export async function finishSuperSecurityElevationPasskey(input: {
       ceremony.origin !== origin || !ceremony.proofHash || ceremony.consumedAt || ceremony.expiresAt <= new Date()) {
     throw new AdministrationMutationError();
   }
-  const passkey = await prisma.passkeyCredential.findUnique({ where: { credentialId: input.response.id } });
+  const passkey = await prisma.passkeyCredential.findUnique({ where: { credentialId: response.id } });
   if (!passkey || passkey.userId !== input.actor.id || passkey.rpID !== rpID || passkey.revokedAt ||
       passkey.counter > BigInt(Number.MAX_SAFE_INTEGER)) throw new AdministrationMutationError();
-  const userHandle = input.response.response.userHandle;
+  const userHandle = response.response.userHandle;
   if (userHandle !== undefined && userHandle !== null && userHandle !== Buffer.from(passkey.userId, "utf8").toString("base64url")) throw new AdministrationMutationError();
   let verified: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
   try {
     verified = await verifyAuthenticationResponse({
-      response: input.response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+      response, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
       credential: { id: passkey.credentialId, publicKey: new Uint8Array(passkey.publicKey), counter: Number(passkey.counter), transports: passkey.transports as never }
     });
   } catch { throw new AdministrationMutationError(); }
