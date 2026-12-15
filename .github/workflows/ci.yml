@@ -487,15 +487,20 @@ jobs:
         run: npm run test:backup:restore
 
       - name: Build applications
+        env:
+          PUBLIC_SITE_URL: https://www.example.test
+          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
+          VIRKI_PORTAL_HOSTNAME: portal.example.test
+          VIRKI_HUB_HOSTNAME: hub.example.test
         run: npm run build
 
       - name: Build production Docker image
         if: github.event_name == 'pull_request'
-        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test --build-arg VIRKI_PORTAL_HOSTNAME=portal.example.test --build-arg VIRKI_HUB_HOSTNAME=hub.example.test --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Build production migrator image for runtime smoke
         if: github.event_name == 'pull_request'
-        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test --build-arg VIRKI_PORTAL_HOSTNAME=portal.example.test --build-arg VIRKI_HUB_HOSTNAME=hub.example.test --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Verify production Docker revision label
         if: github.event_name == 'pull_request'
@@ -582,9 +587,13 @@ jobs:
           test "$observed_arch" = "$EXPECTED_ARCH"
 
       - name: Build production and migrator images
+        env:
+          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
+          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
+          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
         run: |
-          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --target production --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
-          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target production --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+          docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Verify image revisions and runtime dependency boundary
         env:
@@ -781,6 +790,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env:
+      PUBLIC_SITE_URL: https://www.example.test
       VIRKI_CORE_TEST_DATABASE_CONFIRM: disposable
       VIRKI_E2E_ACCESS_DIAGNOSTICS: "true"
 

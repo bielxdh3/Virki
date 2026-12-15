@@ -26,3 +26,16 @@ test("database admits the session-bound ADMIN super elevation WebAuthn ceremony 
   assert.match(migration, /"ceremony" = 'ADMIN_SUPER_ELEVATION' AND "userId" IS NOT NULL AND "sessionId" IS NOT NULL AND "proofHash" IS NOT NULL/u);
   assert.doesNotMatch(migration, /DROP TABLE|TRUNCATE|DELETE FROM/u);
 });
+
+test("passkey RP migration removes only the default and preserves stored RP IDs", () => {
+  const schema = readFileSync(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+  const model = schema.match(/model PasskeyCredential \{([\s\S]*?)\n\}/u)?.[1];
+  assert.ok(model, "PasskeyCredential model must remain present");
+  assert.match(model, /^\s*rpID\s+String\s*$/mu);
+
+  const migration = readFileSync(
+    new URL("../prisma/migrations/20261214140000_passkey_rpid_no_default/migration.sql", import.meta.url),
+    "utf8"
+  ).trim();
+  assert.equal(migration, 'ALTER TABLE "PasskeyCredential" ALTER COLUMN "rpID" DROP DEFAULT;');
+});

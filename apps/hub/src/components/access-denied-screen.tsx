@@ -5,7 +5,7 @@ export function AccessDeniedScreen() {
         <div className="login-brand">
           <img src="/hub-mark.svg" alt="" />
           <div>
-            <p className="eyebrow">hub.biel.dev.br</p>
+            <p className="eyebrow">Virki</p>
             <h1>Access unavailable</h1>
           </div>
         </div>

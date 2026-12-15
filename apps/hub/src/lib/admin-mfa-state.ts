@@ -15,8 +15,7 @@ export async function getAdminMfaState(userId: string) {
   let passkeyActive = false;
   if (process.env.VIRKI_PASSKEYS_ENABLED === "true" && process.env.VIRKI_ADMIN_PASSKEYS_ENABLED === "true") {
     try {
-      const host = process.env.VIRKI_HUB_HOSTNAME ?? "hub.biel.dev.br";
-      const { rpID } = expectedPasskeyRP(process.env, host, "ADMIN");
+      const { rpID } = expectedPasskeyRP(process.env, undefined, "ADMIN");
       passkeyActive = await prisma.passkeyCredential.count({ where: { userId, rpID, revokedAt: null } }) > 0;
     } catch {
       // Invalid staging RP configuration cannot make an ADMIN passkey ready.

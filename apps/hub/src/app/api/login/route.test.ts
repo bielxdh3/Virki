@@ -12,6 +12,7 @@ const ENV_KEYS = [
   "CLOUDFLARE_ACCESS_JWT_REQUIRED",
   "VIRKI_HUB_URL",
   "VIRKI_HUB_HOSTNAME",
+  "VIRKI_PORTAL_HOSTNAME",
   "VIRKI_CSRF_SIGNING_KEY",
   "VIRKI_AUDIT_HASH_SECRET",
   "VIRKI_RATE_LIMIT_HASH_SECRET"
@@ -50,6 +51,7 @@ test("production native Hub login enforces Origin and CSRF, rejects spoofed IP f
     NODE_ENV: "production",
     VIRKI_HUB_URL: "https://hub.biel.dev.br",
     VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
+    VIRKI_PORTAL_HOSTNAME: "portal.example.test",
     VIRKI_CSRF_SIGNING_KEY: "11".repeat(32),
     VIRKI_AUDIT_HASH_SECRET: "22".repeat(32),
     VIRKI_RATE_LIMIT_HASH_SECRET: "33".repeat(32)
@@ -115,6 +117,7 @@ test("native pre-auth origin flood remains 403 without an unbounded audit databa
   await withEnv({
     NODE_ENV: "production", VIRKI_HUB_PERIMETER_MODE: "native", CLOUDFLARE_ACCESS_JWT_REQUIRED: "false",
     VIRKI_HUB_URL: "https://hub.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br",
+    VIRKI_PORTAL_HOSTNAME: "portal.example.test",
     VIRKI_CSRF_SIGNING_KEY: "11".repeat(32), VIRKI_AUDIT_HASH_SECRET: "22".repeat(32),
     VIRKI_RATE_LIMIT_HASH_SECRET: "33".repeat(32)
   }, async () => {

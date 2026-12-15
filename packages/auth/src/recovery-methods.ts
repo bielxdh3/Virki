@@ -14,6 +14,7 @@ import {
   isAccountRecoveryEligible, lockActiveRecoveryAccountInTransaction, verifySecurityCode, verifyTotpCode
 } from "./security";
 import { expectedPasskeyRP, hashPasskeyChallenge, passkeysEnabledForRequest, readClientChallenge } from "./passkeys";
+import { configuredSurfaceHostname } from "./surface-hostnames";
 
 export type RecoveryProof = "EMAIL" | "PASSKEY" | "TOTP" | "RECOVERY_CODE";
 export type RecoveryPolicy = { proofs: RecoveryProof[]; adminReview: boolean };
@@ -75,13 +76,13 @@ function browserHash(value: string): string { return createHash("sha256").update
 export function recoveryTotpBinding(factor: { id: string; secretCiphertext: string; keyVersion: number; confirmedAt: Date | null }): string {
   return hashPasskeyChallenge(JSON.stringify(["recovery-totp-factor-v1", factor.id, factor.secretCiphertext, factor.keyVersion, factor.confirmedAt?.toISOString() ?? null]));
 }
-export function recoveryPasskeyBinding(credential: { id: string; userId: string; credentialId: string; publicKey: Uint8Array; rpID?: string }): string {
-  return hashPasskeyChallenge(JSON.stringify(["recovery-passkey-factor-v2", credential.id, credential.userId, credential.credentialId, credential.rpID ?? "portal.biel.dev.br", Buffer.from(credential.publicKey).toString("base64url")]));
+export function recoveryPasskeyBinding(credential: { id: string; userId: string; credentialId: string; publicKey: Uint8Array; rpID: string }): string {
+  return hashPasskeyChallenge(JSON.stringify(["recovery-passkey-factor-v2", credential.id, credential.userId, credential.credentialId, credential.rpID, Buffer.from(credential.publicKey).toString("base64url")]));
 }
 
 function credentialRPMatchesRole(rpID: string, role: AccountRecoveryRole) {
   // Share the same exact active RP decision as registration and assertion
-  // verification. Production credentials must not become staging factors.
+  // verification. A stored credential is usable only for its configured surface.
   try { return expectedPasskeyRP(process.env, rpID, role).rpID === rpID; }
   catch { return false; }
 }
@@ -145,7 +146,7 @@ async function afterProof(tx: Prisma.TransactionClient, requestId: string, now: 
 export async function startMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
   locale: EmailLocale, now: RecoveryClock = () => new Date(), clientAddress?: string, comment?: string,
-  host = expectedRole === "ADMIN" ? "hub.biel.dev.br" : "portal.biel.dev.br"
+  host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")
 ): Promise<RecoveryBrowserState> {
   const started = Date.now();
   try {
@@ -214,7 +215,8 @@ async function hasLivePendingRecoveryProof(
 
 async function createMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
-  locale: EmailLocale, now: RecoveryClock, clientAddress?: string, comment?: string, host = expectedRole === "ADMIN" ? "hub.biel.dev.br" : "portal.biel.dev.br"
+  locale: EmailLocale, now: RecoveryClock, clientAddress?: string, comment?: string,
+  host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")
 ): Promise<RecoveryBrowserState> {
   const policy = normalizeRecoveryPolicy(selected);
   if (!policy || (comment !== undefined && !policy.adminReview)) throw FAILURE;
@@ -409,7 +411,7 @@ export async function verifyMultiMethodRecoveryCode(requestId: string, key: stri
   });
 }
 
-export async function startRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, expectedRole: AccountRecoveryRole, host = "portal.biel.dev.br") {
+export async function startRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, expectedRole: AccountRecoveryRole, host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")) {
   if (!isRequestId(requestId) || !isRequestKey(key) || !isBrowserToken(browserToken) ||
     !passkeysEnabledForRequest(host === "localhost" ? "local" : expectedRole === "ADMIN" ? "hub" : "portal", host, process.env, expectedRole)) throw FAILURE;
   const row = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
@@ -452,7 +454,7 @@ export async function startRecoveryPasskeyAssertion(requestId: string, key: stri
   return options;
 }
 
-export async function finishRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, response: AuthenticationResponseJSON, expectedRole: AccountRecoveryRole, host = "portal.biel.dev.br"): Promise<void> {
+export async function finishRecoveryPasskeyAssertion(requestId: string, key: string, browserToken: string, response: AuthenticationResponseJSON, expectedRole: AccountRecoveryRole, host = configuredSurfaceHostname(process.env, expectedRole === "ADMIN" ? "hub" : "portal")): Promise<void> {
   if (!isRequestId(requestId) || !passkeysEnabledForRequest(host === "localhost" ? "local" : expectedRole === "ADMIN" ? "hub" : "portal", host, process.env, expectedRole) ||
     !/^[A-Za-z0-9_-]{8,1400}$/u.test(response?.id ?? "")) throw FAILURE;
   const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.get");

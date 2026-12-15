@@ -27,12 +27,22 @@ export const OIDC_REWRITE_REGEX = Object.freeze({
   '/resume/:path*': '^/resume' + repeat + slash,
 });
 
-export function assertOidcBuildHost(manifest, hostname) {
-  const validHost = typeof hostname === 'string' && hostname.length <= 253
+export function assertConfiguredSurfaceHostnames(portalHostname, hubHostname) {
+  const validHost = (hostname) => typeof hostname === 'string' && hostname.length <= 253
     && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(hostname)
-    && hostname !== 'hub.biel.dev.br';
-  if (!validHost) throw Error('invalid portal hostname');
-  const exactHostMatcher = hostname.replaceAll('.', String.raw`\.`);
+    && !/^(?:[0-9]+\.){3}[0-9]+$/u.test(hostname);
+  if (!portalHostname) throw Error('VIRKI_PORTAL_HOSTNAME is required for production OIDC rewrites');
+  if (!validHost(portalHostname)) throw Error('invalid portal hostname');
+  if (!hubHostname) throw Error('VIRKI_HUB_HOSTNAME is required for production OIDC rewrites');
+  if (!validHost(hubHostname)) throw Error('invalid hub hostname');
+  if (portalHostname === hubHostname || portalHostname.endsWith(`.${hubHostname}`) || hubHostname.endsWith(`.${portalHostname}`)) {
+    throw Error('portal and hub hostnames must be non-overlapping');
+  }
+}
+
+export function assertOidcBuildHost(manifest, portalHostname, hubHostname) {
+  assertConfiguredSurfaceHostnames(portalHostname, hubHostname);
+  const exactHostMatcher = portalHostname.replaceAll('.', String.raw`\.`);
 
   const rewrites = manifest?.rewrites;
   const routes = Array.isArray(rewrites)
@@ -74,7 +84,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const manifest = JSON.parse(readFileSync(
       new URL('../apps/hub/.next/routes-manifest.json', import.meta.url), 'utf8'));
-    assertOidcBuildHost(manifest, process.argv[2]);
+    assertOidcBuildHost(manifest, process.argv[2], process.argv[3]);
     process.stdout.write('OIDC_BUILD_HOST_PINNED_PASS\n');
   } catch {
     process.stderr.write('OIDC_BUILD_HOST_REFUSED\n');

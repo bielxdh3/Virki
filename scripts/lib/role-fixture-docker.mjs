@@ -11,6 +11,11 @@ const RUN_LABEL = "virki.role-test.run";
 const FIXTURE_LABEL = "virki.role-test.fixture";
 const KIND_LABEL = "virki.role-test.kind";
 const POSTGRES = "postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3";
+const ROLE_IMAGE_BUILD_HOST_ARGS = [
+  "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test",
+  "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
+  "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
+];
 // Docker Desktop's plugin actually executed by docker.exe on this Windows host.
 // Verify this exact installation path rather than a different signed copy in
 // resources/cli-plugins (which Docker's plugin search does not select here).
@@ -269,11 +274,11 @@ function requireReviewedRoleArguments(args, state) {
       identicalArgs(args, ["volume", "ls", "--quiet", "--filter", `name=^${args[4].slice(6, -1)}$`]);
     else if (sub === "inspect") allowed = args.length === 4 && args[2] === VOLUME_FORMAT && state.volumes.has(args[3]);
   } else if (op === "buildx" && sub === "build") {
-    const tag = args[16];
+    const tag = args[22];
     allowed = /^virki-role-test-migrator:[a-f0-9]{24}$/u.test(tag ?? "") &&
       identicalArgs(args, ["buildx", "build", "--load", "--platform", "linux/amd64",
         "--progress", "plain", "--file", "infra/Dockerfile.prod", "--target", "migrator",
-        "--build-arg", args[12], "--label", `${RUN_LABEL}=${state.runId}`,
+        "--build-arg", args[12], ...ROLE_IMAGE_BUILD_HOST_ARGS, "--label", `${RUN_LABEL}=${state.runId}`,
         "--tag", tag, "."]) &&
       /^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(args[12]);
   } else if (op === "create") {
@@ -758,9 +763,10 @@ export class OwnedRoleDocker {
         argument(args, "--progress") !== "plain" ||
         argument(args, "--file") !== "infra/Dockerfile.prod" ||
         argument(args, "--target") !== "migrator" ||
-        args.length !== 18 || args.at(-1) !== "." ||
+        args.length !== 24 || args.at(-1) !== "." ||
         !/^virki-role-test-migrator:[a-f0-9]{24}$/u.test(argument(args, "--tag") ?? "") ||
         !/^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(argument(args, "--build-arg") ?? "") ||
+        !identicalArgs(args.slice(13, 19), ROLE_IMAGE_BUILD_HOST_ARGS) ||
         !args.includes("--label") || args[args.indexOf("--label") + 1] !== `${RUN_LABEL}=${this.runId}`) {
         throw Error("Role fixture rejected unexpected migration image build.");
       }

@@ -38,10 +38,10 @@ const nextConfig = {
     } catch {
       throw new Error("Invalid OIDC proxy URL.");
     }
-    const portalHost = process.env.VIRKI_PORTAL_HOSTNAME ?? "portal.biel.dev.br";
-    if (portalHost.length > 253 ||
-        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(portalHost)) {
-      throw new Error("Invalid OIDC Portal hostname.");
+    const portalHost = configuredSurfaceHostname("VIRKI_PORTAL_HOSTNAME", "portal.localhost");
+    const hubHost = configuredSurfaceHostname("VIRKI_HUB_HOSTNAME", "hub.localhost");
+    if (portalHost === hubHost || portalHost.endsWith(`.${hubHost}`) || hubHost.endsWith(`.${portalHost}`)) {
+      throw new Error("VIRKI_PORTAL_HOSTNAME and VIRKI_HUB_HOSTNAME must be non-overlapping hostnames.");
     }
     // Next's has:host value is a regular expression, not a literal string.
     // Escape DNS dots so an adjacent lookalike hostname cannot match.
@@ -62,5 +62,18 @@ const nextConfig = {
     return config;
   }
 };
+
+function configuredSurfaceHostname(name, developmentFallback) {
+  const hostname = process.env[name];
+  if (!hostname) {
+    if (process.env.NODE_ENV === "production") throw new Error(`${name} is required in production.`);
+    return developmentFallback;
+  }
+  if (hostname.length > 253 || hostname !== hostname.trim() ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(hostname)) {
+    throw new Error(`${name} must be a valid lowercase DNS hostname without a port.`);
+  }
+  return hostname;
+}
 
 export default nextConfig;

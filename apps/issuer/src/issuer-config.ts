@@ -1,6 +1,6 @@
 import { createECDH, timingSafeEqual } from "node:crypto";
 
-export const DEFAULT_DEVELOPMENT_ISSUER = "https://portal.biel.dev.br";
+export const DEFAULT_DEVELOPMENT_ISSUER = "http://localhost:3003";
 
 export function readIssuer(env: NodeJS.ProcessEnv): string {
   const configured = env.VIRKI_OIDC_ISSUER?.trim();

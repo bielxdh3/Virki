@@ -109,7 +109,7 @@ test("an anonymous request after approval cannot expire the approved recovery", 
   const secret = createTotpSecret();
   const owner = await createTestUser({ totpSecret: secret, label: "recovery-approved" });
   const passkey = await prisma.passkeyCredential.create({ data: {
-    userId: owner.id, credentialId: `synthetic-${randomUUID()}`, publicKey: Buffer.from("synthetic-public-key"),
+    userId: owner.id, credentialId: `synthetic-${randomUUID()}`, rpID: "portal.biel.dev.br", publicKey: Buffer.from("synthetic-public-key"),
     name: "Old device", backupEligible: false, backupState: false
   }, select: { id: true } });
   await prisma.totpFactor.update({ where: { userId: owner.id }, data: { status: "ACTIVE" } });
