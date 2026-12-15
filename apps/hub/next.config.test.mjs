@@ -6,6 +6,7 @@ test("OIDC rewrites default to Compose DNS for builds and allow loopback for dir
   const previousPortal = process.env.VIRKI_PORTAL_HOSTNAME;
   const previousNodeEnv = process.env.NODE_ENV;
   delete process.env.VIRKI_OIDC_PROXY_URL;
+  process.env.NODE_ENV = "test";
   process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
 
   try {
@@ -68,6 +69,9 @@ test("OIDC rewrites default to Compose DNS for builds and allow loopback for dir
 test("OIDC rewrites reject invalid or unsafe proxy URLs", async () => {
   const previousIssuer = process.env.VIRKI_OIDC_PROXY_URL;
   const previousPortal = process.env.VIRKI_PORTAL_HOSTNAME;
+  const previousHub = process.env.VIRKI_HUB_HOSTNAME;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "test";
   process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
 
   try {
@@ -92,5 +96,31 @@ test("OIDC rewrites reject invalid or unsafe proxy URLs", async () => {
     else process.env.VIRKI_OIDC_PROXY_URL = previousIssuer;
     if (previousPortal === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
     else process.env.VIRKI_PORTAL_HOSTNAME = previousPortal;
+    if (previousHub === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = previousHub;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
+test("production OIDC rewrites fail clearly when either configured surface host is missing", async () => {
+  const previousPortal = process.env.VIRKI_PORTAL_HOSTNAME;
+  const previousHub = process.env.VIRKI_HUB_HOSTNAME;
+  const previousNodeEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = "production";
+    delete process.env.VIRKI_PORTAL_HOSTNAME;
+    delete process.env.VIRKI_HUB_HOSTNAME;
+    const { default: config } = await import("./next.config.mjs");
+    await assert.rejects(config.rewrites(), { message: "VIRKI_PORTAL_HOSTNAME is required in production." });
+    process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+    await assert.rejects(config.rewrites(), { message: "VIRKI_HUB_HOSTNAME is required in production." });
+  } finally {
+    if (previousPortal === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = previousPortal;
+    if (previousHub === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = previousHub;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
   }
 });

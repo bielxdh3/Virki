@@ -12,6 +12,7 @@ services:
       - /app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m
     environment:
       NODE_ENV: production
+      PUBLIC_SITE_URL: https://${VIRKI_PUBLIC_SITE_HOSTNAME:?VIRKI_PUBLIC_SITE_HOSTNAME is required in local .env}
       VIRKI_PORTAL_URL: ${VIRKI_PORTAL_URL:-}
     ports:
       - "127.0.0.1:${PUBLIC_SITE_PORT:-3000}:3000"
@@ -44,10 +45,10 @@ services:
         required: true
     environment:
       NODE_ENV: production
-      VIRKI_HUB_URL: ${VIRKI_HUB_URL:-https://hub.biel.dev.br}
+      VIRKI_HUB_URL: ${VIRKI_HUB_URL:-https://${VIRKI_HUB_HOSTNAME}}
       VIRKI_PORTAL_URL: ${VIRKI_PORTAL_URL:-}
-      VIRKI_HUB_HOSTNAME: ${VIRKI_HUB_HOSTNAME:-hub.biel.dev.br}
-      VIRKI_PORTAL_HOSTNAME: ${VIRKI_PORTAL_HOSTNAME:-portal.biel.dev.br}
+      VIRKI_HUB_HOSTNAME: ${VIRKI_HUB_HOSTNAME:?VIRKI_HUB_HOSTNAME is required in local .env}
+      VIRKI_PORTAL_HOSTNAME: ${VIRKI_PORTAL_HOSTNAME:?VIRKI_PORTAL_HOSTNAME is required in local .env}
       VIRKI_OIDC_PROXY_URL: http://oidc-issuer:3003
       VIRKI_PASSKEYS_ENABLED: ${VIRKI_PASSKEYS_ENABLED:-false}
       VIRKI_ADMIN_PASSKEYS_ENABLED: ${VIRKI_ADMIN_PASSKEYS_ENABLED:-false}

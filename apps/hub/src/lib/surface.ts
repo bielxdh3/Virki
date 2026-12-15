@@ -2,6 +2,15 @@ export type Surface = "hub" | "portal" | "local" | "unknown";
 
 export const TRUSTED_REQUEST_PATH_HEADER = "x-virki-request-path";
 
+export type SurfaceHostnames = { portal: string | null; hub: string | null };
+type SurfaceEnvironment = Readonly<{
+  NODE_ENV?: string;
+  VIRKI_HUB_HOSTNAME?: string;
+  VIRKI_PORTAL_HOSTNAME?: string;
+  VIRKI_HUB_URL?: string;
+  VIRKI_PORTAL_URL?: string;
+}>;
+
 export function requestHost(headers: Pick<Headers, "get">): string {
   const host = headers.get("host")?.trim() ?? "";
   if (!host || host.includes(",") || containsUnsafeHostCharacter(host)) return "";
@@ -74,20 +83,21 @@ function containsUnsafeHostCharacter(value: string): boolean {
   });
 }
 
-export function getSurface(headers: Pick<Headers, "get">, env: NodeJS.ProcessEnv = process.env): Surface {
+export function getSurface(headers: Pick<Headers, "get">, env: SurfaceEnvironment = process.env): Surface {
   const host = requestHost(headers);
-  if (host === surfaceHostname("hub", env)) return "hub";
-  if (host === surfaceHostname("portal", env)) return "portal";
+  const hostnames = configuredSurfaceHostnames(env);
+  if (host === hostnames.hub) return "hub";
+  if (host === hostnames.portal) return "portal";
   if (host === "localhost" || host === "127.0.0.1" || host === "hub" || host === "portal") return "local";
   return "unknown";
 }
 
-export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: string, env: NodeJS.ProcessEnv = process.env): URL | null {
+export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: string, env: SurfaceEnvironment = process.env): URL | null {
   const surface = getSurface(headers, env);
   if (surface === "unknown") return null;
   if (surface === "local") return env.NODE_ENV === "production" ? null : safeFallbackUrl(fallback);
 
-  const hostname = surfaceHostname(surface, env);
+  const hostname = configuredSurfaceHostname(surface, env);
   if (!hostname) return null;
   const configured = surface === "hub" ? env.VIRKI_HUB_URL : env.VIRKI_PORTAL_URL;
   if (!configured?.trim()) {
@@ -114,10 +124,26 @@ export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: strin
   }
 }
 
-function surfaceHostname(surface: "hub" | "portal", env: NodeJS.ProcessEnv): string | null {
-  const configured = surface === "hub"
-    ? env.VIRKI_HUB_HOSTNAME ?? "hub.biel.dev.br"
-    : env.VIRKI_PORTAL_HOSTNAME ?? "portal.biel.dev.br";
+export function configuredSurfaceHostname(surface: "hub" | "portal", env: SurfaceEnvironment = process.env): string | null {
+  return configuredSurfaceHostnames(env)[surface];
+}
+
+function configuredSurfaceHostnames(env: SurfaceEnvironment): SurfaceHostnames {
+  const portal = surfaceHostname("portal", env);
+  const hub = surfaceHostname("hub", env);
+  if (portal && hub && (portal === hub || portal.endsWith(`.${hub}`) || hub.endsWith(`.${portal}`))) {
+    throw new Error("VIRKI_PORTAL_HOSTNAME and VIRKI_HUB_HOSTNAME must be non-overlapping hostnames.");
+  }
+  return { portal, hub };
+}
+
+function surfaceHostname(surface: "hub" | "portal", env: SurfaceEnvironment): string | null {
+  const name = surface === "hub" ? "VIRKI_HUB_HOSTNAME" : "VIRKI_PORTAL_HOSTNAME";
+  const configured = env[name];
+  if (!configured) {
+    if (env.NODE_ENV === "production") throw new Error(`${name} is required in production.`);
+    return surface === "hub" ? "hub.localhost" : "portal.localhost";
+  }
   if (configured !== configured.trim()) return null;
   const hostname = configured.toLowerCase().replace(/\.$/u, "");
   const labels = hostname.split(".");

@@ -288,8 +288,12 @@ test("existing and nonexistent recovery IDs have identical public formats and un
   assert.ok(userFind && requestFind && runTransaction);
   const oldNodeEnv = process.env.NODE_ENV;
   const oldPasskeyFlag = process.env.VIRKI_PASSKEYS_ENABLED;
+  const oldPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const oldHubHostname = process.env.VIRKI_HUB_HOSTNAME;
   process.env.NODE_ENV = "test";
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
   Object.defineProperty(prisma.user, "findUnique", {
     ...userFind, value: async ({ where }: { where: { emailNormalized: string } }) => where.emailNormalized === knownEmail ? user : null
   });
@@ -307,6 +311,10 @@ test("existing and nonexistent recovery IDs have identical public formats and un
     else process.env.NODE_ENV = oldNodeEnv;
     if (oldPasskeyFlag === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
     else process.env.VIRKI_PASSKEYS_ENABLED = oldPasskeyFlag;
+    if (oldPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = oldPortalHostname;
+    if (oldHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = oldHubHostname;
   });
   const real = await startMultiMethodRecovery(knownEmail, "USER", policy, "pt-BR", now);
   const fake = await startMultiMethodRecovery("absent-recovery-id@integration.invalid", "USER", policy, "pt-BR", now);
@@ -388,10 +396,8 @@ test("optional recovery comment rejects oversized and control-laden content", ()
 });
 
 test("recovery passkey proof stays bound to exact credential and signing key, independent of changing counter", () => {
-  const credential = { id: "credential-1", userId: "user-1", credentialId: "webauthn-id", publicKey: Buffer.from("public-key-v1") };
+  const credential = { id: "credential-1", userId: "user-1", credentialId: "webauthn-id", publicKey: Buffer.from("public-key-v1"), rpID: "portal.biel.dev.br" };
   const initial = recoveryPasskeyBinding(credential);
-  assert.equal(initial, recoveryPasskeyBinding({ ...credential, rpID: "portal.biel.dev.br" }),
-    "legacy RP fallback remains bound to the existing production USER RP");
   assert.equal(initial, recoveryPasskeyBinding({ ...credential, publicKey: Buffer.from("public-key-v1") }));
   assert.notEqual(initial, recoveryPasskeyBinding({ ...credential, publicKey: Buffer.from("different-key") }));
   assert.notEqual(initial, recoveryPasskeyBinding({ ...credential, rpID: "hub.biel.dev.br" }));
@@ -431,7 +437,7 @@ test("stale or revoked TOTP proof is rejected under recovery account lock", asyn
 });
 
 test("passkey recovery proof is rejected after credential revocation or key rotation", async () => {
-  const credential = { id: "credential-1", userId: "user-1", credentialId: "authenticator-id", publicKey: Buffer.from("public-key"), revokedAt: null as Date | null };
+  const credential = { id: "credential-1", userId: "user-1", credentialId: "authenticator-id", publicKey: Buffer.from("public-key"), rpID: "portal.biel.dev.br", revokedAt: null as Date | null };
   const tx = {
     passkeyCredential: {
       findFirst: async ({ where }: { where: { id: string; userId: string; revokedAt: null } }) =>
@@ -447,10 +453,9 @@ test("passkey recovery proof is rejected after credential revocation or key rota
   await assert.rejects(requireLiveRecoveryProofsInTransaction(tx, row));
 });
 
-test("staging passkey recovery liveness uses the same role-specific RP configuration as ceremonies", async (context) => {
+test("passkey recovery liveness uses the same configured role-specific RP as ceremonies", async (context) => {
   const names = [
-    "NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "VIRKI_STAGING_PASSKEY_RP_ENABLED",
-    "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_PASSKEYS_LOCAL_TESTING"
+    "NODE_ENV", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"
   ] as const;
   const previous = new Map(names.map(name => [name, process.env[name]]));
   context.after(() => {
@@ -461,11 +466,8 @@ test("staging passkey recovery liveness uses the same role-specific RP configura
   });
   Object.assign(process.env, {
     NODE_ENV: "production",
-    VIRKI_HUB_PERIMETER_MODE: "native",
-    VIRKI_STAGING_PASSKEY_RP_ENABLED: "true",
     VIRKI_PORTAL_HOSTNAME: "staging-portal.biel.dev.br",
-    VIRKI_HUB_HOSTNAME: "staging-hub.biel.dev.br",
-    VIRKI_PASSKEYS_LOCAL_TESTING: "true"
+    VIRKI_HUB_HOSTNAME: "staging-hub.biel.dev.br"
   });
   const credential = {
     id: "staging-credential", userId: "staging-user", credentialId: "staging-credential-id",
@@ -480,28 +482,23 @@ test("staging passkey recovery liveness uses the same role-specific RP configura
     recoveryPasskeyCredentialId: credential.id, recoveryPasskeyBindingHash: recoveryPasskeyBinding(credential)
   };
   await assert.doesNotReject(requireLiveRecoveryProofsInTransaction(tx, row),
-    "staging USER credential is a live USER proof");
+    "configured USER credential is a live USER proof");
 
   row.recoveryRole = "ADMIN";
   await assert.rejects(requireLiveRecoveryProofsInTransaction(tx, row),
-    "staging USER credential cannot serve as ADMIN proof");
+    "USER credential cannot serve as ADMIN proof");
   credential.rpID = "staging-hub.biel.dev.br";
   row.recoveryPasskeyBindingHash = recoveryPasskeyBinding(credential);
   await assert.doesNotReject(requireLiveRecoveryProofsInTransaction(tx, row),
-    "staging ADMIN credential is a live ADMIN proof");
+    "configured ADMIN credential is a live ADMIN proof");
 
   row.recoveryRole = "USER";
   await assert.rejects(requireLiveRecoveryProofsInTransaction(tx, row),
-    "staging ADMIN credential cannot serve as USER proof");
+    "ADMIN credential cannot serve as USER proof");
   credential.rpID = "portal.biel.dev.br";
   row.recoveryPasskeyBindingHash = recoveryPasskeyBinding(credential);
   await assert.rejects(requireLiveRecoveryProofsInTransaction(tx, row),
-    "production USER credential cannot serve as a staging USER proof");
-  credential.rpID = "staging-portal.biel.dev.br";
-  row.recoveryPasskeyBindingHash = recoveryPasskeyBinding(credential);
-  process.env.VIRKI_HUB_PERIMETER_MODE = "access";
-  await assert.rejects(requireLiveRecoveryProofsInTransaction(tx, row),
-    "invalid staging opt-in cannot fall back to a production or local proof");
+    "a credential from an unconfigured RP cannot serve as a USER proof");
 });
 
 test("administrator queue accepts one proven factor only when reviewer is still required", () => {

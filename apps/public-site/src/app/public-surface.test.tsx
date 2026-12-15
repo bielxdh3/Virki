@@ -8,11 +8,11 @@ import PublicLandingPage from "./page";
 import PublicNotFoundPage from "./not-found";
 import { buildPublicContentSecurityPolicy } from "../public-csp";
 
-test("public security.txt publishes the authorized contact and an unexpired RFC 9116 record", () => {
+test("public security.txt uses an installation-neutral contact and an unexpired RFC 9116 record", () => {
   const contents = readFileSync(new URL("../../public/.well-known/security.txt", import.meta.url), "utf8");
   const lines = contents.trimEnd().split(/\r?\n/u);
-  assert.deepEqual(lines.filter((line) => line.startsWith("Contact:")), ["Contact: mailto:gabriel@biel.dev.br"]);
-  assert.deepEqual(lines.filter((line) => line.startsWith("Canonical:")), ["Canonical: https://biel.dev.br/.well-known/security.txt"]);
+  assert.deepEqual(lines.filter((line) => line.startsWith("Contact:")), ["Contact: mailto:security@example.com"]);
+  assert.deepEqual(lines.filter((line) => line.startsWith("Canonical:")), []);
   const expires = lines.filter((line) => line.startsWith("Expires: "));
   assert.equal(expires.length, 1);
   const expiration = Date.parse(expires[0].slice("Expires: ".length));
@@ -91,10 +91,10 @@ test("robots safely falls back for empty, malformed or non-origin public URL con
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import robots from './apps/public-site/src/app/robots.ts';
       console.log(JSON.stringify((robots.default ?? robots)()));
-    `], { encoding: "utf8", windowsHide: true, env: { ...process.env, PUBLIC_SITE_URL: value } });
+    `], { encoding: "utf8", windowsHide: true, env: { ...process.env, NODE_ENV: "test", PUBLIC_SITE_URL: value } });
     assert.equal(result.status, 0, result.stderr);
     const metadata = JSON.parse(result.stdout);
-    const expectedOrigin = value === "https://public.example.invalid/" ? "https://public.example.invalid" : "https://biel.dev.br";
+    const expectedOrigin = value === "https://public.example.invalid/" ? "https://public.example.invalid" : "http://localhost:3000";
     assert.equal(metadata.sitemap, `${expectedOrigin}/sitemap.xml`);
     assert.equal(metadata.host, expectedOrigin);
   }

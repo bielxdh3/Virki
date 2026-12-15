@@ -41,9 +41,14 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "/app/apps/public-site/.next/cache:rw,noexec,nosuid,nodev,size=128m",
     "--detach", "--name", "public-run", "--network", runtime.network, "--label", label,
     "--publish", "127.0.0.1::3000", "--env", "NODE_ENV=production",
-    "--env", "VIRKI_PORTAL_URL=https://portal.biel.dev.br", img,
+    "--env", "PUBLIC_SITE_URL=https://www.example.test",
+    "--env", "VIRKI_PORTAL_URL=https://portal.example.test", img,
     "npm", "run", "start", "--workspace", "@virki/public-site"];
   check(runtime, "create-public", publicArgs);
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime, stage: "create-public",
+    args: publicArgs.map((value) => value === "PUBLIC_SITE_URL=https://www.example.test"
+      ? "PUBLIC_SITE_URL=https://attacker.invalid" : value) }), /refused/u,
+  "public-site smoke must reject non-fixture canonical origins");
   // These mounts are part of the reviewed privilege boundary; accepting an
   // omitted or duplicate tmpfs silently changes runtime security semantics.
   const firstTmpfs = publicArgs.indexOf("--tmpfs");
@@ -66,7 +71,7 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
   const issuerArgs = ["run", ...base, "--detach", "--name", "issuer-run",
     "--network", runtime.network, "--label", label, "--network-alias", "oidc-issuer",
     "--env", "NODE_ENV=production", "--env", "OIDC_ISSUER_PORT=3003",
-    "--env", "VIRKI_OIDC_ISSUER=https://portal.biel.dev.br",
+    "--env", "VIRKI_OIDC_ISSUER=https://portal.example.test",
     "--env", `VIRKI_OIDC_SIGNING_JWKS=${JSON.stringify({ keys: [{ kty: "EC", crv: "P-256", alg: "ES256", use: "sig", d: "secret" }] })}`,
     "--env", `VIRKI_OIDC_COOKIE_KEY=${"A".repeat(43)}`,
     "--env", `VIRKI_OIDC_ADAPTER_KEY=${"a".repeat(64)}`,
@@ -83,10 +88,10 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "/app/apps/hub/.next/cache:rw,noexec,nosuid,nodev,size=128m", "--detach", "--name", "hub-run",
     "--network", runtime.network, "--label", label, "--publish", "127.0.0.1::3001",
     "--env", "NODE_ENV=production",
-    "--env", "VIRKI_HUB_URL=https://hub.biel.dev.br",
-    "--env", "VIRKI_PORTAL_URL=https://portal.biel.dev.br",
-    "--env", "VIRKI_HUB_HOSTNAME=hub.biel.dev.br",
-    "--env", "VIRKI_PORTAL_HOSTNAME=portal.biel.dev.br",
+    "--env", "VIRKI_HUB_URL=https://hub.example.test",
+    "--env", "VIRKI_PORTAL_URL=https://portal.example.test",
+    "--env", "VIRKI_HUB_HOSTNAME=hub.example.test",
+    "--env", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
     "--env", "VIRKI_OIDC_PROXY_URL=http://oidc-issuer:3003",
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     ...["VIRKI_RATE_LIMIT_HASH_SECRET", "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY",

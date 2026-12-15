@@ -21,7 +21,7 @@ test("OIDC readiness probes provide valid sources for production quota checks", 
     "both discovery and JWKS readiness requests must use the synthetic source address");
   const productionRuntimeSmokeSource = readFileSync(resolve(repositoryRoot, "scripts/production-runtime-smoke.mjs"), "utf8");
   assert.match(productionRuntimeSmokeSource,
-    /waitForResponse\(`http:\/\/127\.0\.0\.1:\$\{hubPort\}\/\.well-known\/openid-configuration`,\s*\{\s*host: publicHost,\s*"cf-connecting-ip": "127\.0\.0\.1"/u,
+    /waitForResponse\(`http:\/\/127\.0\.0\.1:\$\{hubPort\}\/\.well-known\/openid-configuration`,\s*\{\s*host: portalHost,\s*"cf-connecting-ip": "127\.0\.0\.1"/u,
     "the production runtime smoke must provide a synthetic source to its direct discovery probe");
   assert.equal(isIP("127.0.0.1"), 4);
 });

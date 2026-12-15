@@ -69,10 +69,14 @@ test("new inbox OTP belongs to the current browser/request; reissue invalidates 
   assert.ok(transactionDescriptor && findDescriptor);
   const oldNodeEnv = process.env.NODE_ENV;
   const oldPasskeys = process.env.VIRKI_PASSKEYS_ENABLED;
+  const oldPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const oldHubHostname = process.env.VIRKI_HUB_HOSTNAME;
   process.env.NODE_ENV = "test";
   process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+  process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
   const factor = { id: "factor-1", secretCiphertext: "encrypted", keyVersion: 1, confirmedAt: approvedAt, lastUsedStep: 42, status: "ACTIVE" };
-  const credential = { id: "passkey-1", credentialId: "credential-1", userId: "target-user", rpID: "portal.biel.dev.br", publicKey: Buffer.from("public-key"), revokedAt: null };
+  const credential = { id: "passkey-1", credentialId: "credential-1", userId: "target-user", rpID: "portal.example.test", publicKey: Buffer.from("public-key"), revokedAt: null };
   const row = {
     id: requestId, userId: "target-user", requestKeyHash: hashRecoveryRequestKey(requestKey),
     emailAddressHash: hashEmailAddress(originalEmail), purpose: "RECOVERY",
@@ -138,6 +142,10 @@ test("new inbox OTP belongs to the current browser/request; reissue invalidates 
     else process.env.NODE_ENV = oldNodeEnv;
     if (oldPasskeys === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
     else process.env.VIRKI_PASSKEYS_ENABLED = oldPasskeys;
+    if (oldPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = oldPortalHostname;
+    if (oldHubHostname === undefined) delete process.env.VIRKI_HUB_HOSTNAME;
+    else process.env.VIRKI_HUB_HOSTNAME = oldHubHostname;
   });
 
   const policy = { proofs: ["PASSKEY", "TOTP"] as ["PASSKEY", "TOTP"], adminReview: false };

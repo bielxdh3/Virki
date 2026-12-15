@@ -10,9 +10,11 @@ import { createCsrfToken, CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
 
 import { POST } from "./route";
 
+const TEST_PORTAL_HOSTNAME = "portal.example.test";
+
 test("native anonymous logout Origin flood is bounded without sampling a verified ADMIN denial", async () => {
   const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "CLOUDFLARE_ACCESS_JWT_REQUIRED",
-    "VIRKI_HUB_URL", "VIRKI_HUB_HOSTNAME", "VIRKI_AUDIT_HASH_SECRET"] as const;
+    "VIRKI_HUB_URL", "VIRKI_HUB_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_AUDIT_HASH_SECRET"] as const;
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalAudit = prisma.auditLog.create;
   const originalLookup = prisma.session.findUnique;
@@ -26,6 +28,7 @@ test("native anonymous logout Origin flood is bounded without sampling a verifie
     process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED = "false";
     process.env.VIRKI_HUB_URL = "https://hub.biel.dev.br";
     process.env.VIRKI_HUB_HOSTNAME = "hub.biel.dev.br";
+    process.env.VIRKI_PORTAL_HOSTNAME = TEST_PORTAL_HOSTNAME;
     process.env.VIRKI_AUDIT_HASH_SECRET = "22".repeat(32);
     prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => {
       writes += 1;
@@ -76,7 +79,7 @@ test("native anonymous logout Origin flood is bounded without sampling a verifie
 
 test("native same-Origin logout with invalid CSRF cannot amplify audit writes or forged-session SELECTs", async () => {
   const keys = ["NODE_ENV", "VIRKI_HUB_PERIMETER_MODE", "CLOUDFLARE_ACCESS_JWT_REQUIRED",
-    "VIRKI_HUB_HOSTNAME", "VIRKI_AUDIT_HASH_SECRET"] as const;
+    "VIRKI_HUB_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_AUDIT_HASH_SECRET"] as const;
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalAudit = prisma.auditLog.create;
   const originalLookup = prisma.session.findUnique;
@@ -88,7 +91,8 @@ test("native same-Origin logout with invalid CSRF cannot amplify audit writes or
     Reflect.set(process.env, "NODE_ENV", "production");
     Object.assign(process.env, {
       VIRKI_HUB_PERIMETER_MODE: "native", CLOUDFLARE_ACCESS_JWT_REQUIRED: "false",
-      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
+      VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PORTAL_HOSTNAME: TEST_PORTAL_HOSTNAME,
+      VIRKI_AUDIT_HASH_SECRET: "22".repeat(32)
     });
     prisma.auditLog.create = (async (input: { data: Record<string, unknown> }) => {
       audits.push(input.data);
@@ -141,6 +145,7 @@ test("logout redirects to the configured public hub origin", async () => {
   const originalTeamDomain = process.env.CLOUDFLARE_TEAM_DOMAIN;
   const originalHubUrl = process.env.VIRKI_HUB_URL;
   const originalHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const originalPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
   const originalNodeEnv = process.env.NODE_ENV;
   const originalCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY;
   const originalPreviousCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
@@ -153,6 +158,7 @@ test("logout redirects to the configured public hub origin", async () => {
     process.env.CLOUDFLARE_TEAM_DOMAIN = access.teamDomain;
     process.env.VIRKI_HUB_URL = "https://hub.example.invalid";
     process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
+    process.env.VIRKI_PORTAL_HOSTNAME = TEST_PORTAL_HOSTNAME;
     process.env.VIRKI_CSRF_SIGNING_KEY = "11".repeat(32);
     delete process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
     setEnvironmentVariable("NODE_ENV", "production");
@@ -179,6 +185,7 @@ test("logout redirects to the configured public hub origin", async () => {
     restoreEnvironmentVariable("CLOUDFLARE_TEAM_DOMAIN", originalTeamDomain);
     restoreEnvironmentVariable("VIRKI_HUB_URL", originalHubUrl);
     restoreEnvironmentVariable("VIRKI_HUB_HOSTNAME", originalHubHostname);
+    restoreEnvironmentVariable("VIRKI_PORTAL_HOSTNAME", originalPortalHostname);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY", originalCsrfKey);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY_PREVIOUS", originalPreviousCsrfKey);
     restoreEnvironmentVariable("NODE_ENV", originalNodeEnv);
@@ -191,6 +198,7 @@ test("production logout redirects to the canonical host when the explicit public
   const originalTeamDomain = process.env.CLOUDFLARE_TEAM_DOMAIN;
   const originalHubUrl = process.env.VIRKI_HUB_URL;
   const originalHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const originalPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
   const originalNodeEnv = process.env.NODE_ENV;
   const originalCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY;
   const originalPreviousCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
@@ -206,6 +214,7 @@ test("production logout redirects to the canonical host when the explicit public
     setEnvironmentVariable("NODE_ENV", "production");
     delete process.env.VIRKI_HUB_URL;
     process.env.VIRKI_HUB_HOSTNAME = "hub.biel.dev.br";
+    process.env.VIRKI_PORTAL_HOSTNAME = TEST_PORTAL_HOSTNAME;
     const formData = new FormData();
     formData.set(CSRF_FORM_FIELD_NAME, createCsrfToken({ scope: "logout" }));
 
@@ -234,6 +243,7 @@ test("production logout redirects to the canonical host when the explicit public
     restoreEnvironmentVariable("CLOUDFLARE_TEAM_DOMAIN", originalTeamDomain);
     restoreEnvironmentVariable("VIRKI_HUB_URL", originalHubUrl);
     restoreEnvironmentVariable("VIRKI_HUB_HOSTNAME", originalHubHostname);
+    restoreEnvironmentVariable("VIRKI_PORTAL_HOSTNAME", originalPortalHostname);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY", originalCsrfKey);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY_PREVIOUS", originalPreviousCsrfKey);
     restoreEnvironmentVariable("NODE_ENV", originalNodeEnv);
@@ -246,6 +256,7 @@ test("invalid production redirect configuration clears the cookie without an ext
   const originalTeamDomain = process.env.CLOUDFLARE_TEAM_DOMAIN;
   const originalHubUrl = process.env.VIRKI_HUB_URL;
   const originalHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const originalPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
   const originalNodeEnv = process.env.NODE_ENV;
   const originalCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY;
   const originalPreviousCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
@@ -258,6 +269,7 @@ test("invalid production redirect configuration clears the cookie without an ext
     process.env.CLOUDFLARE_TEAM_DOMAIN = access.teamDomain;
     process.env.VIRKI_HUB_URL = "https://attacker.invalid";
     process.env.VIRKI_HUB_HOSTNAME = "hub.biel.dev.br";
+    process.env.VIRKI_PORTAL_HOSTNAME = TEST_PORTAL_HOSTNAME;
     process.env.VIRKI_CSRF_SIGNING_KEY = "11".repeat(32);
     delete process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
     setEnvironmentVariable("NODE_ENV", "production");
@@ -286,6 +298,7 @@ test("invalid production redirect configuration clears the cookie without an ext
     restoreEnvironmentVariable("CLOUDFLARE_TEAM_DOMAIN", originalTeamDomain);
     restoreEnvironmentVariable("VIRKI_HUB_URL", originalHubUrl);
     restoreEnvironmentVariable("VIRKI_HUB_HOSTNAME", originalHubHostname);
+    restoreEnvironmentVariable("VIRKI_PORTAL_HOSTNAME", originalPortalHostname);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY", originalCsrfKey);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY_PREVIOUS", originalPreviousCsrfKey);
     restoreEnvironmentVariable("NODE_ENV", originalNodeEnv);
@@ -330,6 +343,7 @@ async function postHubLogoutWithCsrfScope(scope: "logout" | "account-security", 
   const originalTeamDomain = process.env.CLOUDFLARE_TEAM_DOMAIN;
   const originalHubUrl = process.env.VIRKI_HUB_URL;
   const originalHubHostname = process.env.VIRKI_HUB_HOSTNAME;
+  const originalPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
   const originalNodeEnv = process.env.NODE_ENV;
   const originalCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY;
   const originalPreviousCsrfKey = process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
@@ -342,6 +356,7 @@ async function postHubLogoutWithCsrfScope(scope: "logout" | "account-security", 
     process.env.CLOUDFLARE_TEAM_DOMAIN = access.teamDomain;
     process.env.VIRKI_HUB_URL = "https://hub.example.invalid";
     process.env.VIRKI_HUB_HOSTNAME = "hub.example.invalid";
+    process.env.VIRKI_PORTAL_HOSTNAME = TEST_PORTAL_HOSTNAME;
     process.env.VIRKI_CSRF_SIGNING_KEY = "11".repeat(32);
     delete process.env.VIRKI_CSRF_SIGNING_KEY_PREVIOUS;
     setEnvironmentVariable("NODE_ENV", "production");
@@ -365,6 +380,7 @@ async function postHubLogoutWithCsrfScope(scope: "logout" | "account-security", 
     restoreEnvironmentVariable("CLOUDFLARE_TEAM_DOMAIN", originalTeamDomain);
     restoreEnvironmentVariable("VIRKI_HUB_URL", originalHubUrl);
     restoreEnvironmentVariable("VIRKI_HUB_HOSTNAME", originalHubHostname);
+    restoreEnvironmentVariable("VIRKI_PORTAL_HOSTNAME", originalPortalHostname);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY", originalCsrfKey);
     restoreEnvironmentVariable("VIRKI_CSRF_SIGNING_KEY_PREVIOUS", originalPreviousCsrfKey);
     restoreEnvironmentVariable("NODE_ENV", originalNodeEnv);

@@ -4,7 +4,7 @@ import { validateCloudflareAccessJwt } from "@virki/auth/cloudflare-access";
 import { isNativeHubPerimeterEnabled } from "./lib/hub-perimeter";
 import { writeHubAccessDenialAudit } from "./lib/access-denial-audit";
 import { createHubRenderProof, HUB_RENDER_PROVENANCE_HEADER, verifyHubRenderProof } from "./lib/hub-render-provenance";
-import { getSurface, getSurfaceBaseUrl, hasSameOrigin, safeReturnTo, TRUSTED_REQUEST_PATH_HEADER } from "./lib/surface";
+import { configuredSurfaceHostname, getSurface, getSurfaceBaseUrl, hasSameOrigin, safeReturnTo, TRUSTED_REQUEST_PATH_HEADER } from "./lib/surface";
 
 const PROTECTED_CACHE_CONTROL = "private, no-store, max-age=0, must-revalidate";
 const PUBLIC_ROUTES = new Set([
@@ -76,7 +76,7 @@ export async function proxy(request: NextRequest) {
 export async function evaluateProxyRequest(request: NextRequest, env: Readonly<Record<string, string | undefined>>) {
   const nonce = createNonce();
   const auditRequestId = crypto.randomUUID();
-  const surface = getSurface(request.headers, env as NodeJS.ProcessEnv);
+  const surface = getSurface(request.headers, env);
   const pathname = normalizePath(request.nextUrl.pathname);
   const csp = buildContentSecurityPolicy(nonce, env, { allowExternalFormRedirect: surface === "portal" && (pathname === "/login" || pathname === "/login/verify") });
   const withCsp = <T extends NextResponse>(response: T): T => {
@@ -106,7 +106,9 @@ export async function evaluateProxyRequest(request: NextRequest, env: Readonly<R
   // session-bound internal RSC context.
   const ingressHost = request.headers.get("host");
   if (validInternalHubRsc) {
-    forwardedHeaders.set("x-forwarded-host", env.VIRKI_HUB_HOSTNAME ?? "hub.biel.dev.br");
+    const hubHostname = configuredSurfaceHostname("hub", env);
+    if (!hubHostname) throw new Error("VIRKI_HUB_HOSTNAME is invalid.");
+    forwardedHeaders.set("x-forwarded-host", hubHostname);
   } else if (ingressHost) forwardedHeaders.set("x-forwarded-host", ingressHost);
   else forwardedHeaders.delete("x-forwarded-host");
   forwardedHeaders.delete(HUB_RENDER_PROVENANCE_HEADER);
@@ -194,7 +196,7 @@ function readE2eAccessKeyId(token: string | null): string | undefined {
 }
 
 function loginUrl(request: NextRequest, surface: "hub" | "portal" | "local", env: Readonly<Record<string, string | undefined>>, returnTo: string | null) {
-  const base = getSurfaceBaseUrl(request.headers, request.url, env as NodeJS.ProcessEnv);
+  const base = getSurfaceBaseUrl(request.headers, request.url, env);
   if (!base) return null;
   base.pathname = "/login";
   base.search = "";

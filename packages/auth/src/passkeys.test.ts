@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -23,8 +23,42 @@ test("passkey password proof defers the rate-limit clock until account locks are
     /authenticateUserWithRateLimit\(normalizedEmail, password, \(\) => new Date\(\), source, role\)/u);
 });
 
+test("production passkey RPs use the configured install hosts and preserve existing credentials", () => {
+  const installations = [
+    {
+      env: { NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br", VIRKI_PASSKEYS_ENABLED: "true" },
+      portal: "portal.biel.dev.br",
+      hub: "hub.biel.dev.br"
+    },
+    {
+      env: { NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_HOSTNAME: "hub.example.test", VIRKI_PASSKEYS_ENABLED: "true" },
+      portal: "portal.example.test",
+      hub: "hub.example.test"
+    }
+  ] as const;
+
+  for (const { env, portal, hub } of installations) {
+    assert.deepEqual(expectedPasskeyRP(env, portal, "USER"), { rpID: portal, origin: `https://${portal}` });
+    assert.deepEqual(expectedPasskeyRP(env, hub, "ADMIN"), { rpID: hub, origin: `https://${hub}` });
+    assert.equal(passkeysEnabledForRequest("portal", portal, env, "USER"), true);
+    assert.equal(passkeysEnabledForRequest("hub", hub, env, "ADMIN"), false,
+      "ADMIN passkeys remain disabled until both existing feature gates are enabled");
+  }
+
+  assert.throws(() => expectedPasskeyRP({ NODE_ENV: "production", VIRKI_HUB_HOSTNAME: "hub.example.test" }, "portal.biel.dev.br"),
+    /VIRKI_PORTAL_HOSTNAME is required in production/u);
+  assert.throws(() => expectedPasskeyRP({ NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test" }, "portal.example.test"),
+    /VIRKI_HUB_HOSTNAME is required in production/u);
+  assert.throws(() => expectedPasskeyRP({
+    NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "auth.example.test", VIRKI_HUB_HOSTNAME: "hub.auth.example.test"
+  }, "auth.example.test"), /non-overlapping/u);
+});
+
 test("WebAuthn cannot expand the USER origin to the ADMIN subdomain", () => {
-  const env = { NODE_ENV: "production", VIRKI_PASSKEYS_ENABLED: "true" };
+  const env = {
+    NODE_ENV: "production", VIRKI_PASSKEYS_ENABLED: "true",
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
+  };
   assert.deepEqual(expectedPasskeyRP(env), { rpID: "portal.biel.dev.br", origin: "https://portal.biel.dev.br" });
   assert.equal(passkeysEnabledForRequest("portal", "portal.biel.dev.br", env), true);
   for (const [surface, host] of [["hub", "hub.biel.dev.br"], ["local", "localhost"], ["portal", "evil.portal.biel.dev.br"]]) {
@@ -37,7 +71,10 @@ test("WebAuthn cannot expand the USER origin to the ADMIN subdomain", () => {
 });
 
 test("ADMIN WebAuthn requires a separate hub RP, separate rollout flag and role", async (context) => {
-  const env = { NODE_ENV: "production", VIRKI_PASSKEYS_ENABLED: "true", VIRKI_ADMIN_PASSKEYS_ENABLED: "true" };
+  const env = {
+    NODE_ENV: "production", VIRKI_PASSKEYS_ENABLED: "true", VIRKI_ADMIN_PASSKEYS_ENABLED: "true",
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br", VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
+  };
   assert.deepEqual(expectedPasskeyRP(env, "hub.biel.dev.br", "ADMIN"), { rpID: "hub.biel.dev.br", origin: "https://hub.biel.dev.br" });
   assert.equal(passkeysEnabledForRequest("hub", "hub.biel.dev.br", env, "ADMIN"), true);
   assert.equal(passkeysEnabledForRequest("hub", "hub.biel.dev.br", env, "USER"), false);
@@ -60,8 +97,6 @@ test("ADMIN WebAuthn requires a separate hub RP, separate rollout flag and role"
 
 const stagingPasskeyEnv = {
   NODE_ENV: "production",
-  VIRKI_HUB_PERIMETER_MODE: "native",
-  VIRKI_STAGING_PASSKEY_RP_ENABLED: "true",
   VIRKI_PORTAL_HOSTNAME: "staging-portal.biel.dev.br",
   VIRKI_HUB_HOSTNAME: "staging-hub.biel.dev.br",
   VIRKI_PASSKEYS_ENABLED: "true",
@@ -69,7 +104,23 @@ const stagingPasskeyEnv = {
   VIRKI_PASSKEYS_LOCAL_TESTING: "true"
 };
 
-test("opted-in native staging uses distinct exact HTTPS USER and ADMIN relying parties", () => {
+function useConfiguredPasskeyHosts(context: TestContext) {
+  const keys = ["VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]])) as Record<typeof keys[number], string | undefined>;
+  Object.assign(process.env, {
+    VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br",
+    VIRKI_HUB_HOSTNAME: "hub.biel.dev.br"
+  });
+  context.after(() => {
+    for (const key of keys) {
+      const value = before[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+test("configured install hosts use distinct exact HTTPS USER and ADMIN relying parties", () => {
   const env = stagingPasskeyEnv;
   assert.deepEqual(expectedPasskeyRP(env, env.VIRKI_PORTAL_HOSTNAME, "USER"), {
     rpID: env.VIRKI_PORTAL_HOSTNAME, origin: "https://staging-portal.biel.dev.br"
@@ -112,10 +163,10 @@ test("opted-in native staging uses distinct exact HTTPS USER and ADMIN relying p
   }, "ADMIN"), false);
 });
 
-test("staging RP IDs cannot enclose another role or any production RP", () => {
+test("configured RP IDs cannot enclose the other role", () => {
   // Browsers may use a parent domain as a WebAuthn RP ID for a subdomain.
   // Therefore exact origin verification alone does not isolate credentials
-  // when a staging RP is an ancestor of another role or a production RP.
+  // when one configured role is an ancestor of the other.
   const overlapping: Array<[string, Record<string, string>]> = [
     ["USER encloses ADMIN", {
       VIRKI_PORTAL_HOSTNAME: "staging.biel.dev.br",
@@ -125,12 +176,8 @@ test("staging RP IDs cannot enclose another role or any production RP", () => {
       VIRKI_PORTAL_HOSTNAME: "portal.staging.biel.dev.br",
       VIRKI_HUB_HOSTNAME: "staging.biel.dev.br"
     }],
-    ["USER is production ancestor", { VIRKI_PORTAL_HOSTNAME: "dev.br" }],
-    ["ADMIN is production ancestor", { VIRKI_HUB_HOSTNAME: "dev.br" }],
-    ["USER is common production ancestor", { VIRKI_PORTAL_HOSTNAME: "biel.dev.br" }],
-    ["ADMIN is common production ancestor", { VIRKI_HUB_HOSTNAME: "biel.dev.br" }],
-    ["USER nested inside production ADMIN", { VIRKI_PORTAL_HOSTNAME: "portal.hub.biel.dev.br" }],
-    ["ADMIN nested inside production USER", { VIRKI_HUB_HOSTNAME: "hub.portal.biel.dev.br" }]
+    ["USER is common parent", { VIRKI_PORTAL_HOSTNAME: "biel.dev.br" }],
+    ["ADMIN is common parent", { VIRKI_HUB_HOSTNAME: "biel.dev.br" }]
   ];
   for (const [reason, override] of overlapping) {
     const env = { ...stagingPasskeyEnv, ...override };
@@ -138,15 +185,15 @@ test("staging RP IDs cannot enclose another role or any production RP", () => {
       ["USER", env.VIRKI_PORTAL_HOSTNAME, "portal"],
       ["ADMIN", env.VIRKI_HUB_HOSTNAME, "hub"]
     ] as const) {
-      assert.throws(() => expectedPasskeyRP(env, host, role), /Passkey ceremony rejected/u,
+      assert.throws(() => expectedPasskeyRP(env, host, role), /non-overlapping/u,
         `${reason}: ${role} should fail closed even at the explicitly configured Host`);
       assert.equal(passkeysEnabledForRequest(surface, host, env, role), false,
         `${reason}: ${role} should be disabled, not fall back to production`);
     }
     assert.throws(() => expectedPasskeyRP(env, "portal.biel.dev.br", "USER"),
-      /Passkey ceremony rejected/u, `${reason}: no production USER fallback`);
+      /non-overlapping|Passkey ceremony rejected/u, `${reason}: no production USER fallback`);
     assert.throws(() => expectedPasskeyRP(env, "hub.biel.dev.br", "ADMIN"),
-      /Passkey ceremony rejected/u, `${reason}: no production ADMIN fallback`);
+      /non-overlapping|Passkey ceremony rejected/u, `${reason}: no production ADMIN fallback`);
   }
 
   // Sibling staging origins are deliberately allowed: they do not have
@@ -164,34 +211,13 @@ test("staging RP IDs cannot enclose another role or any production RP", () => {
   });
 });
 
-test("native staging RP opt-in fails closed for incomplete, reused or malformed names and contexts", () => {
-  const defaults = {
-    ...stagingPasskeyEnv,
-    VIRKI_STAGING_PASSKEY_RP_ENABLED: "false",
-    VIRKI_PORTAL_HOSTNAME: "staging-portal.biel.dev.br",
-    VIRKI_HUB_HOSTNAME: "staging-hub.biel.dev.br"
-  };
-  // Custom surface hostnames alone never alter production's RP default.
-  assert.deepEqual(expectedPasskeyRP(defaults, "portal.biel.dev.br"), {
-    rpID: "portal.biel.dev.br", origin: "https://portal.biel.dev.br"
-  });
-  assert.deepEqual(expectedPasskeyRP(defaults, "hub.biel.dev.br", "ADMIN"), {
-    rpID: "hub.biel.dev.br", origin: "https://hub.biel.dev.br"
-  });
-  assert.equal(passkeysEnabledForRequest("portal", "staging-portal.biel.dev.br", defaults), false);
-  assert.equal(passkeysEnabledForRequest("hub", "staging-hub.biel.dev.br", defaults, "ADMIN"), false);
-
+test("configured production RP hosts fail closed when missing, malformed, or overlapping", () => {
   const invalid: Array<[string, Record<string, string | undefined>]> = [
     ["missing portal", { VIRKI_PORTAL_HOSTNAME: undefined }],
     ["missing hub", { VIRKI_HUB_HOSTNAME: undefined }],
     ["empty portal", { VIRKI_PORTAL_HOSTNAME: "" }],
     ["same host", { VIRKI_HUB_HOSTNAME: stagingPasskeyEnv.VIRKI_PORTAL_HOSTNAME }],
-    ["prod USER host", { VIRKI_PORTAL_HOSTNAME: "portal.biel.dev.br" }],
-    ["prod ADMIN host", { VIRKI_HUB_HOSTNAME: "hub.biel.dev.br" }],
-    ["cross-role prod USER host", { VIRKI_HUB_HOSTNAME: "portal.biel.dev.br" }],
-    ["cross-role prod ADMIN host", { VIRKI_PORTAL_HOSTNAME: "hub.biel.dev.br" }],
     ["shared parent", { VIRKI_PORTAL_HOSTNAME: "biel.dev.br" }],
-    ["nested under prod", { VIRKI_HUB_HOSTNAME: "staging.hub.biel.dev.br" }],
     ["upper case", { VIRKI_PORTAL_HOSTNAME: "Staging-Portal.biel.dev.br" }],
     ["trailing dot", { VIRKI_PORTAL_HOSTNAME: "staging-portal.biel.dev.br." }],
     ["leading dot", { VIRKI_PORTAL_HOSTNAME: ".staging.biel.dev.br" }],
@@ -208,12 +234,6 @@ test("native staging RP opt-in fails closed for incomplete, reused or malformed 
     ["space", { VIRKI_PORTAL_HOSTNAME: "staging host.example" }],
     ["invalid label", { VIRKI_PORTAL_HOSTNAME: "-staging.example" }],
     ["single label", { VIRKI_PORTAL_HOSTNAME: "staging" }],
-    ["staging flag empty", { VIRKI_STAGING_PASSKEY_RP_ENABLED: "" }],
-    ["staging flag wrong case", { VIRKI_STAGING_PASSKEY_RP_ENABLED: "TRUE" }],
-    ["non-native", { VIRKI_HUB_PERIMETER_MODE: "access" }],
-    ["missing perimeter mode", { VIRKI_HUB_PERIMETER_MODE: undefined }],
-    ["test NODE_ENV", { NODE_ENV: "test" }],
-    ["missing NODE_ENV", { NODE_ENV: undefined }]
   ];
   for (const [reason, overrides] of invalid) {
     const env = { ...stagingPasskeyEnv, ...overrides };
@@ -221,13 +241,13 @@ test("native staging RP opt-in fails closed for incomplete, reused or malformed 
       ["USER", "staging-portal.biel.dev.br", "portal"],
       ["ADMIN", "staging-hub.biel.dev.br", "hub"]
     ] as const) {
-      assert.throws(() => expectedPasskeyRP(env, host, role), /Passkey ceremony rejected/u, `${reason}, ${role}`);
+      assert.throws(() => expectedPasskeyRP(env, host, role), /VIRKI_|Passkey ceremony rejected|non-overlapping|valid lowercase DNS hostname|public DNS hostnames/u, `${reason}, ${role}`);
       assert.equal(passkeysEnabledForRequest(surface, host, env, role), false, `${reason}, ${role}`);
     }
     assert.throws(() => expectedPasskeyRP(env, "portal.biel.dev.br", "USER"),
-      /Passkey ceremony rejected/u, `${reason}: no production fallback`);
+      /VIRKI_|Passkey ceremony rejected|non-overlapping|valid lowercase DNS hostname|public DNS hostnames/u, `${reason}: no production fallback`);
     assert.throws(() => expectedPasskeyRP(env, "hub.biel.dev.br", "ADMIN"),
-      /Passkey ceremony rejected/u, `${reason}: no production ADMIN fallback`);
+      /VIRKI_|Passkey ceremony rejected|non-overlapping|valid lowercase DNS hostname|public DNS hostnames/u, `${reason}: no production ADMIN fallback`);
     assert.equal(passkeysEnabledForRequest("local", "localhost", env, "USER"), false,
       `${reason}: no localhost bypass`);
   }
@@ -250,6 +270,7 @@ test("passkey labels are bounded and cannot carry control characters", () => {
 });
 
 test("password-assisted passkey start rejects a verifier rotated after the password was checked", async (t) => {
+  useConfiguredPasskeyHosts(t);
   const email = "rotated-verifier@integration.invalid";
   const oldPassword = "previous-password-verified-by-argon2";
   const newPassword = "unrelated-replacement-password";
@@ -314,6 +335,7 @@ test("password-assisted passkey start rejects a verifier rotated after the passw
 });
 
 test("passkey password proof shares the login account budget and preserves recovery from another source", async (t) => {
+  useConfiguredPasskeyHosts(t);
   const email = "Lookup-Budget@Example.invalid";
   const normalizedEmail = "lookup-budget@example.invalid";
   const firstSource = "203.0.113.81";

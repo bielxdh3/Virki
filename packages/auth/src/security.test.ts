@@ -12,6 +12,7 @@ import {
   getLoginCeremonyFailureStage,
   getApprovedAccountRecoveryExpiry,
   getPendingAccountRecoveryQueueWhere,
+  getRecoveryActionBaseUrl,
   hashDeviceToken,
   hashEmailAddress,
   hashRecoveryRequestKey,
@@ -45,6 +46,18 @@ import {
 test("login ceremony diagnostics expose only fixed failure stages", () => {
   assert.equal(getLoginCeremonyFailureStage(new LoginCeremonyStartError("outbox-enqueue")), "outbox-enqueue");
   assert.equal(getLoginCeremonyFailureStage(new Error("private database detail")), undefined);
+});
+
+test("recovery action URLs bind to configured installed surface hosts", () => {
+  const hosts = { NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_HOSTNAME: "hub.example.test" };
+  assert.equal(getRecoveryActionBaseUrl("USER", { ...hosts, VIRKI_PORTAL_URL: "https://portal.example.test" })?.origin,
+    "https://portal.example.test");
+  assert.equal(getRecoveryActionBaseUrl("ADMIN", { ...hosts, VIRKI_HUB_URL: "https://hub.example.test" })?.origin,
+    "https://hub.example.test");
+  assert.equal(getRecoveryActionBaseUrl("ADMIN", { ...hosts, VIRKI_HUB_URL: "https://wrong.example.test" }), null);
+  assert.throws(() => getRecoveryActionBaseUrl("ADMIN", {
+    NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_URL: "https://hub.example.test"
+  }), /VIRKI_HUB_HOSTNAME is required in production/u);
 });
 
 test("session-bound TOTP enrollment refuses revoked sessions and rechecks expiry after success audit", async (context) => {

@@ -165,7 +165,7 @@ model PasskeyCredential {
   id               String    @id @default(cuid())
   userId           String
   credentialId     String    @unique
-  rpID             String    @default("portal.biel.dev.br")
+  rpID             String
   publicKey        Bytes
   counter          BigInt    @default(0)
   revision         Int       @default(0)

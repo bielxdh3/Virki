@@ -496,6 +496,38 @@ test("PR runtime smoke builds and supplies the exact-revision migrator fixture",
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
 });
 
+test("all production Docker builds and the disposable role fixture provide required surface hostnames", () => {
+  const normalized = workflow.replace(/\r\n/gu, "\n");
+  const validate = normalized.match(/\n {2}validate:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
+  const publisher = normalized.match(/\n {2}production-images:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
+  const validateBuilds = [...validate.matchAll(/^\s*(?:run:\s+)?docker build[^\n]*infra\/Dockerfile\.prod \.$/gmu)].map(([line]) => line);
+  assert.equal(validateBuilds.length, 2, "Validate must build both production and migrator images.");
+  for (const [name, value] of [
+    ["VIRKI_PUBLIC_SITE_HOSTNAME", "www.example.test"],
+    ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
+    ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ]) {
+    for (const build of validateBuilds) assert.ok(build.includes(`--build-arg ${name}=${value}`), `${name} must be explicit in every validation image build.`);
+  }
+
+  const roleFixture = readFileSync(path.join(repositoryRoot, "scripts", "database-role-isolation.test.mjs"), "utf8");
+  for (const [name, value] of [
+    ["VIRKI_PUBLIC_SITE_HOSTNAME", "www.example.test"],
+    ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
+    ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ]) {
+    assert.ok(roleFixture.includes(`"--build-arg", "${name}=${value}"`), `${name} must be supplied by the disposable role-test image build.`);
+  }
+
+  const buildStepStart = publisher.indexOf("- name: Build production and migrator images");
+  const buildStepEnd = publisher.indexOf("\n      - name:", buildStepStart + 1);
+  const buildStep = buildStepStart < 0 ? "" : publisher.slice(buildStepStart, buildStepEnd < 0 ? undefined : buildStepEnd);
+  for (const name of ["VIRKI_PUBLIC_SITE_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"]) {
+    assert.ok(buildStep.includes(`${name}: \${{ vars.${name} }}`), `${name} must come from the installation's repository variable for published images.`);
+    assert.ok(buildStep.includes(`--build-arg "${name}=$${name}"`), `${name} must reach both main-branch production image builds.`);
+  }
+});
+
 test("main production runtime smoke receives the migrator image built for its exact revision", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   const build = publisher.indexOf("name: Build production and migrator images");

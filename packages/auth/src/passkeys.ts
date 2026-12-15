@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { isIP } from "node:net";
 import { Prisma, prisma } from "@virki/database";
 import {
   generateAuthenticationOptions,
@@ -21,10 +20,8 @@ import {
 import { writeAuditLogInTransaction } from "./audit";
 import { assertSecurityElevationCurrentAfterWrite, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { consumeSecurityProofAttempt, decryptTotpSecret, lockActiveLoginAccountInTransaction, verifyTotpCode } from "./security";
+import { configuredPasskeyRPs, expectedConfiguredPasskeyRP } from "./surface-hostnames";
 
-const RP_ID = "portal.biel.dev.br";
-const ADMIN_RP_ID = "hub.biel.dev.br";
-const ORIGIN = `https://${RP_ID}`;
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const MAX_PASSKEYS = 20;
 const FAILURE = new Error("Passkey ceremony rejected.");
@@ -35,66 +32,38 @@ type PasskeyRole = "USER" | "ADMIN";
 
 type PasskeyRP = { rpID: string; origin: string };
 
-// A browser can use a parent-domain RP ID for a subdomain. Keep staging RP
-// scopes disjoint from both production RPs and from the other staging role.
-function overlappingPasskeyRPDomain(left: string, right: string): boolean {
-  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
-}
-
-// The staging opt-in deliberately does NOT follow arbitrary Host headers or
-// override production's original RPs. Both isolated staging names must be
-// explicitly provisioned and approved before this code can enable them.
-function isCanonicalStagingRPHostname(host: string | undefined): host is string {
-  if (!host || host.length > 253 ||
-      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u.test(host) ||
-      isIP(host) !== 0 || /^(?:[0-9]+\.){3}[0-9]+$/u.test(host) ||
-      host.split(".").some(label => label === "localhost" || label.startsWith("xn--")) ||
-      host === "biel.dev.br" || overlappingPasskeyRPDomain(host, RP_ID) ||
-      overlappingPasskeyRPDomain(host, ADMIN_RP_ID)) return false;
-  return true;
-}
-
 function effectivePasskeyRPs(env: Readonly<Record<string, string | undefined>>): Record<PasskeyRole, PasskeyRP> {
-  const optIn = env.VIRKI_STAGING_PASSKEY_RP_ENABLED;
-  if (optIn === undefined || optIn === "false") {
-    return {
-      USER: { rpID: RP_ID, origin: ORIGIN },
-      ADMIN: { rpID: ADMIN_RP_ID, origin: `https://${ADMIN_RP_ID}` }
-    };
+  return configuredPasskeyRPs(env);
+}
+
+function localTestRP(env: Readonly<Record<string, string | undefined>>, host: string | undefined, role: PasskeyRole): PasskeyRP | null {
+  if (env.NODE_ENV === "production" || env.VIRKI_PASSKEYS_LOCAL_TESTING !== "true") return null;
+  if (host === "localhost") return { rpID: "localhost", origin: "http://localhost:3001" };
+  const surface = role === "ADMIN" ? "hub" : "portal";
+  const localHostname = `${surface}.localhost`;
+  if (host === localHostname || (host === undefined && !env[role === "ADMIN" ? "VIRKI_HUB_HOSTNAME" : "VIRKI_PORTAL_HOSTNAME"])) {
+    return { rpID: localHostname, origin: `https://${localHostname}:3001` };
   }
-  if (optIn !== "true" || env.NODE_ENV !== "production" || env.VIRKI_HUB_PERIMETER_MODE !== "native") throw FAILURE;
-  const portal = env.VIRKI_PORTAL_HOSTNAME;
-  const hub = env.VIRKI_HUB_HOSTNAME;
-  if (!isCanonicalStagingRPHostname(portal) || !isCanonicalStagingRPHostname(hub) ||
-      overlappingPasskeyRPDomain(portal, hub)) throw FAILURE;
-  return {
-    USER: { rpID: portal, origin: `https://${portal}` },
-    ADMIN: { rpID: hub, origin: `https://${hub}` }
-  };
+  return null;
 }
 
 function requireAdminPasskeyFlag(role: PasskeyRole) {
   if (role === "ADMIN" && (process.env.VIRKI_PASSKEYS_ENABLED !== "true" || process.env.VIRKI_ADMIN_PASSKEYS_ENABLED !== "true")) throw FAILURE;
 }
 
-export function expectedPasskeyRP(env: Readonly<Record<string, string | undefined>> = process.env, host = RP_ID, role: PasskeyRole = "USER") {
-  const rps = effectivePasskeyRPs(env); // Invalid staging opt-ins must not fall back to production.
-  // Only for the TLS Playwright portal.localhost fixture; production never accepts this RP.
-  if (env.NODE_ENV !== "production" && env.VIRKI_PASSKEYS_LOCAL_TESTING === "true" && role === "USER" && host === "portal.localhost") {
-    return { rpID: "portal.localhost", origin: "https://portal.localhost:3001" };
-  }
-  if (env.NODE_ENV !== "production" && env.VIRKI_PASSKEYS_LOCAL_TESTING === "true" && role === "ADMIN" && host === "hub.localhost") {
-    return { rpID: "hub.localhost", origin: "https://hub.localhost:3001" };
-  }
-  if (env.NODE_ENV !== "production" && env.VIRKI_PASSKEYS_LOCAL_TESTING === "true" && host === "localhost") {
-    return { rpID: "localhost", origin: "http://localhost:3001" };
-  }
-  if (role === "ADMIN" && host === rps.ADMIN.rpID) return rps.ADMIN;
-  if (role === "USER" && host === rps.USER.rpID) return rps.USER;
-  throw FAILURE;
+export function expectedPasskeyRP(env: Readonly<Record<string, string | undefined>> = process.env, host?: string, role: PasskeyRole = "USER") {
+  const local = localTestRP(env, host, role);
+  if (local) return local;
+  return expectedConfiguredPasskeyRP(env, host, role, FAILURE);
 }
 
 export function passkeysEnabledForRequest(surface: string, host: string, env: Readonly<Record<string, string | undefined>> = process.env, role: PasskeyRole = "USER") {
+  if (localTestRP(env, host, role)) {
+    if (role === "ADMIN") return env.VIRKI_PASSKEYS_ENABLED === "true" && env.VIRKI_ADMIN_PASSKEYS_ENABLED === "true" &&
+      ((surface === "hub" && host === "hub.localhost") || (surface === "local" && host === "localhost"));
+    return env.VIRKI_PASSKEYS_ENABLED === "true" &&
+      ((surface === "portal" && host === "portal.localhost") || (surface === "local" && host === "localhost"));
+  }
   let rps: Record<PasskeyRole, PasskeyRP>;
   try { rps = effectivePasskeyRPs(env); } catch { return false; }
   if (role === "ADMIN") return env.VIRKI_PASSKEYS_ENABLED === "true" && env.VIRKI_ADMIN_PASSKEYS_ENABLED === "true" && (
@@ -262,7 +231,7 @@ async function requireAdminMfaEnrollmentSession(tx: Prisma.TransactionClient, us
       (user.totpFactor?.status === "ACTIVE" && user.totpFactor.confirmedAt) || activePasskeys !== 0) throw FAILURE;
 }
 
-export async function startPasskeyRegistration(userId: string, sessionId: string, password: string, token: string, host = RP_ID, totpCode = "", role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
+export async function startPasskeyRegistration(userId: string, sessionId: string, password: string, token: string, host?: string, totpCode = "", role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
   requireAdminPasskeyFlag(role);
   if (adminEnrollmentOnly && role !== "ADMIN") throw FAILURE;
   requireBrowserToken(token);
@@ -300,7 +269,7 @@ export async function startPasskeyRegistration(userId: string, sessionId: string
   return options;
 }
 
-export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: RegistrationResponseJSON, name: string, host = RP_ID, role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
+export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: RegistrationResponseJSON, name: string, host?: string, role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
   requireAdminPasskeyFlag(role);
   if (adminEnrollmentOnly && role !== "ADMIN") throw FAILURE;
   const safeName = validatePasskeyName(name);
@@ -340,7 +309,7 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
   });
 }
 
-export async function startPasskeyAuthentication(token: string, source: string, email?: string, host = RP_ID, password = "", role: PasskeyRole = "USER") {
+export async function startPasskeyAuthentication(token: string, source: string, email?: string, host?: string, password = "", role: PasskeyRole = "USER") {
   requireAdminPasskeyFlag(role);
   requireBrowserToken(token);
   if (source ? !isTrustedClientAddress(source) : process.env.NODE_ENV === "production") throw FAILURE;
@@ -376,7 +345,7 @@ export async function startPasskeyAuthentication(token: string, source: string, 
   return options;
 }
 
-export async function finishPasskeyAuthentication(token: string, response: AuthenticationResponseJSON, host = RP_ID, role: PasskeyRole = "USER") {
+export async function finishPasskeyAuthentication(token: string, response: AuthenticationResponseJSON, host?: string, role: PasskeyRole = "USER") {
   requireAdminPasskeyFlag(role);
   const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.get");
   if (!challenge || !/^[A-Za-z0-9_-]{8,1400}$/u.test(response?.id ?? "")) throw FAILURE;
@@ -420,12 +389,12 @@ export async function finishPasskeyAuthentication(token: string, response: Authe
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
-export async function listUserPasskeys(userId: string, role: PasskeyRole = "USER", host = role === "ADMIN" ? ADMIN_RP_ID : RP_ID) {
+export async function listUserPasskeys(userId: string, role: PasskeyRole = "USER", host?: string) {
   const { rpID } = expectedPasskeyRP(process.env, host, role);
   return prisma.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { id: true, name: true, createdAt: true, lastUsedAt: true, backupEligible: true, backupState: true }, orderBy: { createdAt: "desc" } });
 }
 
-export async function mutatePasskey(userId: string, sessionId: string, id: string, password: string, operation: "rename" | "revoke", name?: string, totpCode = "", role: PasskeyRole = "USER", host = role === "ADMIN" ? ADMIN_RP_ID : RP_ID) {
+export async function mutatePasskey(userId: string, sessionId: string, id: string, password: string, operation: "rename" | "revoke", name?: string, totpCode = "", role: PasskeyRole = "USER", host?: string) {
   requireAdminPasskeyFlag(role);
   const { rpID } = expectedPasskeyRP(process.env, host, role);
   if (!/^[A-Za-z0-9_-]{8,80}$/u.test(id)) throw FAILURE;
