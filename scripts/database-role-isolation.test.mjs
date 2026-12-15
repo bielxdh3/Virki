@@ -5,13 +5,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OwnedRoleDocker } from "./lib/role-fixture-docker.mjs";
-import { readConfiguredProductionDomains } from "./lib/production-domains.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const roleSetupPath = path.join(repositoryRoot, "infra", "postgres-init", "10-virki-database-roles.sh");
 const e2eRoleSetupPath = path.join(repositoryRoot, "scripts", "e2e", "20-virki-e2e-runtime-test-role.sh");
 const postgresImage = "postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3";
-const productionDomains = readConfiguredProductionDomains();
 const runtimeDeleteTableNames = [
   "AccountRecoveryRequest", "AdministrativeRecoveryCode", "DeviceChallenge", "LoginRateLimit",
   "OidcArtifact", "PasskeyChallenge", "ProjectConnection", "RecoveryCode", "RecoveryEmailRebind",
@@ -606,9 +604,9 @@ function buildMigrationRunner(testRunId) {
     "buildx", "build", "--load", "--platform", "linux/amd64", "--progress", "plain",
     "--file", "infra/Dockerfile.prod", "--target", "migrator",
     "--build-arg", `VIRKI_BUILD_REVISION=${revision}`,
-    "--build-arg", `VIRKI_PUBLIC_SITE_HOSTNAME=${productionDomains.publicSite}`,
-    "--build-arg", `VIRKI_PORTAL_HOSTNAME=${productionDomains.portal}`,
-    "--build-arg", `VIRKI_HUB_HOSTNAME=${productionDomains.hub}`,
+    "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test",
+    "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
+    "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
     "--label", `virki.role-test.run=${testRunId}`,
     "--tag", image, "."
   ], "build disposable Prisma migration runner", { timeout: 20 * 60 * 1000, maxBuffer: 30 * 1024 * 1024 });

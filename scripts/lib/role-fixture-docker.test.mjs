@@ -342,10 +342,19 @@ test("rejects unpinned migration build, unsafe privileges, and missing Buildx pu
 const roleImageBuild = ["buildx", "build", "--load", "--platform", "linux/amd64",
   "--progress", "plain", "--file", "infra/Dockerfile.prod", "--target", "migrator",
   "--build-arg", `VIRKI_BUILD_REVISION=${"f".repeat(40)}`,
-  "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=public.example.test",
+  "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test",
   "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
   "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
   "--label", `virki.role-test.run=${runId}`, "--tag", `virki-role-test-migrator:${runId}`, "."];
+
+test("migration image builds require the reserved validation surface hosts", () => {
+  for (const index of [14, 16, 18]) {
+    const unsafe = [...roleImageBuild];
+    unsafe[index] = unsafe[index].replace("example.test", "biel.dev.br");
+    const fake = mockGuard();
+    assert.throws(() => fake.guard.call(unsafe), /unreviewed Docker arguments/u);
+  }
+});
 
 test("RED→GREEN: Windows Buildx executes only signed ProgramFiles binary with fresh private config and pinned default builder", () => {
   const hostile = mkdtempSync(path.join(os.tmpdir(), "virki-hostile-buildx-"));

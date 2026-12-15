@@ -13,6 +13,11 @@ const RUN_LABEL = "virki.role-test.run";
 const FIXTURE_LABEL = "virki.role-test.fixture";
 const KIND_LABEL = "virki.role-test.kind";
 const POSTGRES = "postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3";
+const ROLE_IMAGE_BUILD_HOST_ARGS = [
+  "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test",
+  "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
+  "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
+];
 // Docker Desktop's plugin actually executed by docker.exe on this Windows host.
 // Verify this exact installation path rather than a different signed copy in
 // resources/cli-plugins (which Docker's plugin search does not select here).
@@ -74,7 +79,8 @@ function roleMigrationBuildArgs(args) {
   if (!/^VIRKI_BUILD_REVISION=[a-f0-9]{40}$/u.test(revision) ||
       !publicHostname || !HOSTNAME.test(publicHostname) ||
       !portalHostname || !HOSTNAME.test(portalHostname) || !hubHostname || !HOSTNAME.test(hubHostname) ||
-      new Set([publicHostname, portalHostname, hubHostname].map((hostname) => hostname.toLowerCase())).size !== 3) return null;
+      new Set([publicHostname, portalHostname, hubHostname].map((hostname) => hostname.toLowerCase())).size !== 3 ||
+      !identicalArgs(args.slice(13, 19), ROLE_IMAGE_BUILD_HOST_ARGS)) return null;
   return values;
 }
 
@@ -783,6 +789,7 @@ export class OwnedRoleDocker {
         argument(args, "--target") !== "migrator" ||
         args.length !== 24 || !buildArgs || args.at(-1) !== "." ||
         !/^virki-role-test-migrator:[a-f0-9]{24}$/u.test(argument(args, "--tag") ?? "") ||
+        !identicalArgs(args.slice(13, 19), ROLE_IMAGE_BUILD_HOST_ARGS) ||
         !args.includes("--label") || args[args.indexOf("--label") + 1] !== `${RUN_LABEL}=${this.runId}`) {
         throw Error("Role fixture rejected unexpected migration image build.");
       }

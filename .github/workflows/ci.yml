@@ -496,9 +496,6 @@ jobs:
           # Hosted runner policy opts in to local disposable Docker only; the
           # runner environment and daemon identity are not cryptographic proof.
           VIRKI_ROLE_FIXTURE_LINUX_CI: ${{ runner.environment == 'github-hosted' && runner.os == 'Linux' && needs.identity.outputs.is_canonical_repository == 'true' && '1' || '0' }}
-          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
-          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
-          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
         run: npm run test:database:roles
 
       - name: Validate database backup and restore
@@ -515,19 +512,11 @@ jobs:
 
       - name: Build production Docker image
         if: github.event_name == 'pull_request'
-        env:
-          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
-          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
-          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
-        run: docker build --build-arg "VIRKI_BUILD_REVISION=${{ github.sha }}" --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test --build-arg VIRKI_PORTAL_HOSTNAME=portal.example.test --build-arg VIRKI_HUB_HOSTNAME=hub.example.test --tag virki-production-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Build production migrator image for runtime smoke
         if: github.event_name == 'pull_request'
-        env:
-          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
-          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
-          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
-        run: docker build --build-arg "VIRKI_BUILD_REVISION=${{ github.sha }}" --build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=$VIRKI_PUBLIC_SITE_HOSTNAME" --build-arg "VIRKI_PORTAL_HOSTNAME=$VIRKI_PORTAL_HOSTNAME" --build-arg "VIRKI_HUB_HOSTNAME=$VIRKI_HUB_HOSTNAME" --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
+        run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test --build-arg VIRKI_PORTAL_HOSTNAME=portal.example.test --build-arg VIRKI_HUB_HOSTNAME=hub.example.test --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
       - name: Verify production Docker revision label
         if: github.event_name == 'pull_request'

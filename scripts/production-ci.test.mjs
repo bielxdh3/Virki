@@ -515,29 +515,51 @@ test("PR runtime smoke builds and supplies the exact-revision migrator fixture",
   assert.ok(runtimeBuild >= 0 && build > runtimeBuild && smoke > build,
     "the PR validation job must build both production images before running the production runtime smoke");
   const runtimeBuildStep = workflow.slice(runtimeBuild, build);
-  assert.match(runtimeBuildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
-  assert.match(runtimeBuildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"/u);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www\.example\.test/u);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_PORTAL_HOSTNAME=portal\.example\.test/u);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_HUB_HOSTNAME=hub\.example\.test/u);
   const buildStep = workflow.slice(build, smoke);
   assert.match(buildStep, /if: github\.event_name == 'pull_request'/u);
-  assert.match(buildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
-  assert.match(buildStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
-  assert.match(buildStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+  assert.match(buildStep, /--build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www\.example\.test/u);
+  assert.match(buildStep, /--build-arg VIRKI_PORTAL_HOSTNAME=portal\.example\.test/u);
+  assert.match(buildStep, /--build-arg VIRKI_HUB_HOSTNAME=hub\.example\.test/u);
   assert.match(buildStep, /--target migrator --tag virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
-  assert.match(buildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
   const nextStep = workflow.indexOf("\n      - name:", smoke + 1);
   const smokeStep = workflow.slice(smoke, nextStep < 0 ? undefined : nextStep);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
 });
 
-test("isolated PostgreSQL role fixtures receive the required configured production build hosts", () => {
-  const start = workflow.indexOf("- name: Test isolated PostgreSQL role separation");
-  assert.ok(start >= 0);
-  const end = workflow.indexOf("\n      - name:", start + 1);
-  const step = workflow.slice(start, end < 0 ? undefined : end);
-  assert.match(step, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
-  assert.match(step, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
-  assert.match(step, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+test("all production Docker builds and the disposable role fixture provide required surface hostnames", () => {
+  const normalized = workflow.replace(/\r\n/gu, "\n");
+  const validate = normalized.match(/\n {2}validate:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
+  const publisher = normalized.match(/\n {2}production-images:\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\n|$)/u)?.[1] ?? "";
+  const validateBuilds = [...validate.matchAll(/^\s*(?:run:\s+)?docker build[^\n]*infra\/Dockerfile\.prod \.$/gmu)].map(([line]) => line);
+  assert.equal(validateBuilds.length, 2, "Validate must build both production and migrator images.");
+  for (const [name, value] of [
+    ["VIRKI_PUBLIC_SITE_HOSTNAME", "www.example.test"],
+    ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
+    ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ]) {
+    for (const build of validateBuilds) assert.ok(build.includes(`--build-arg ${name}=${value}`), `${name} must be explicit in every validation image build.`);
+  }
+
+  const roleFixture = readFileSync(path.join(repositoryRoot, "scripts", "database-role-isolation.test.mjs"), "utf8");
+  for (const [name, value] of [
+    ["VIRKI_PUBLIC_SITE_HOSTNAME", "www.example.test"],
+    ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
+    ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
+  ]) {
+    assert.ok(roleFixture.includes(`"--build-arg", "${name}=${value}"`), `${name} must be supplied by the disposable role-test image build.`);
+  }
+
+  const buildStepStart = publisher.indexOf("- name: Build production and migrator images");
+  const buildStepEnd = publisher.indexOf("\n      - name:", buildStepStart + 1);
+  const buildStep = buildStepStart < 0 ? "" : publisher.slice(buildStepStart, buildStepEnd < 0 ? undefined : buildStepEnd);
+  for (const name of ["VIRKI_PUBLIC_SITE_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"]) {
+    assert.ok(buildStep.includes(`${name}: \${{ vars.${name} }}`), `${name} must come from the installation's repository variable for published images.`);
+    assert.ok(buildStep.includes(`--build-arg "${name}=$${name}"`), `${name} must reach both main-branch production image builds.`);
+  }
 });
 
 test("main production runtime smoke receives the migrator image built for its exact revision", () => {

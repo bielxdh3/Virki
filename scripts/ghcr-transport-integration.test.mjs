@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const source = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+const identityCli = readFileSync(new URL("./repository-identity-cli.mjs", import.meta.url)).toString("base64");
+const identityModule = readFileSync(new URL("./lib/repository-identity.mjs", import.meta.url)).toString("base64");
 const start = source.indexOf("verify_image_manifest() {");
 const end = source.indexOf("\ncompose_args() {", start);
 assert.ok(start >= 0 && end > start, "The test must exercise actual production image transport functions.");
@@ -25,6 +27,10 @@ revision=${sha}
 image_id=0123456789abcdef01234567
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
+source_dir="$root/source"
+mkdir -p "$source_dir/scripts/lib"
+printf '%s' '${identityCli}' | base64 -d > "$source_dir/scripts/repository-identity-cli.mjs"
+printf '%s' '${identityModule}' | base64 -d > "$source_dir/scripts/lib/repository-identity.mjs"
 temp_dir="$root/.deploy-tmp"
 mkdir -m 700 -- "$temp_dir"
 printf 'fake-disposable-test-token' > "$root/.ghcr-read-token"
