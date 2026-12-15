@@ -8,6 +8,7 @@ import "./production-migration-guard.test.mjs";
 import { fileURLToPath } from "node:url";
 import { deployProduction } from "./deploy-production.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
+import { createDeployDiagnostic, formatDeployFailure } from "./lib/production-diagnostics.mjs";
 import { DOCKER_SCRIPT, runAcceptedProductionPreflight, runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
@@ -436,6 +437,55 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
     assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|saved_before_disposal=1/u);
     assert.ok(result.stdout.indexOf("saved_before_disposal=1") < result.stdout.indexOf("simulated_runner_disposal"));
     assert.doesNotMatch(`${result.stdout}${result.stderr}`, /sentinel-migrator-secret/u);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("formatted migrator diagnostics redact complete and truncated private-key blocks", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-pem-log-"));
+  const begin = ["-----", "BEGIN ", "PRIVATE KEY", "-----"].join("");
+  const end = ["-----", "END ", "PRIVATE KEY", "-----"].join("");
+  const bodySecret = "synthetic-private-key-body-sentinel";
+  const completeSafeLine = "safe-after-complete-key-sentinel";
+  const truncatedTail = "synthetic-truncated-private-key-tail-sentinel";
+
+  try {
+    assert.ok(captureStart >= 0 && captureEnd > captureStart);
+    for (const truncated of [false, true]) {
+      const inputLines = truncated
+        ? ["safe-before-key-sentinel", begin, bodySecret, truncatedTail]
+        : ["safe-before-key-sentinel", begin, bodySecret, end, completeSafeLine];
+      const emitInput = inputLines.map((line) => `printf '%s\\n' '${line}'`).join("\n");
+      const runner = [
+        "set -Eeuo pipefail",
+        `output_file='${path.join(temporary, truncated ? "truncated.log" : "complete.log")}'`,
+        serverScript.slice(captureStart, captureEnd),
+        `{ ${emitInput}; } | capture_sanitized_migrator_log "$output_file"`,
+        "printf '%s\\n' 'VIRKI_REMOTE_DEPLOY_STARTED=1'",
+        "printf '%s\\n' 'VIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=71'",
+        "while IFS= read -r line || [[ -n \"$line\" ]]; do printf 'VIRKI_MIGRATOR_LOG|%s\\n' \"$line\"; done < \"$output_file\"",
+        "exit 71",
+      ].join("\n");
+      const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+      assert.equal(result.status, 71, result.stderr);
+      const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
+      const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
+
+      assert.match(formatted, /REDACTED sensitive migrator output/u);
+      assert.doesNotMatch(formatted, /synthetic-private-key-body-sentinel/u);
+      assert.doesNotMatch(formatted, /synthetic-truncated-private-key-tail-sentinel/u);
+      assert.ok(!formatted.includes(begin), "the PEM opening line must be removed from formatted output");
+      assert.ok(!formatted.includes(end), "the PEM ending line must also be removed from formatted output");
+      assert.match(formatted, /safe-before-key-sentinel/u);
+      if (truncated) {
+        assert.match(formatted, /primary status=71/u);
+      } else {
+        assert.match(formatted, /safe-after-complete-key-sentinel/u, "safe output after END must remain available");
+      }
+    }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

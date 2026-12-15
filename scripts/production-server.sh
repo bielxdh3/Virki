@@ -75,6 +75,9 @@ readonly migration_directory='packages/database/prisma/migrations'
 readonly transition_migration_name='20260922090000_total_identity_security_rebaseline'
 readonly migration_status_args=(--profile migration run --rm --no-deps migrate npm run prisma:migrate:status --workspace @virki/database)
 readonly application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)
+# One-time prepared recovery is authorized only for this verified incident target.
+readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'
+readonly prepared_recovery_backup_name='virki-20261215-015329-9c328c.dump.enc'
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
@@ -1973,16 +1976,20 @@ verify_first_install_recovery_backups() {
   fi
 }
 
-# Owner-authorized recovery for an accepted stopped release. The streamed tool
-# SHA and the staged release SHA are independent; the latter must match source
-# markers and the PREPARED checkpoint before any production role change.
+# One-time, owner-authorized recovery for the exact accepted stopped release
+# and original backup above. The staged release must match the checkpoint
+# before any production role change; this is not a generic PREPARED bypass.
 assert_prepared_recovery_target() {
   read_migration_guard
   [[ "$migration_guard_phase" == PREPARED ]] || fail 'Prepared recovery applies only to a PREPARED checkpoint.'
-  [[ "$migration_guard_revision" == "$revision" ]] || fail 'Prepared recovery revision does not match the accepted release.'
-  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+  [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared recovery revision does not match the pinned accepted release.'
+  [[ "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
+    fail 'PREPARED checkpoint revision does not match the pinned accepted release.'
+  [[ "$migration_guard_backup_name" == "$prepared_recovery_backup_name" &&
+    "$migration_guard_origin_name" == "$prepared_recovery_backup_name" &&
+    "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
     "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
-    fail 'PREPARED checkpoint backup identity does not match its immutable original.'
+    fail 'PREPARED checkpoint backup identity does not match the pinned original.'
   assert_original_migration_backup
   assert_backup_verified
   grep -Fxq "backup_name=$migration_guard_backup_name" "$verification_path" &&
@@ -1998,8 +2005,14 @@ assert_prepared_recovery_target() {
 
 assert_prepared_recovery_verified() {
   read_migration_guard
-  [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] ||
+  [[ "$revision" == "$prepared_recovery_revision" && "$migration_guard_phase" == VERIFIED &&
+    "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
     fail 'Prepared recovery checkpoint is not VERIFIED for the accepted release.'
+  [[ "$migration_guard_backup_name" == "$prepared_recovery_backup_name" &&
+    "$migration_guard_origin_name" == "$prepared_recovery_backup_name" &&
+    "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+    "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
+    fail 'VERIFIED prepared recovery backup identity does not match the pinned original.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
   local running service
   running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
@@ -2143,12 +2156,19 @@ run_migration_status() {
 capture_sanitized_migrator_log() {
   local output_file=$1
   LC_ALL=C awk -v output_file="$output_file" -v max_bytes=4096 '
+    function is_private_key_begin(line, lower) {
+      lower = tolower(line)
+      return lower ~ /-----begin .*private key-----/
+    }
+    function is_private_key_end(line, lower) {
+      lower = tolower(line)
+      return lower ~ /-----end .*private key-----/
+    }
     function contains_sensitive_value(line, lower) {
       lower = tolower(line)
       return lower ~ /(password|passwd|token|secret|authorization|cookie|access[_-]?key|api[_-]?key|private[_-]?key|credential|database[_-]?(url|uri)|dsn)[[:alnum:]_.-]*[[:space:]]*[:=]/ ||
         lower ~ /:\/\/[^\/:[:space:]@]+:[^\/:[:space:]@]+@/ ||
         lower ~ /bearer[[:space:]]+[a-z0-9._~+\/=-]+/ ||
-        lower ~ /-----begin .*private key-----/ ||
         lower ~ /eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+/
     }
     BEGIN {
@@ -2159,7 +2179,13 @@ capture_sanitized_migrator_log() {
       line = $0
       gsub(/\033\[[0-9;]*[A-Za-z]/, "", line)
       gsub(/[[:cntrl:]]/, " ", line)
-      if (contains_sensitive_value(line)) line = "[REDACTED sensitive migrator output]"
+      if (private_key_block) {
+        if (is_private_key_end(line)) private_key_block = 0
+        line = "[REDACTED sensitive migrator output]"
+      } else if (is_private_key_begin(line)) {
+        if (!is_private_key_end(line)) private_key_block = 1
+        line = "[REDACTED sensitive migrator output]"
+      } else if (contains_sensitive_value(line)) line = "[REDACTED sensitive migrator output]"
       record = line "\n"
       remaining = payload_limit - written
       if (remaining > 0) {
