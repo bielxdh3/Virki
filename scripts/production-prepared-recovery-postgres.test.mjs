@@ -357,7 +357,8 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       const redactFixtureCredentials = (value) => Object.values(credentials)
         .reduce((text, secret) => text.replaceAll(secret, "[redacted]"), value);
       const stateText = state.status === 0 ? state.stdout.trim() : state.stderr.trim();
-      const logText = startupLogs.status === 0 ? startupLogs.stdout.trim() : startupLogs.stderr.trim();
+      const logText = [startupLogs.stdout, startupLogs.stderr]
+        .map((stream) => stream.trim()).filter(Boolean).join("\n");
       const diagnostic = redactFixtureCredentials([
         "health=" + healthStatus,
         "state=" + stateText,
