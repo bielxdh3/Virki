@@ -373,7 +373,26 @@ test("backup verification isolates its EXIT cleanup trap from the production mai
   const backup = serverScript.slice(serverScript.indexOf("create_verified_backup() {"), serverScript.indexOf("\nrun_first_install_recovery_clone_migrations() {"));
   assert.match(backup, /create_verified_backup\(\) \{\n(?:[ ]{2}#[^\n]*\n)*[ ]{2}\(\n/u);
   assert.match(backup, /trap - EXIT[\s\S]*?\n[ ]{2}\)\n\}/u);
-  assert.match(serverScript, /[ ]{2}deploy\)\n[\s\S]*?maintenance_on\n[ ]{4}create_verified_backup\n[ ]{4}apply_production_migrations/u);
+  assert.match(serverScript, /[ ]{2}deploy\)\n[\s\S]*?deploy_diagnostic_phase=maintenance\n[ ]{4}maintenance_on\n[ ]{4}deploy_diagnostic_phase=backup\n[ ]{4}create_verified_backup\n[ ]{4}apply_production_migrations/u);
+});
+
+test("normal deploy preserves bounded sanitized migrator output before auto-removal", () => {
+  const logStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  assert.ok(logStart >= 0, "deploy needs a dedicated migrator log capture helper");
+  const logEnd = serverScript.indexOf("\napply_production_migrations() {", logStart);
+  const logging = serverScript.slice(logStart, logEnd);
+  const deployStart = serverScript.indexOf("\n  deploy)\n");
+  const deployEnd = serverScript.indexOf("\n  start)", deployStart);
+  const deploy = serverScript.slice(deployStart, deployEnd);
+
+  assert.match(logging, /max_bytes=4096/u);
+  assert.match(logging, /contains_sensitive_value/u);
+  assert.match(logging, /chmod 600[\s\S]*?trap 'rm -f -- "\$deploy_migrator_log_path"; stop_routed_services' EXIT/u);
+  assert.match(logging, /compose --profile migration run --rm --no-deps migrate 2>&1 \| capture_sanitized_migrator_log/u);
+  assert.match(logging, /PIPESTATUS[\s\S]*?if \(\(migration_status != 0\)\)[\s\S]*?VIRKI_MIGRATOR_LOG\|/u);
+  assert.match(deploy, /maintenance_on[\s\S]*?create_verified_backup[\s\S]*?apply_production_migrations[\s\S]*?resume_services true/u);
+  assert.match(deploy, /deploy_diagnostic_phase=service_resume/u);
+  assert.match(serverScript, /VIRKI_DEPLOY_DIAGNOSTIC phase=%s primary_status=%s/u);
 });
 
 test("first install tolerates its own staged revision without allowing unrelated releases", () => {
@@ -1185,14 +1204,19 @@ test("production migration reconciles only exact baseline histories and verifies
   const applyStart = serverScript.indexOf("apply_production_migrations() {");
   const applyEnd = serverScript.indexOf("\nassert_no_maintenance()", applyStart);
   const apply = serverScript.slice(applyStart, applyEnd);
+  const loggedMigrator = serverScript.slice(
+    serverScript.indexOf("run_logged_production_migrator() {"),
+    serverScript.indexOf("\napply_production_migrations() {", serverScript.indexOf("run_logged_production_migrator() {")),
+  );
   assert.ok(apply.indexOf("assert_backup_verified") < apply.indexOf("normalize_migration_history"));
   assert.ok(apply.indexOf("assert_backup_verified") < apply.indexOf("compose up --detach --force-recreate postgres"));
   assert.ok(apply.indexOf("compose up --detach --force-recreate postgres") < apply.indexOf("pg_isready"));
   assert.ok(apply.indexOf("pg_isready") < apply.indexOf("10-virki-database-roles.sh"));
-  assert.ok(apply.indexOf("10-virki-database-roles.sh") < apply.indexOf("compose --profile migration run --rm --no-deps migrate"));
+  assert.ok(apply.indexOf("10-virki-database-roles.sh") < apply.indexOf("run_logged_production_migrator"));
   assert.doesNotMatch(apply, /compose (?:down|rm)[\s\S]*?postgres|--volumes/u);
-  assert.ok(apply.indexOf("normalize_migration_history") < apply.indexOf("compose --profile migration run --rm --no-deps migrate"));
-  assert.ok(apply.indexOf("compose --profile migration run --rm --no-deps migrate") < apply.indexOf("run_migration_status"));
+  assert.ok(apply.indexOf("normalize_migration_history") < apply.indexOf("run_logged_production_migrator"));
+  assert.ok(loggedMigrator.includes("compose --profile migration run --rm --no-deps migrate"));
+  assert.ok(apply.indexOf("run_logged_production_migrator") < apply.indexOf("run_migration_status"));
   assert.ok(apply.indexOf("run_migration_status") < apply.indexOf("verify_migration_schema"));
   assert.ok(apply.indexOf("verify_migration_schema") < apply.indexOf("verify_first_install_role_contract"));
   assert.match(history, /run_migration_prisma .* verify-schema/u);
@@ -1567,9 +1591,74 @@ test("first-install uses the exact-SHA CI GHCR provenance and invokes only the g
   assert.equal(existsSync(path.dirname(imageArchivePath)), false);
 });
 
-test("failed transfers and remote deploys invoke cleanup for only their unique staging paths", async (suite) => {
-  for (const failureStage of ["image-transfer", "remote-deploy"]) {
-    await suite.test(failureStage, async () => {
+test("failed deploy commands preserve bounded diagnostics and separate cleanup status", async (suite) => {
+  const failures = [
+    {
+      name: "image transfer",
+      stage: "image-transfer",
+      primaryStatus: 1,
+      cleanupStatus: 0,
+      phase: "image_transfer",
+      failureKind: "command",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "remote migrator",
+      stage: "remote-deploy",
+      primaryStatus: 23,
+      cleanupStatus: 0,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "staging cleanup failure",
+      stage: "cleanup-failure",
+      primaryStatus: 23,
+      cleanupStatus: 7,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "remote",
+    },
+    {
+      name: "SSH spawn failure without an exit code",
+      stage: "ssh-spawn",
+      primaryStatus: null,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "spawn",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "SSH ended without an exit code",
+      stage: "ssh-no-exit",
+      primaryStatus: null,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "no_exit",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "SSH transport failure before the remote script starts",
+      stage: "ssh-transport",
+      primaryStatus: 255,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "transport",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "remote command exit 255 after the start marker is a remote failure",
+      stage: "remote-255",
+      primaryStatus: 255,
+      cleanupStatus: 0,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+    },
+  ];
+  for (const failure of failures) {
+    await suite.test(failure.name, async () => {
       let archivePath;
       let imageArchivePath;
       let archiveId;
@@ -1611,25 +1700,70 @@ test("failed transfers and remote deploys invoke cleanup for only their unique s
             }
             assert.equal(args.at(-2), imageArchivePath);
             assert.match(args.at(-1), new RegExp(`images-${revision}-${archiveId}\\.manifest$`, "u"));
-            return { status: failureStage === "image-transfer" ? 1 : 0, stdout: "" };
+            return failure.stage === "image-transfer"
+              ? { status: 1, stdout: "", stderr: "RAW_IMAGE_STDERR_SECRET=do-not-print" }
+              : { status: 0, stdout: "", stderr: "" };
           }
           if (command === "ssh") {
             const remoteCommand = args.at(-1);
             if (remoteCommand.startsWith("bash -s -- cleanup-deploy-staging ")) {
               assert.equal(remoteCommand, `bash -s -- cleanup-deploy-staging ${config.root} ${revision} ${archiveId}`);
               assert.ok(options.input.includes("cleanup_deploy_staging"));
-              return { status: 0, stdout: "staging removed\n" };
+              return { status: failure.cleanupStatus, stdout: "staging removed\n", stderr: "RAW_CLEANUP_STDERR_SECRET=do-not-print" };
             }
-            assert.equal(failureStage, "remote-deploy");
+            assert.notEqual(failure.stage, "image-transfer");
             assert.ok(remoteCommand.startsWith(`bash -s -- deploy ${config.root} ${revision} `));
-            return { status: 1, stdout: "" };
+            if (failure.stage === "ssh-spawn") {
+              return { status: null, spawnErrorCode: "ENOENT", stdout: "", stderr: "RAW_SPAWN_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "ssh-no-exit") {
+              return { status: null, signal: "SIGTERM", stdout: "", stderr: "RAW_NO_EXIT_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "ssh-transport") {
+              return { status: 255, stdout: "", stderr: "ssh: connect timeout RAW_TRANSPORT_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "remote-255") {
+              return {
+                status: 255,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=255\n",
+                stderr: "RAW_REMOTE_255_STDERR_SECRET=do-not-print",
+              };
+            }
+            const databaseUrl = ["postgresql://migrator", "sentinel-url-secret@postgres/virki"].join(":");
+            const migratorLog = `VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=private_path primary_status=9\nVIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=23\nVIRKI_MIGRATOR_LOG|{"password":"sentinel-stdout-secret"}\nVIRKI_MIGRATOR_LOG|${databaseUrl}\nVIRKI_MIGRATOR_LOG|safe stdout diagnostic\nVIRKI_MIGRATOR_LOG|${"x".repeat(12000)}\n`;
+            return {
+              status: 23,
+              stdout: migratorLog,
+              stderr: "VIRKI_MIGRATOR_LOG|{\"token\":\"sentinel-stderr-secret\"}\nRAW_REMOTE_STDERR_SECRET=do-not-print\n",
+            };
           }
           assert.fail(`Unexpected command: ${command}`);
         },
-      }), /Production command failed/u);
+      }), (error) => {
+        assert.equal(error.diagnostic?.phase, failure.phase);
+        assert.equal(error.diagnostic?.primaryStatus, failure.primaryStatus);
+        assert.equal(error.diagnostic?.cleanupStatus, failure.cleanupStatus);
+        assert.equal(error.diagnostic?.failureKind, failure.failureKind);
+        assert.equal(error.diagnostic?.cleanupFailureKind, failure.cleanupFailureKind);
+        assert.ok(Buffer.byteLength(error.diagnostic?.log ?? "") <= 4096);
+        assert.match(error.message, /primary status/u);
+        assert.match(error.message, /cleanup status/u);
+        assert.doesNotMatch(error.message, /sentinel|RAW_.*SECRET|do-not-print/iu);
+        assert.doesNotMatch(error.diagnostic?.log ?? "", /sentinel|RAW_.*SECRET|do-not-print/iu);
+        if (failure.stage === "ssh-spawn") assert.match(error.message, /ENOENT/u);
+        if (failure.stage === "ssh-no-exit") assert.match(error.message, /SIGTERM/u);
+        if (failure.stage === "image-transfer") {
+          assert.match(error.message, /Exact-revision production image transfer failed\./u);
+        }
+        if (failure.stage === "remote-deploy" || failure.stage === "cleanup-failure") {
+          assert.match(error.diagnostic?.log ?? "", /safe stdout diagnostic/u);
+        }
+        if (failure.stage === "cleanup-failure") assert.match(error.message, /cleanup failed/u);
+        return true;
+      });
       const sshCalls = calls.filter((call) => call.command === "ssh");
       assert.equal(sshCalls.at(-1).args.at(-1), `bash -s -- cleanup-deploy-staging ${config.root} ${revision} ${archiveId}`);
-      assert.equal(sshCalls.length, failureStage === "image-transfer" ? 1 : 2);
+      assert.equal(sshCalls.length, failure.stage === "image-transfer" ? 1 : 2);
       assert.equal(existsSync(path.dirname(archivePath)), false);
       assert.equal(existsSync(path.dirname(imageArchivePath)), false);
     });
@@ -1723,7 +1857,7 @@ test("a failed exact-revision secret scan blocks preflight and transfer", async 
       productionContact = true;
       return { status: 1, stdout: "" };
     },
-  }), /Production command failed/u);
+  }), /Accepted production source failed the secret scan\./u);
   assert.equal(productionContact, false);
 });
 
