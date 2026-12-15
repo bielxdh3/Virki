@@ -170,7 +170,8 @@ function shellHarness() {
     'source_dir="$VIRKI_PREPARED_ACCEPTED_SOURCE"',
     'revision="$VIRKI_PREPARED_REVISION"',
     'backup_dir="$root/backups"',
-    'backup_key_path="$root/synthetic-backup.key"',
+    'backup_key_dir="$VIRKI_FIXTURE_BACKUP_KEY_DIR"',
+    'backup_key_path="$backup_key_dir/synthetic-backup.key"',
     'verification_path="$root/.virki-migration-verification"',
     'migration_guard_path="$root/.virki-migration-integrity-guard"',
     'maintenance_path="$root/.virki-maintenance"',
@@ -225,7 +226,12 @@ function shellHarness() {
 }
 
 test("disposable prepared-recovery shell harness parses", { skip: process.platform !== "linux" ? "requires Bash" : false }, () => {
-  const result = spawnSync("bash", ["-n"], { input: shellHarness(), encoding: "utf8", timeout: 5_000 });
+  const harness = shellHarness();
+  assert.match(harness, /^backup_key_dir="\$VIRKI_FIXTURE_BACKUP_KEY_DIR"$/mu,
+    "the shell fixture must provide the isolated backup-key custody directory");
+  assert.match(harness, /^backup_key_path="\$backup_key_dir\/synthetic-backup\.key"$/mu,
+    "the shell fixture key path must be rooted in its isolated custody directory");
+  const result = spawnSync("bash", ["-n"], { input: harness, encoding: "utf8", timeout: 5_000 });
   assert.equal(result.error, undefined, "Bash syntax check could not start");
   assert.equal(result.status, 0, "disposable prepared-recovery shell harness has invalid syntax");
 });
@@ -282,6 +288,7 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
   chmodSync(backups, 0o700);
   process.env.VIRKI_PREPARED_DOCKER_CONFIG = dockerConfig;
   const createdEnvFiles = [];
+  let backupKeyDirectory;
   let imageBuildAttempted = false;
   let fixtureFailure;
   const randomHex = () => randomBytes(32).toString("hex");
@@ -301,6 +308,9 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
   };
 
   try {
+    backupKeyDirectory = mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), "virki-prepared-backup-key-" + owner + "-"));
+    chmodSync(backupKeyDirectory, 0o700);
+    assert.ok(!backupKeyDirectory.startsWith(temporaryRoot + path.sep), "synthetic backup key custody must be outside the fixture state root");
     for (const envFile of [".env.oidc", ".env.oidc-data"]) {
       const filePath = path.join(acceptedSource, envFile);
       writePrivateFile(filePath, "");
@@ -419,7 +429,7 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       "--format=custom", "--no-owner", "--no-privileges",
     ], { binary: true }));
     const encryptionKey = randomBytes(32);
-    const keyPath = path.join(temporaryRoot, "synthetic-backup.key");
+    const keyPath = path.join(backupKeyDirectory, "synthetic-backup.key");
     writePrivateFile(keyPath, encryptionKey);
     const encrypted = run(process.execPath, [path.join(acceptedSource, "scripts", "backup-encryption.mjs"), "encrypt", keyPath], {
       input: pgDump, binary: true, timeout: 120_000,
@@ -443,6 +453,7 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       timeout: 15 * 60 * 1000,
       env: {
         VIRKI_FIXTURE_ROOT: temporaryRoot,
+        VIRKI_FIXTURE_BACKUP_KEY_DIR: backupKeyDirectory,
         VIRKI_PREPARED_ACCEPTED_SOURCE: acceptedSource,
         VIRKI_PREPARED_REVISION: acceptedRevision,
         VIRKI_PREPARED_BACKUP_NAME: acceptedBackupName,
@@ -503,6 +514,14 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       rmSync(envFile, { force: false });
     } catch {
       cleanupFailures.push("task-owned synthetic Compose environment cleanup failed");
+    }
+  }
+  if (backupKeyDirectory) {
+    try {
+      rmSync(backupKeyDirectory, { recursive: true, force: false });
+      assert.equal(existsSync(backupKeyDirectory), false, "task-owned backup key custody directory remains after cleanup");
+    } catch {
+      cleanupFailures.push("task-owned backup key custody cleanup failed");
     }
   }
   try {
