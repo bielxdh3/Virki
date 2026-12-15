@@ -504,7 +504,7 @@ jobs:
 
       - name: Checkout accepted prepared recovery release
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 211 && github.event.pull_request.head.ref == 'bielxdh3/incident-prepared-resume-1215' && runner.environment == 'github-hosted' && runner.os == 'Linux' && github.repository == 'bielxdh3/Virki' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 3ff3b82dae97d3f34724e4fecff36db873e9c4db
           path: prepared-recovery-accepted-release
