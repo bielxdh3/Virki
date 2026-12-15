@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -37,7 +37,7 @@ test("CI, CodeQL evidence, and approval workflows load the checked-in canonical 
   assert.equal(canonicalOutputs.evidence_image, EVIDENCE_IMAGE);
   assert.match(workflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
   assert.match(workflow, /is_canonical_repository: \$\{\{ steps\.canonical\.outputs\.is_canonical_repository \}\}/u);
-  assert.match(codeqlEvidenceWorkflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
+  assert.match(codeqlEvidenceWorkflow, /id: canonical\s+run: node trusted-publisher\/scripts\/repository-identity-cli\.mjs --workflow-output/u);
   assert.match(approvalWorkflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
   assert.doesNotMatch(`${workflow}\n${codeqlEvidenceWorkflow}\n${approvalWorkflow}`,
     /bielxdh3|ghcr\.io\/bielxdh3|github\.com\/bielxdh3\/Virki/u);
@@ -45,6 +45,44 @@ test("CI, CodeQL evidence, and approval workflows load the checked-in canonical 
     "production approval remains owner-only");
   assert.match(approvalWorkflow, /IS_CANONICAL_REPOSITORY.*GITHUB_ACTOR.*PROJECT_OWNER/u,
     "the approval gate also binds the owner action to the canonical repository identity");
+});
+
+test("CodeQL evidence replay uses trusted identity code when the analyzed SHA predates its CLI", () => {
+  assert.match(codeqlEvidenceWorkflow,
+    /- name: Check out the exact analyzed CodeQL revision[\s\S]*?ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/u);
+  assert.match(codeqlEvidenceWorkflow,
+    /- name: Check out the trusted identity publisher code\s+uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1[\s\S]*?ref: \$\{\{ github\.workflow_sha \}\}[\s\S]*?path: trusted-publisher/u);
+  const identityCommand = codeqlEvidenceWorkflow.match(/id: canonical\s+run: node ([^\r\n]+) --workflow-output/u)?.[1];
+  assert.equal(identityCommand, "trusted-publisher/scripts/repository-identity-cli.mjs");
+  assert.match(codeqlEvidenceWorkflow, /ACCEPTED_SHA: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /ACCEPTED_RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /test "\$\(git rev-parse HEAD\)" = "\$ACCEPTED_SHA"/u);
+  assert.match(codeqlEvidenceWorkflow, /name: codeql-sarif-\$\{\{ github\.event\.workflow_run\.id \}\}[\s\S]*?run-id: \$\{\{ github\.event\.workflow_run\.id \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /ref="\$EVIDENCE_IMAGE:\$ACCEPTED_SHA-\$ACCEPTED_RUN_ID-codeql"/u);
+
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-codeql-legacy-checkout-"));
+  try {
+    const analyzedCheckout = path.join(directory, "analyzed-checkout");
+    mkdirSync(analyzedCheckout);
+    assert.equal(existsSync(path.join(analyzedCheckout, "scripts", "repository-identity-cli.mjs")), false);
+
+    const trustedCli = path.join(directory, identityCommand);
+    const trustedIdentityModule = path.join(directory, "trusted-publisher", "scripts", "lib", "repository-identity.mjs");
+    mkdirSync(path.dirname(trustedIdentityModule), { recursive: true });
+    copyFileSync(path.join(repositoryRoot, "scripts", "repository-identity-cli.mjs"), trustedCli);
+    copyFileSync(path.join(repositoryRoot, "scripts", "lib", "repository-identity.mjs"), trustedIdentityModule);
+    const outputFile = path.join(directory, "github-output");
+    writeFileSync(outputFile, "", "utf8");
+    const result = spawnSync(process.execPath, [trustedCli, "--workflow-output"], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_OUTPUT: outputFile, GITHUB_REPOSITORY: CANONICAL_REPOSITORY }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(readFileSync(outputFile, "utf8"), /^is_canonical_repository=true$/mu);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("A02 hosted CI must execute the first-ADMIN bootstrap against a separately cloned virgin PostgreSQL", () => {
