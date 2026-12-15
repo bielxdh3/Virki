@@ -534,6 +534,48 @@ test("failed deploy cleanup stops routed services after maintenance marker remov
   assert.match(result.stdout, /routed-services-stopped/u);
 });
 
+test("failed deploy cleanup reports routed-service stop failure separately and preserves the primary status", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const stopStart = serverScript.indexOf("stop_routed_services() {");
+  const stopEnd = serverScript.indexOf("\nstop_tunnel_on_failure() {", stopStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-deploy-stop-cleanup-"));
+  const attemptsPath = path.join(temporary, "stop-attempts.txt");
+  const stagingPath = path.join(temporary, "staging-cleaned.txt");
+  const runner = [
+    serverScript.slice(stopStart, stopEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    "application_services=(public-site hub email-worker)",
+    `attempts_path='${attemptsPath}'`,
+    `staging_path='${stagingPath}'`,
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbb",
+    "compose() { [[ \"$1\" == stop ]] || return 91; printf '%s\\n' \"$2\" >> \"$attempts_path\"; [[ \"$2\" != hub ]]; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf '%s\\n' attempted > \"$staging_path\"; return 0; }",
+    "cleanup_failed_deploy 23",
+  ].join("\n");
+
+  try {
+    assert.ok(stopStart >= 0 && stopEnd > stopStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.status, 23, result.stderr);
+    assert.match(result.stderr, /Routed service stop could not be confirmed/u);
+    assert.doesNotMatch(result.stderr, /Deployment staging cleanup could not be confirmed/u,
+      "successful staging removal must not be reported as failed due to a service-stop error");
+    for (const service of ["cloudflared", "public-site", "hub", "email-worker"]) {
+      assert.match(result.stderr, new RegExp(`Routed service stop (?:confirmed|could not be confirmed) for ${service}\\.`, "u"),
+        `stop result must be reported separately for ${service}`);
+    }
+    assert.equal(readFileSync(attemptsPath, "utf8").trim().split("\n").join(","),
+      "cloudflared,public-site,hub,email-worker", "every routed service must be attempted after one stop fails");
+    assert.equal(readFileSync(stagingPath, "utf8"), "attempted\n", "staging cleanup still runs after stop failure");
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("first-install failure keeps PostgreSQL and staging cleanup reachable", () => {
   const firstInstallCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_first_install() {"), serverScript.indexOf("\nactivate_source() {"));
   const dispatchStart = serverScript.indexOf('if [[ "$action" == first-install ]]; then\n  trap \'cleanup_failed_first_install "$?"\' EXIT');

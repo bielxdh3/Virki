@@ -2301,10 +2301,16 @@ maintenance_on() {
 }
 
 stop_routed_services() {
-  local service
+  local service stop_failed=0
   for service in cloudflared "${application_services[@]}"; do
-    compose stop "$service" >/dev/null 2>&1 || true
+    if compose stop "$service" >/dev/null 2>&1; then
+      printf 'Routed service stop confirmed for %s.\n' "$service" >&2
+    else
+      printf 'Routed service stop could not be confirmed for %s.\n' "$service" >&2
+      stop_failed=1
+    fi
   done
+  return "$stop_failed"
 }
 
 stop_tunnel_on_failure() {
@@ -2453,16 +2459,22 @@ cleanup_deploy_migrator_log() {
 }
 
 cleanup_failed_deploy() {
-  local original_status=$1 cleanup_failed=0
+  local original_status=$1 migrator_log_cleanup_failed=0 routed_service_stop_failed=0 staging_cleanup_failed=0
   trap - EXIT
   set +e
-  cleanup_deploy_migrator_log || cleanup_failed=1
-  if ((original_status != 0)); then stop_routed_services || cleanup_failed=1; fi
-  verify_cleanup_target && cleanup_deploy_staging "$revision" "$archive_id" || cleanup_failed=1
-  if ((cleanup_failed)); then
-    printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
-    if ((original_status == 0)); then exit 1; fi
+  if ! cleanup_deploy_migrator_log; then
+    migrator_log_cleanup_failed=1
+    printf '%s\n' 'Deployment migrator log cleanup could not be confirmed.' >&2
   fi
+  if ((original_status != 0)); then stop_routed_services || routed_service_stop_failed=1; fi
+  if ((routed_service_stop_failed)); then
+    printf '%s\n' 'Routed service cleanup could not be confirmed.' >&2
+  fi
+  if ! verify_cleanup_target || ! cleanup_deploy_staging "$revision" "$archive_id"; then staging_cleanup_failed=1; fi
+  if ((staging_cleanup_failed)); then
+    printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
+  fi
+  if ((original_status == 0 && (migrator_log_cleanup_failed || staging_cleanup_failed))); then exit 1; fi
   exit "$original_status"
 }
 
