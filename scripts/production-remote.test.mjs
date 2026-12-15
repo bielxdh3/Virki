@@ -219,6 +219,44 @@ test("remote actions require exact main-source and CI gates before preflight and
   assert.deepEqual(result.lines, ["native Linux preflight ok", "status ok"]);
 });
 
+test("prepared recovery and separate resume target the accepted staged SHA while CI checks the current tool SHA", async () => {
+  const toolRevision = revision;
+  const stagedRevision = "f".repeat(40);
+
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off"]) {
+    assert.equal(parseRemoteProductionCommand([action, "--revision", stagedRevision]), action);
+    const calls = [];
+    const result = await runRemoteProductionCommand([action, "--revision", stagedRevision], {
+      config: operatorConfig,
+      inspectSource: (options) => {
+        assert.equal(options.expectedRevision, undefined, "the staged target must not replace the recovery tool source SHA");
+        return { branch: "main", revision: toolRevision };
+      },
+      verifyCi: ({ revision: exact }) => {
+        assert.equal(exact, toolRevision, "CI must gate the current recovery tool");
+        return { ok: true, lines: ["exact tool SHA green"] };
+      },
+      preflight: () => ({ status: 0, lines: ["native Linux preflight ok"] }),
+      execute: (command, args, options) => {
+        calls.push({ command, args, options });
+        assert.equal(command, "ssh");
+        assert.match(args.at(-1), new RegExp(`${action} ${operatorConfig.root} ${stagedRevision}$`, "u"));
+        assert.ok(options.input.includes("verify_host"));
+        return { status: 0, stdout: "recovery command accepted\n" };
+      },
+    });
+    assert.equal(result.status, 0);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("prepared recovery requires an explicit well-formed staged SHA", () => {
+  for (const action of ["rehearse-prepared", "recover-prepared"]) {
+    assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
+    assert.throws(() => parseRemoteProductionCommand([action, "--revision", "bad"]), (error) => error.code === "REVISION_INVALID");
+  }
+});
+
 test("an unverified CI result fails before contacting the production host", async () => {
   let preflightCalls = 0;
   const result = await runRemoteProductionCommand(["restart"], {

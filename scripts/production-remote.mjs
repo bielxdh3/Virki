@@ -37,15 +37,19 @@ const allowedCommands = new Set([
   "recover-prepared",
 ]);
 
-// The single stopped deploy those two commands may finish; the server pins it too.
-export const PREPARED_RECOVERY_REVISION = "e866c8b656406d81491cebd851f09fcdaa29ce7e";
+const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off"]);
+const requiredRevisionCommands = new Set(["rehearse-prepared", "recover-prepared"]);
 
 export function parseRemoteProductionCommand(args) {
   if (args.length === 3 && args[0] === "health" && args[1] === "--expected") {
     normalizeRevision(args[2]);
     return "health";
   }
-  if (args.length !== 1 || !allowedCommands.has(args[0])) {
+  if (args.length === 3 && revisionTargetCommands.has(args[0]) && args[1] === "--revision") {
+    if (!/^[0-9a-f]{40}$/u.test(args[2])) throw new ProductionRevisionError("REVISION_INVALID");
+    return args[0];
+  }
+  if (args.length !== 1 || !allowedCommands.has(args[0]) || requiredRevisionCommands.has(args[0])) {
     throw new ProductionRevisionError("ARGUMENT_INVALID");
   }
   return args[0];
@@ -98,25 +102,28 @@ export function runRemoteProductionCommand(
 
   let source;
   try {
-    source = inspectSource({ repositoryRoot, execute, ...(args.length === 3 ? { expectedRevision: normalizeRevision(args[2]) } : {}) });
+    source = inspectSource({
+      repositoryRoot,
+      execute,
+      ...(command === "health" ? { expectedRevision: normalizeRevision(args[2]) } : {}),
+    });
   } catch (error) {
     return { status: 1, lines: [error instanceof ProductionRevisionError ? error.message : "Production source state could not be verified."] };
   }
   const ci = verifyCi({ revision: source.revision, execute, repositoryRoot });
   if (!ci.ok) return { status: 1, lines: ci.lines };
+  const targetRevision = args[1] === "--revision" ? args[2] : source.revision;
 
   const preflightResult = preflight({ execute, config });
   if (preflightResult instanceof Promise) {
-    return preflightResult.then((result) => finishRemoteCommand(command, source.revision, result, execute, config));
+    return preflightResult.then((result) => finishRemoteCommand(command, targetRevision, result, execute, config));
   }
-  return finishRemoteCommand(command, source.revision, preflightResult, execute, config);
+  return finishRemoteCommand(command, targetRevision, preflightResult, execute, config);
 }
 
-function finishRemoteCommand(command, revision, preflightResult, execute, config) {
+function finishRemoteCommand(command, targetRevision, preflightResult, execute, config) {
   if (preflightResult.status !== 0) return preflightResult;
-  // Recovery runs this CI-checked code against the release that stopped.
-  const target = command.endsWith("-prepared") ? PREPARED_RECOVERY_REVISION : revision;
-  const result = runRemoteAction(command, target, execute, config);
+  const result = runRemoteAction(command, targetRevision, execute, config);
   return {
     status: result.status,
     lines: [...preflightResult.lines, ...result.lines],

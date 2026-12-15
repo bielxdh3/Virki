@@ -46,10 +46,6 @@ readonly first_install_volume='virki-prod_virki_postgres_data'
 # Exceptional one-time bridge for the proven October 2026 no-ADMIN install.
 # This is NOT a generic permission to bypass an existing ADMIN requirement.
 readonly first_admin_rescue_predecessor='cbd065f2c560fdbc1f32c4c1c4804c352cf84494'
-# The single stopped deploy that recover-prepared may finish.
-readonly recovery_target_revision='e866c8b656406d81491cebd851f09fcdaa29ce7e'
-readonly recovery_target_backup='virki-20261214-164505-304f0b.dump.enc'
-readonly recovery_target_backup_sha256='730cf84dd9ca54c6038cc46a1f43ad009186c774b1db43ff11bb6810c99f415f'
 readonly migration_schema='packages/database/prisma/schema.prisma'
 readonly migration_directory='packages/database/prisma/migrations'
 readonly transition_migration_name='20260922090000_total_identity_security_rebaseline'
@@ -1953,24 +1949,44 @@ verify_first_install_recovery_backups() {
   fi
 }
 
-# Owner-authorized recovery of exactly one stopped deploy: every migration was
-# applied and verified data is intact, but the email-worker role step failed, so
-# the checkpoint stayed PREPARED. Nothing here is a general checkpoint reset.
+# Owner-authorized recovery for an accepted stopped release. The streamed tool
+# SHA and the staged release SHA are independent; the latter must match source
+# markers and the PREPARED checkpoint before any production role change.
 assert_prepared_recovery_target() {
-  [[ "$revision" == "$recovery_target_revision" ]] || fail 'Prepared recovery does not apply to this revision.'
   read_migration_guard
   [[ "$migration_guard_phase" == PREPARED ]] || fail 'Prepared recovery applies only to a PREPARED checkpoint.'
-  [[ "$migration_guard_revision" == "$revision" &&
-    "$migration_guard_backup_name" == "$recovery_target_backup" && "$migration_guard_origin_name" == "$recovery_target_backup" &&
-    "$migration_guard_backup_hash" == "$recovery_target_backup_sha256" && "$migration_guard_origin_hash" == "$recovery_target_backup_sha256" ]] ||
-    fail 'Checkpoint does not match the reviewed recovery target.'
+  [[ "$migration_guard_revision" == "$revision" ]] || fail 'Prepared recovery revision does not match the accepted release.'
+  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+    "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
+    fail 'PREPARED checkpoint backup identity does not match its immutable original.'
   assert_original_migration_backup
+  assert_backup_verified
+  grep -Fxq "backup_name=$migration_guard_backup_name" "$verification_path" &&
+    grep -Fxq "backup_sha256=$migration_guard_backup_hash" "$verification_path" ||
+    fail 'Verified backup identity does not match the PREPARED checkpoint.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery requires maintenance mode.'
   local running service
   running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
   for service in cloudflared "${application_services[@]}"; do
     ! grep -Fxq -- "$service" <<< "$running" || fail 'The Tunnel and every application service must be stopped for recovery.'
   done
+}
+
+assert_prepared_recovery_verified() {
+  read_migration_guard
+  [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] ||
+    fail 'Prepared recovery checkpoint is not VERIFIED for the accepted release.'
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
+  local running service
+  running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
+  for service in cloudflared "${application_services[@]}"; do
+    ! grep -Fxq -- "$service" <<< "$running" || fail 'The Tunnel and every application service must be stopped for recovery.'
+  done
+  assert_migration_guard_verified
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  verify_first_install_role_contract
+  verify_email_worker_role_contract
 }
 
 # Row counts of every table, contents of the account, session, factor and mail
@@ -2055,11 +2071,20 @@ rehearse_prepared_recovery() {
   clone_data=$(clone_admin_query "$container" "$(recovery_fingerprint_sql)") || fail 'The restored copy could not be fingerprinted.'
   production_data=$(database_query "$(recovery_fingerprint_sql)") || fail 'Production data could not be fingerprinted.'
   [[ -n "$clone_data" && "$clone_data" == "$production_data" ]] || fail 'Production data differs from the restored and migrated backup.'
+  printf 'Production migrations are already current at the accepted release; recovery will reconcile database roles only.\n'
   printf 'Isolated restore of %s matches production:\n%s\n' "$migration_guard_origin_name" "$clone_data"
   )
 }
 
 recover_prepared_migration() {
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    if [[ "$migration_guard_phase" == VERIFIED ]]; then
+      assert_prepared_recovery_verified
+      printf 'Checkpoint is already VERIFIED. Maintenance stays active and no service was started.\n'
+      return 0
+    fi
+  fi
   assert_prepared_recovery_target
   rehearse_prepared_recovery
   assert_prepared_recovery_target

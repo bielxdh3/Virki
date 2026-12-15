@@ -5,7 +5,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PREPARED_RECOVERY_REVISION, runRemoteProductionCommand } from "./production-remote.mjs";
 
 const source = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 function slice(from, to) {
@@ -20,7 +19,7 @@ const recoveryDigest = "b".repeat(64);
 const identity = "1|2|3";
 const backupName = "virki-20261024-123456-abcdef.dump.enc";
 
-function fixture({ phase = "PREPARED", verifiedAt = "2026-01-01T00:00:00Z" } = {}) {
+function fixture({ phase = "PREPARED", verifiedAt = new Date(Date.now() - 60_000).toISOString() } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-recovery-"));
   chmodSync(root, 0o700);
   const file = (name, content, mode = 0o600) => {
@@ -44,6 +43,7 @@ function fixture({ phase = "PREPARED", verifiedAt = "2026-01-01T00:00:00Z" } = {
   return {
     root, digest, backupPath, workerScript,
     guard: () => readFileSync(path.join(root, ".virki-migration-integrity-guard"), "utf8"),
+    verification: () => path.join(root, ".virki-migration-verification"),
     log: () => existsSync(path.join(root, "log")) ? readFileSync(path.join(root, "log"), "utf8") : "",
     dispose: () => rmSync(root, { recursive: true, force: true })
   };
@@ -62,9 +62,10 @@ backup_dir="$root/backups"; backup_key_path="$root/key"
 verification_path="$root/.virki-migration-verification"
 migration_guard_path="$root/.virki-migration-integrity-guard"
 maintenance_path="$root/.virki-maintenance"
-recovery_target_revision='${revision}'
-recovery_target_backup='${backupName}'
-recovery_target_backup_sha256="\${TARGET_DIGEST:-$DIGEST}"
+# Deliberate decoys: recovery must derive identity from the guard and verified evidence.
+recovery_target_revision='cccccccccccccccccccccccccccccccccccccccc'
+recovery_target_backup='virki-20990101-000000-000000.dump.enc'
+recovery_target_backup_sha256='dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
 application_services=(hub email-worker)
 fail() { printf '%s\\n' "$1" >&2; exit 77; }
 log() { printf '%s\\n' "$*" >> "$root/log"; }
@@ -83,15 +84,34 @@ identity_snapshot() { if [[ -n "\${1:-}" ]]; then printf '%s\\n' "\${CLONE_IDENT
 recovery_snapshot() { if [[ -n "\${1:-}" ]]; then printf '%s\\n' "\${CLONE_RECOVERY:-${recoveryDigest}}"; else printf '%s\\n' '${recoveryDigest}'; fi; }
 clone_admin_query() { printf 'count:User=3\\n'; }
 database_query() { printf '%s\\n' "\${PROD_FINGERPRINT:-count:User=3}"; }
-verify_email_worker_role_contract() { log "worker-contract \${1:+clone}"; }
-verify_first_install_role_contract() { :; }
-run_migration_status() { :; }
-verify_migration_schema() { :; }
+verify_email_worker_role_contract() {
+  if [[ -n "\${1:-}" ]]; then
+    log 'worker-contract clone'
+    [[ "\${FAIL_AT:-}" != clone-role-contract ]] || fail 'Email-worker database role does not match the least-privilege contract.'
+  else
+    log 'worker-contract production'
+    [[ "\${FAIL_AT:-}" != production-role-contract ]] || fail 'Email-worker database role does not match the least-privilege contract.'
+  fi
+}
+verify_first_install_role_contract() {
+  log "first-role-contract \${1:+clone}"
+  [[ "\${FAIL_AT:-}" != first-role-contract ]] || fail 'Production database role contract could not be verified.'
+}
+run_migration_status() {
+  log migration-status-current
+  [[ "\${FAIL_AT:-}" != pending-migrations ]] || fail 'Production migration history is pending or partial; PREPARED remains unchanged.'
+}
+verify_migration_schema() {
+  log schema-current
+  [[ "\${FAIL_AT:-}" != schema ]] || fail 'Production schema does not match the accepted release; PREPARED remains unchanged.'
+}
 reconcile_application_database_roles() {
   log reconcile-production
   [[ "\${FAIL_AT:-}" != roles ]] || fail 'Email-worker database role initialization could not be applied.'
+  verify_email_worker_role_contract
   [[ "\${FAIL_AT:-}" != interrupt ]] || kill -TERM $$
 }
+sync() { [[ "\${FAIL_AT:-}" != verification-marker-sync ]]; }
 ${command}
 `
   });
@@ -115,12 +135,24 @@ test("recovery rehearses on the isolated copy, then promotes the checkpoint with
     const log = lab.log();
     assert.ok(log.indexOf("clone-cleaned") < log.indexOf("reconcile-production"), "rehearsal must finish before production changes");
     assert.match(log, /worker-contract clone/u);
+    assert.match(log, /migration-status-current/u, "production must already have all migrations applied");
+    assert.match(log, /schema-current/u, "production schema must match the accepted release");
+    assert.match(log, /first-role-contract/u);
+    assert.match(log, /worker-contract production/u);
     assert.doesNotMatch(log, /^compose (up|start|restart)/mu);
     assert.equal(statSync(lab.workerScript).mode & 0o777, 0o644);
     assert.ok(existsSync(path.join(lab.root, ".virki-maintenance")), "maintenance stays on");
     assert.equal(run(lab, "assert_migration_guard_verified").status, 0, "the normal resume checks must accept the result");
+    const verifiedGuard = lab.guard();
+    const verification = readFileSync(lab.verification(), "utf8");
+    const previousLog = lab.log();
     const again = run(lab, "recover_prepared_migration");
-    assert.match(again.stderr, /only to a PREPARED checkpoint/u);
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /already VERIFIED/u);
+    assert.equal(lab.guard(), verifiedGuard);
+    assert.equal(readFileSync(lab.verification(), "utf8"), verification);
+    assert.equal((lab.log().match(/reconcile-production/gu) ?? []).length, (previousLog.match(/reconcile-production/gu) ?? []).length,
+      "an already VERIFIED rerun must not reapply production roles");
   } finally {
     lab.dispose();
   }
@@ -141,15 +173,52 @@ test("rehearsal alone changes nothing in production", linuxOnly, () => {
   }
 });
 
+test("recovery refuses a verified-backup marker whose digest differs from the guard", linuxOnly, () => {
+  const lab = fixture();
+  try {
+    writeFileSync(lab.verification(), `revision=${revision}\nbackup_name=${backupName}\nbackup_sha256=${"c".repeat(64)}\nverified_at=${new Date().toISOString()}\n`, { mode: 0o600 });
+    const result = run(lab, "recover_prepared_migration");
+    assertUntouched(lab, result, /Verified production backup changed after restore validation/u);
+  } finally {
+    lab.dispose();
+  }
+});
+
+test("recovery refuses a tampered immutable original backup and leaves PREPARED", linuxOnly, () => {
+  const lab = fixture();
+  try {
+    writeFileSync(lab.backupPath, "tampered original backup");
+    const result = run(lab, "recover_prepared_migration");
+    assertUntouched(lab, result, /Original pre-migration backup digest changed/u);
+  } finally {
+    lab.dispose();
+  }
+});
+
+test("recovery leaves PREPARED when the production role contract fails", linuxOnly, () => {
+  const lab = fixture();
+  try {
+    const result = run(lab, "recover_prepared_migration", { FAIL_AT: "production-role-contract" });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /least-privilege contract/u);
+    assert.match(lab.guard(), /^phase=PREPARED$/mu);
+    assert.ok(existsSync(lab.backupPath));
+    assert.ok(existsSync(path.join(lab.root, ".virki-maintenance")));
+  } finally {
+    lab.dispose();
+  }
+});
+
 for (const [name, options, env, message] of [
-  ["another revision", {}, { REVISION: "c".repeat(40) }, /does not apply to this revision/u],
-  ["a VERIFIED checkpoint", { phase: "VERIFIED" }, {}, /only to a PREPARED checkpoint/u],
-  ["another backup", {}, { TARGET_DIGEST: "d".repeat(64) }, /does not match the reviewed recovery target/u],
+  ["a staged revision that does not match the checkpoint", {}, { REVISION: "e".repeat(40) }, /does not match the accepted release/u],
   ["a running application service", {}, { RUNNING: "hub" }, /must be stopped/u],
   ["a running tunnel", {}, { RUNNING: "cloudflared" }, /must be stopped/u],
   ["a backup that does not match the baseline", {}, { CLONE_RECOVERY: "e".repeat(64) }, /does not match the checkpoint baseline/u],
+  ["pending or partial production migrations", {}, { FAIL_AT: "pending-migrations" }, /pending or partial/u],
+  ["a mismatched production schema", {}, { FAIL_AT: "schema" }, /schema does not match/u],
   ["a failed restore", {}, { FAIL_AT: "docker-exec" }, /could not be restored/u],
   ["failed migrations on the copy", {}, { FAIL_AT: "migrations" }, /Committed migrations failed/u],
+  ["a failed cloned worker-role contract", {}, { FAIL_AT: "clone-role-contract" }, /least-privilege contract/u],
   ["production data differing from the copy", {}, { PROD_FINGERPRINT: "count:User=2" }, /differs from the restored/u],
   ["changed production accounts", {}, { PROD_IDENTITY: "1|1|2" }, /invariants/u]
 ]) {
@@ -157,19 +226,14 @@ for (const [name, options, env, message] of [
     const lab = fixture(options);
     try {
       const result = run(lab, "recover_prepared_migration", env);
-      if (options.phase === "VERIFIED") {
-        assert.match(result.stderr, message);
-        assert.doesNotMatch(lab.log(), /reconcile-production/u);
-      } else {
-        assertUntouched(lab, result, message);
-      }
+      assertUntouched(lab, result, message);
     } finally {
       lab.dispose();
     }
   });
 }
 
-for (const [name, failAt] of [["a failed role step", "roles"], ["an interruption", "interrupt"]]) {
+for (const [name, failAt] of [["a failed role step", "roles"], ["an interruption during role reconciliation", "interrupt"], ["an interrupted backup-marker sync", "verification-marker-sync"]]) {
   test(`${name} keeps PREPARED and the backup, and a rerun completes`, linuxOnly, () => {
     const lab = fixture();
     try {
@@ -185,23 +249,3 @@ for (const [name, failAt] of [["a failed role step", "roles"], ["an interruption
     }
   });
 }
-
-test("operator recovery commands target only the reviewed revision, behind the normal CI and preflight gates", () => {
-  const head = "f".repeat(40);
-  const config = { sshAlias: "lab", host: "lab.invalid", port: "22", root: "/srv/virki" };
-  for (const command of ["rehearse-prepared", "recover-prepared"]) {
-    const calls = [];
-    let checkedRevision;
-    const result = runRemoteProductionCommand([command], {
-      config,
-      inspectSource: () => ({ branch: "main", revision: head }),
-      verifyCi: ({ revision: value }) => { checkedRevision = value; return { ok: true, lines: [] }; },
-      preflight: () => ({ status: 0, lines: [] }),
-      execute: (executable, args) => { calls.push([executable, ...args].join(" ")); return { status: 0, stdout: "ok" }; }
-    });
-    assert.equal(result.status, 0, result.lines.join("\n"));
-    assert.equal(checkedRevision, head, "the recovery code itself must have passed CI");
-    assert.match(calls.at(-1), new RegExp(`bash -s -- ${command} /srv/virki ${PREPARED_RECOVERY_REVISION}$`, "u"));
-  }
-  assert.ok(source.includes(`recovery_target_revision='${PREPARED_RECOVERY_REVISION}'`), "operator and server must pin the same revision");
-});
