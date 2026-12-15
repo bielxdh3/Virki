@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { CANONICAL_REMOTE, CANONICAL_REPOSITORY } from "./repository-identity.mjs";
 
 export const REVISION_LABEL = "org.opencontainers.image.revision";
-export const CANONICAL_VIRKI_REPOSITORY = "bielxdh3/Virki";
-export const CANONICAL_VIRKI_REMOTE = `https://github.com/${CANONICAL_VIRKI_REPOSITORY}.git`;
+export const CANONICAL_VIRKI_REPOSITORY = CANONICAL_REPOSITORY;
+export const CANONICAL_VIRKI_REMOTE = CANONICAL_REMOTE;
 export const PRODUCTION_SERVICES = [
   "public-site",
   "hub",

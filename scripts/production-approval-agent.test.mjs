@@ -3,10 +3,12 @@ import { test } from "node:test";
 import { existsSync, fstatSync, fsyncSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseApprovedProductionPointer, planApprovedProductionAttempt, run as runProductionApprovalAgent, withExclusiveAgentLock } from "./production-approval-agent.mjs";
+import { parseApprovedProductionPointer, planApprovedProductionAttempt, protectedContainerSnapshot,
+  run as runProductionApprovalAgent, withExclusiveAgentLock } from "./production-approval-agent.mjs";
+import { CANONICAL_OWNER, CANONICAL_REMOTE, CANONICAL_REPOSITORY } from "./lib/repository-identity.mjs";
 
 const approved = {
-  version: 1, source_commit: "a".repeat(40), approved_by: "bielxdh3",
+  version: 1, source_commit: "a".repeat(40), approved_by: CANONICAL_OWNER,
   approved_at: "2026-10-15T00:00:00Z", ci_run: 123, codeql_run: 124, approval_run: 125,
   previous_approval: ""
 };
@@ -30,6 +32,14 @@ test("the agent never repeats or overwrites an unresolved production attempt", (
   assert.equal(planApprovedProductionAttempt(approved, { sha: "b".repeat(40), status: "success" }), "deploy");
 });
 
+test("protected-container continuity requires every configured synthetic fixture name", () => {
+  const config = { protectedContainerNames: ["fixture-protected-a", "fixture-protected-b"] };
+  assert.equal(protectedContainerSnapshot(config, "fixture-protected-b\nfixture-protected-a\n"),
+    "fixture-protected-a\nfixture-protected-b");
+  assert.throws(() => protectedContainerSnapshot(config, "fixture-protected-a\n"), /configured protected container/u);
+  assert.throws(() => protectedContainerSnapshot({}, "fixture-protected-a\n"), /configuration is missing or invalid/u);
+});
+
 test("a main advance during preflight blocks the actual approval run before latch and deployment", async () => {
   let remoteMain = approved.source_commit;
   let latched = false;
@@ -43,17 +53,17 @@ test("a main advance during preflight blocks the actual approval run before latc
     conclusion: "success",
     head_branch: "main",
     head_sha: approved.source_commit,
-    actor: { login: "bielxdh3" },
+    actor: { login: CANONICAL_OWNER },
   };
   const execute = (command, args) => {
     calls.push(`${command} ${args.join(" ")}`);
-    if (command === "gh" && args[0] === "api" && args[1] === "repos/bielxdh3/Virki/contents/production.json?ref=production") {
+    if (command === "gh" && args[0] === "api" && args[1] === `repos/${CANONICAL_REPOSITORY}/contents/production.json?ref=production`) {
       return Buffer.from(JSON.stringify(approved)).toString("base64");
     }
-    if (command === "gh" && args[0] === "api" && args[1] === `repos/bielxdh3/Virki/actions/runs/${approved.approval_run}`) {
+    if (command === "gh" && args[0] === "api" && args[1] === `repos/${CANONICAL_REPOSITORY}/actions/runs/${approved.approval_run}`) {
       return JSON.stringify(approvedRun);
     }
-    if (command === "git" && args[0] === "remote") return "https://github.com/bielxdh3/Virki.git";
+    if (command === "git" && args[0] === "remote") return CANONICAL_REMOTE;
     if (command === "git" && args[0] === "branch") return "main";
     if (command === "git" && args[0] === "status") return "";
     if (command === "git" && args[0] === "fetch") return "";
@@ -85,7 +95,7 @@ test("a main advance during preflight blocks the actual approval run before latc
     isValidProductionConfig: () => true,
     readState: () => null,
     assertInitialized: () => {},
-    demanageContainers: () => "fixture-container-a\nfixture-container-b\nfixture-container-c",
+    protectedContainers: () => "fixture-protected-a\nfixture-protected-b",
     writeDurableApprovalState: () => { latched = true; },
   }), /origin\/main changed after approval preflight/u);
 

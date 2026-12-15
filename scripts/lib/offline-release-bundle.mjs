@@ -3,12 +3,13 @@ import { randomBytes } from "node:crypto";
 import { constants, chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync,
   readFileSync, realpathSync, readdirSync, rmdirSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { CANONICAL_REMOTE, CANONICAL_SOURCE } from "./repository-identity.mjs";
 import { inventoryOfflineArtifacts } from "./offline-artifact-inventory.mjs";
 import { validateOfflineCiEvidence } from "./offline-ci-evidence.mjs";
 import { safeTreePath, verifySourceTarAgainstGit } from "./offline-source-tar-verifier.mjs";
 
-const SOURCE = "https://github.com/bielxdh3/Virki.git";
-const OCI_SOURCE = "https://github.com/bielxdh3/Virki";
+const SOURCE = CANONICAL_REMOTE;
+const OCI_SOURCE = CANONICAL_SOURCE;
 const SHA = /^[0-9a-f]{40}$/u;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const FILENAMES = new Set(["ci.json", "source.tar", "runtime.tar", "migrator.tar"]);

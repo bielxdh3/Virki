@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { ISSUE119_HEADER_TARGETS, classifyIssue119Response, extractIssue119PublicStylesheetPaths,
+import { createIssue119HeaderTargets, classifyIssue119Response, extractIssue119PublicStylesheetPaths,
   collectIssue119HeaderEvidence } from './issue119-headers-evidence.mjs';
 
 const stylesheet = '<link rel="stylesheet" href="/_next/static/css/site.css">';
@@ -15,12 +15,28 @@ function response(status, csp = goodCSP, html = goodHTML, extraHeaders = {}) {
     'strict-transport-security': 'max-age=2592000', 'content-type': 'text/html; charset=utf-8', ...extraHeaders }), body: html };
 }
 
+const ISSUE119_HEADER_TARGETS = createIssue119HeaderTargets({
+  publicSite: 'biel.dev.br', portal: 'portal.biel.dev.br', hub: 'hub.biel.dev.br',
+});
+
+test('HTTP evidence targets can be constructed from configured public, portal, and Hub domains', () => {
+  const targets = createIssue119HeaderTargets({
+    publicSite: 'biel.dev.br', portal: 'portal.biel.dev.br', hub: 'hub.biel.dev.br',
+  });
+  assert.deepEqual(targets.map(({ host, path, method }) => [host, path, method]), [
+    ['biel.dev.br', '/', 'GET'],
+    ['biel.dev.br', '/__virki_issue119_not_found_20261121__', 'GET'],
+    ['hub.biel.dev.br', '/', 'HEAD'],
+    ['portal.biel.dev.br', '/', 'HEAD'],
+  ]);
+});
+
 test('HTTP evidence stays bounded to four exact requests; Access and redirects are explicitly not origin proof', async () => {
   const requests = [];
   const result = await collectIssue119HeaderEvidence((target) => {
     requests.push([target.host, target.path, target.method]);
     return Promise.resolve(response(target.expected ?? (target.surface === 'access-protected' ? 302 : 307)));
-  });
+  }, ISSUE119_HEADER_TARGETS);
   assert.deepEqual(requests, ISSUE119_HEADER_TARGETS.map((t) => [t.host, t.path, t.method]));
   assert.equal(result.passed, true);
   assert.equal(result.originAndAuthProven, false);
@@ -147,7 +163,7 @@ test('unsafe-inline, powered-by, mismatched nonce, missing HSTS and wrong 404 al
   ];
   for (const value of badCases) assert.equal(classifyIssue119Response(base, value).result, 'fail');
   const result = await collectIssue119HeaderEvidence((target) => Promise.resolve(
-    target.surface === 'public-404' ? response(200) : response(target.expected ?? 302)));
+    target.surface === 'public-404' ? response(200) : response(target.expected ?? 302)), ISSUE119_HEADER_TARGETS);
   assert.equal(result.passed, false);
 });
 
@@ -798,7 +814,7 @@ test('iframe, noembed and noframes fallback content does not count as executable
 });
 
 test('network failure is inconclusive and CLI refuses network without explicit --live', async () => {
-  const result = await collectIssue119HeaderEvidence(() => Promise.reject(new Error('secret-network-path')));
+  const result = await collectIssue119HeaderEvidence(() => Promise.reject(new Error('secret-network-path')), ISSUE119_HEADER_TARGETS);
   assert.equal(result.passed, false);
   assert.ok(result.checks.every((check) => check.result === 'inconclusive'));
   assert.ok(!JSON.stringify(result).includes('secret-network-path'));

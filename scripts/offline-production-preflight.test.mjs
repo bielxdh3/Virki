@@ -5,6 +5,7 @@ import { runProductionPreflight } from "./production-preflight.mjs";
 const config = {
   sshAlias: "test-production", host: "production.example.invalid",
   port: "2222", root: "/srv/virki",
+  protectedContainerNames: ["fixture-protected-a", "fixture-protected-b"],
 };
 const GiB = 1024 ** 3;
 const offlineArtifacts = {
@@ -29,7 +30,7 @@ function fixture({ platform = "linux/amd64", free = "100" } = {}) {
       if (options.input.includes("VIRKI_PROBE_MARKER=")) {
         return { status: 0, stdout: "VIRKI_PROBE_ID=host\nVIRKI_PROBE_WD=/srv/virki\nVIRKI_PROBE_PLATFORM=linux-native\nVIRKI_PROBE_MARKER=valid\n" };
       }
-      return { status: 0, stdout: `VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=5\nVIRKI_PLATFORM=${platform}\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=${free}\nVIRKI_DEMANAGE_COUNT=4\n` };
+      return { status: 0, stdout: `VIRKI_DOCKER_VERSION=29\nVIRKI_DOCKER_INFO=29\nVIRKI_COMPOSE_VERSION=5\nVIRKI_PLATFORM=${platform}\nVIRKI_FLOCK=available\nVIRKI_DISK_FREE_GB=${free}\nVIRKI_PROTECTED_CONTAINERS=verified\n` };
     },
   };
 }

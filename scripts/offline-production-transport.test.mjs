@@ -115,6 +115,7 @@ function fixture(t) {
   const operator = {
     version: 1, mode: "offline-signed-v1", enabled: true, expectedRevision: revision,
     sshAlias: "virki-prod", host: "virki.example.test", port: 2222, root: "/srv/virki",
+    protectedContainerNames: ["fixture-protected-db"],
     knownHostsSha256: "", runtimeExpandedBytes: 6 * 1024 ** 3,
     migratorExpandedBytes: 5 * 1024 ** 3, databaseBytes: 4 * 1024 ** 3,
   };
@@ -147,7 +148,8 @@ function replaceSignedCi(f, rawCi) {
 }
 
 test("SSH policy rejects unsafe settings and host mismatches before remote actions", () => {
-  const config = { sshAlias: "virki-prod", host: "virki.example.test", port: 2222, root: "/srv/virki" };
+  const config = { sshAlias: "virki-prod", host: "virki.example.test", port: 2222, root: "/srv/virki",
+    protectedContainerNames: ["fixture-protected-db"] };
   const ssh = "hostname virki.example.test\nport 2222\nuser debian\nstricthostkeychecking yes\nproxycommand none\nproxyjump none\n";
   assert.equal(validateOfflineSshConfiguration(ssh, config).hostname, config.host);
   for (const bad of [

@@ -8,7 +8,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AUDITED_VERIFIER_FILES } from "./trusted-host-installer.mjs";
 import {
   installOwnerApprovedVerifier, measureInstalledTrustedVerifierAtUseTime,
@@ -155,7 +155,7 @@ test("root bootstrap requires an actual independent Ed25519 approval and publish
   const f = setup(t);
   const result = installOwnerApprovedVerifier(f.request);
   assert.equal(result.status, "DISPOSABLE_OWNER_APPROVED_INSTALL_REHEARSAL");
-  assert.equal(result.verifierFiles, 11);
+  assert.equal(result.verifierFiles, 12);
   const state = JSON.parse(readFileSync(path.join(f.locations.bootstrap, "installation-state.json")));
   assert.equal(state.status, "installed");
   assert.equal(state.lastSequence, 1);
@@ -303,17 +303,26 @@ test("production invocation cannot come from a source checkout, even with arbitr
   assert.match(child.stderr, /independently installed/u);
 });
 
-test("use-time trust remeasures eleven genuine ESM modules after independently signed installation", fixtureOnly, (t) => {
+test("use-time trust remeasures twelve genuine ESM modules after independently signed installation", fixtureOnly, async (t) => {
   const f = setup(t, { realSource: true });
   for (const item of f.files) {
     const disk = readFileSync(path.join(f.locations.source, ...item.path.split("/")));
-    assert.ok(disk.includes(Buffer.from("import ")), `${item.path} must contain real reviewed code`);
+    if (item.path === "scripts/lib/repository-identity.mjs") {
+      const identity = await import(pathToFileURL(path.join(f.locations.source,
+        ...item.path.split("/"))).href);
+      assert.equal(identity.CANONICAL_REPOSITORY, "bielxdh3/Virki");
+      assert.equal(identity.CANONICAL_REMOTE, "https://github.com/bielxdh3/Virki.git");
+      assert.equal(identity.isCanonicalRepository("bielxdh3/Virki"), true);
+      assert.equal(identity.isCanonicalRepository("untrusted/Virki"), false);
+    } else {
+      assert.ok(disk.includes(Buffer.from("import ")), `${item.path} must contain real reviewed code`);
+    }
     assert.equal(sha(disk), item.sha256);
   }
-  assert.equal(installOwnerApprovedVerifier(f.request).verifierFiles, 11);
+  assert.equal(installOwnerApprovedVerifier(f.request).verifierFiles, 12);
   const measurement = measureInstalledTrustedVerifierAtUseTime(f.request);
   assert.equal(measurement.status, "INSTALLED_VERIFIER_BYTES_MEASURED_ONLY");
-  assert.equal(measurement.installedModules, 11);
+  assert.equal(measurement.installedModules, 12);
   assert.equal(measurement.liveLedgerSequence, 0);
   assert.equal(measurement.liveLedgerStatus, "INITIAL_LEDGER_INSPECTED_NOT_AUTHORIZED");
   assert.equal(Object.hasOwn(measurement, "releaseAuthorized"), false);
@@ -409,7 +418,7 @@ function runPinnedImportFixture(f, { mutation = "none", envOverride = {}, nodeFl
   });
 }
 
-test("native Node22 actually imports real owner-signed eleven-file ESM graph from measured in-memory snapshots", fixtureOnly, (t) => {
+test("native Node22 actually imports real owner-signed twelve-file ESM graph from measured in-memory snapshots", fixtureOnly, (t) => {
   for (const mutation of ["none", "swap-entry", "swap-dependency"]) {
     const f = setup(t, { realSource: true });
     installOwnerApprovedVerifier(f.request);
@@ -417,10 +426,12 @@ test("native Node22 actually imports real owner-signed eleven-file ESM graph fro
     assert.equal(result.status, 0, `mutation=${mutation}: ${result.stderr}`);
     const loaded = JSON.parse(result.stdout.trim());
     assert.equal(loaded.status, "DISPOSABLE_NODE22_PINNED_ESM_IMPORT_PROVEN_ONLY");
-    assert.equal(loaded.pinnedInventoryCount, 11);
-    assert.ok(loaded.actualNodeEsmLoads >= 2 && loaded.actualNodeEsmLoads <= 11);
+    assert.equal(loaded.pinnedInventoryCount, 12);
+    assert.ok(loaded.actualNodeEsmLoads >= 2 && loaded.actualNodeEsmLoads <= 12);
     assert.ok(loaded.loadedPaths.some((entry) =>
       entry.path === "infra/offline/trusted-host-entry.mjs"));
+    assert.ok(loaded.loadedPaths.some((entry) =>
+      entry.path === "scripts/lib/repository-identity.mjs"));
     assert.ok(loaded.loadedPaths.every((entry) =>
       f.files.some((pin) => pin.path === entry.path && pin.sha256 === entry.sha256)),
     "every byte string actually delivered to Node's loader must match the independently signed pins");

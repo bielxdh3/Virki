@@ -2,13 +2,7 @@
 // send credentials, print HTML, contact arbitrary hosts or mutate production.
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-
-const TARGETS = Object.freeze([
-  { host: 'biel.dev.br', path: '/', method: 'GET', expected: 200, surface: 'public-site' },
-  { host: 'biel.dev.br', path: '/__virki_issue119_not_found_20261121__', method: 'GET', expected: 404, surface: 'public-404' },
-  { host: 'hub.biel.dev.br', path: '/', method: 'HEAD', surface: 'access-protected' },
-  { host: 'portal.biel.dev.br', path: '/', method: 'HEAD', surface: 'portal' },
-]);
+import { readConfiguredProductionDomains, validateProductionDomains } from '../lib/production-domains.mjs';
 
 // WHATWG MIME Sniffing: JavaScript MIME type essence match. HTML <script>
 // `type` is compared by its whole essence, NOT by parsing Content-Type
@@ -21,7 +15,15 @@ const JAVASCRIPT_MIME_ESSENCES = new Set([
   'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript',
 ]);
 
-export const ISSUE119_HEADER_TARGETS = TARGETS;
+export function createIssue119HeaderTargets(domains) {
+  const configured = validateProductionDomains(domains);
+  return Object.freeze([
+    Object.freeze({ host: configured.publicSite, path: '/', method: 'GET', expected: 200, surface: 'public-site' }),
+    Object.freeze({ host: configured.publicSite, path: '/__virki_issue119_not_found_20261121__', method: 'GET', expected: 404, surface: 'public-404' }),
+    Object.freeze({ host: configured.hub, path: '/', method: 'HEAD', surface: 'access-protected' }),
+    Object.freeze({ host: configured.portal, path: '/', method: 'HEAD', surface: 'portal' }),
+  ]);
+}
 
 // HTML5 attribute/tag delimiters and CSP directive separators are ASCII
 // whitespace only. JavaScript's \s/trim() additionally accept NBSP, VT and
@@ -551,7 +553,7 @@ export function classifyIssue119Response(target, response) {
   const hasPoweredBy = headers.has('x-powered-by');
   const isAccessRedirect = target.surface === 'access-protected' && response.status === 302;
   const hstsPresent = hasValidHstsAge(hsts);
-  const common = { host: target.host, path: target.path, status: response.status,
+  const common = { host: target.host, path: target.path, surface: target.surface, status: response.status,
     hsts: hstsPresent ? 'present' : 'missing', poweredBy: hasPoweredBy ? 'exposed' : 'absent' };
 
   if (target.surface === 'access-protected') {
@@ -670,9 +672,10 @@ async function fetchTarget(target) {
   return { status: response.status, headers: response.headers, body };
 }
 
-export async function collectIssue119HeaderEvidence(request = fetchTarget) {
+export async function collectIssue119HeaderEvidence(request = fetchTarget,
+  targets = createIssue119HeaderTargets(readConfiguredProductionDomains())) {
   const checks = [];
-  for (const target of TARGETS) {
+  for (const target of targets) {
     try {
       checks.push(classifyIssue119Response(target, await request(target)));
     } catch (_error) {
@@ -682,8 +685,8 @@ export async function collectIssue119HeaderEvidence(request = fetchTarget) {
   }
   return { schema: 'virki.issue119.http-headers.v1',
     mode: 'read-only-unauthenticated-no-redirect',
-    checks, passed: checks.filter((c) => c.host === 'biel.dev.br').length === 2 &&
-      checks.filter((c) => c.host === 'biel.dev.br').every((c) => c.result === 'pass'),
+    checks, passed: checks.filter((c) => c.surface === 'public-site' || c.surface === 'public-404').length === 2 &&
+      checks.filter((c) => c.surface === 'public-site' || c.surface === 'public-404').every((c) => c.result === 'pass'),
     originAndAuthProven: false };
 }
 

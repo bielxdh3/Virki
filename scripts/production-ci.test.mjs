@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { codeqlEvidenceRunDisplayTitle, selectCodeqlEvidenceRun } from "./lib/codeql-evidence-selection.mjs";
 import { classifyExactShaWorkflow, evaluateExactShaCi, evaluateExactShaRelease, verifyExactShaCi } from "./lib/production-ci.mjs";
+import { CANONICAL_REPOSITORY, CANONICAL_SOURCE, EVIDENCE_IMAGE, MIGRATOR_IMAGE, RUNTIME_IMAGE,
+  repositoryIdentityWorkflowOutputs } from "./lib/repository-identity.mjs";
 import { codeqlDocument } from "./fixtures/codeql-documented-sarif.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
@@ -20,10 +22,67 @@ const approvalWorkflow = readFileSync(path.join(repositoryRoot, ".github", "work
 
 test("Ubuntu Validate re-executes root-protected offline transport assertions, not just non-root skips", () => {
   assert.match(workflow,
-    /validate:[\s\S]*?runs-on: ubuntu-latest[\s\S]*?run: npm run test:production-revision[\s\S]*?name: Root-protected offline transport test fixtures\s+if: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && github\.repository == 'bielxdh3\/Virki' \}\}[\s\S]*?run: sudo "\$\(command -v node\)" --test scripts\/offline-production-transport\.test\.mjs/u);
+    /validate:[\s\S]*?needs: identity[\s\S]*?run: npm run test:production-revision[\s\S]*?name: Root-protected offline transport test fixtures\s+if: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && needs\.identity\.outputs\.is_canonical_repository == 'true' \}\}[\s\S]*?run: sudo "\$\(command -v node\)" --test scripts\/offline-production-transport\.test\.mjs/u);
   const source = readFileSync(path.join(repositoryRoot, "scripts", "offline-production-transport.test.mjs"), "utf8");
   assert.match(source, /rootProtectedLinuxOnly = \{ skip: !nativeLinux \|\| process\.getuid\?\.\(\) !== 0 \}/u);
   assert.match(source, /test\("even newly re-signed local CI with failed stage is refused before Git or SSH", rootProtectedLinuxOnly/u);
+});
+
+test("CI, CodeQL evidence, and approval workflows load the checked-in canonical repository identity", () => {
+  const canonicalOutputs = repositoryIdentityWorkflowOutputs(CANONICAL_REPOSITORY);
+  assert.equal(canonicalOutputs.is_canonical_repository, "true");
+  assert.equal(canonicalOutputs.repository_source, CANONICAL_SOURCE);
+  assert.equal(canonicalOutputs.runtime_image, RUNTIME_IMAGE);
+  assert.equal(canonicalOutputs.migrator_image, MIGRATOR_IMAGE);
+  assert.equal(canonicalOutputs.evidence_image, EVIDENCE_IMAGE);
+  assert.match(workflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
+  assert.match(workflow, /is_canonical_repository: \$\{\{ steps\.canonical\.outputs\.is_canonical_repository \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /id: canonical\s+run: node trusted-publisher\/scripts\/repository-identity-cli\.mjs --workflow-output/u);
+  assert.match(approvalWorkflow, /id: canonical\s+run: node scripts\/repository-identity-cli\.mjs --workflow-output/u);
+  assert.doesNotMatch(`${workflow}\n${codeqlEvidenceWorkflow}\n${approvalWorkflow}`,
+    /bielxdh3|ghcr\.io\/bielxdh3|github\.com\/bielxdh3\/Virki/u);
+  assert.match(approvalWorkflow, /github\.actor == github\.repository_owner/u,
+    "production approval remains owner-only");
+  assert.match(approvalWorkflow, /IS_CANONICAL_REPOSITORY.*GITHUB_ACTOR.*PROJECT_OWNER/u,
+    "the approval gate also binds the owner action to the canonical repository identity");
+});
+
+test("CodeQL evidence replay uses trusted identity code when the analyzed SHA predates its CLI", () => {
+  assert.match(codeqlEvidenceWorkflow,
+    /- name: Check out the exact analyzed CodeQL revision[\s\S]*?ref: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/u);
+  assert.match(codeqlEvidenceWorkflow,
+    /- name: Check out the trusted identity publisher code\s+uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1[\s\S]*?ref: \$\{\{ github\.workflow_sha \}\}[\s\S]*?path: trusted-publisher/u);
+  const identityCommand = codeqlEvidenceWorkflow.match(/id: canonical\s+run: node ([^\r\n]+) --workflow-output/u)?.[1];
+  assert.equal(identityCommand, "trusted-publisher/scripts/repository-identity-cli.mjs");
+  assert.match(codeqlEvidenceWorkflow, /ACCEPTED_SHA: \$\{\{ github\.event\.workflow_run\.head_sha \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /ACCEPTED_RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /test "\$\(git rev-parse HEAD\)" = "\$ACCEPTED_SHA"/u);
+  assert.match(codeqlEvidenceWorkflow, /name: codeql-sarif-\$\{\{ github\.event\.workflow_run\.id \}\}[\s\S]*?run-id: \$\{\{ github\.event\.workflow_run\.id \}\}/u);
+  assert.match(codeqlEvidenceWorkflow, /ref="\$EVIDENCE_IMAGE:\$ACCEPTED_SHA-\$ACCEPTED_RUN_ID-codeql"/u);
+
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-codeql-legacy-checkout-"));
+  try {
+    const analyzedCheckout = path.join(directory, "analyzed-checkout");
+    mkdirSync(analyzedCheckout);
+    assert.equal(existsSync(path.join(analyzedCheckout, "scripts", "repository-identity-cli.mjs")), false);
+
+    const trustedCli = path.join(directory, identityCommand);
+    const trustedIdentityModule = path.join(directory, "trusted-publisher", "scripts", "lib", "repository-identity.mjs");
+    mkdirSync(path.dirname(trustedIdentityModule), { recursive: true });
+    copyFileSync(path.join(repositoryRoot, "scripts", "repository-identity-cli.mjs"), trustedCli);
+    copyFileSync(path.join(repositoryRoot, "scripts", "lib", "repository-identity.mjs"), trustedIdentityModule);
+    const outputFile = path.join(directory, "github-output");
+    writeFileSync(outputFile, "", "utf8");
+    const result = spawnSync(process.execPath, [trustedCli, "--workflow-output"], {
+      cwd: directory,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_OUTPUT: outputFile, GITHUB_REPOSITORY: CANONICAL_REPOSITORY }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(readFileSync(outputFile, "utf8"), /^is_canonical_repository=true$/mu);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("A02 hosted CI must execute the first-ADMIN bootstrap against a separately cloned virgin PostgreSQL", () => {
@@ -93,7 +152,7 @@ function publicationNeedsAreSafe(source) {
   const needsLines = publisher.filter((line) => /^ {4}needs:/u.test(line));
   const ifLines = publisher.filter((line) => /^ {4}if:/u.test(line));
   if (needsLines.length !== 1 || ifLines.length !== 1) return false;
-  if (ifLines[0].trim() !== "if: github.event_name == 'push' && github.ref == 'refs/heads/main'") return false;
+  if (ifLines[0].trim() !== "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.identity.outputs.is_canonical_repository == 'true'") return false;
   // A custom always() or success() expression here would override the
   // GitHub Actions default success() gating on every needs dependency.
   const needs = /^ {4}needs: \[([a-z0-9, -]+)\]\s*$/u.exec(needsLines[0]);
@@ -332,7 +391,7 @@ test("the GitHub CLI query is pinned to the exact workflow SHA and fails closed"
   assert.equal(calls.length, 4);
   for (const call of calls.slice(0, 3)) {
     assert.equal(call.command, "gh");
-    assert.equal(call.args[call.args.indexOf("--repo") + 1], "bielxdh3/Virki");
+    assert.equal(call.args[call.args.indexOf("--repo") + 1], CANONICAL_REPOSITORY);
     assert.equal(call.options.cwd, "/repo");
   }
   assert.ok(calls[0].args.includes("--commit"));
@@ -347,7 +406,7 @@ test("the GitHub CLI query is pinned to the exact workflow SHA and fails closed"
   assert.ok(evidenceRunList.includes("codeql-evidence.yml"));
   assert.ok(evidenceRunList.includes("workflow_run"));
   assert.ok(evidenceRunList.includes("databaseId,displayTitle,status,conclusion,event,headBranch,createdAt"));
-  assert.deepEqual(calls[3].args, ["run", "view", "98765", "--repo", "bielxdh3/Virki", "--log"]);
+  assert.deepEqual(calls[3].args, ["run", "view", "98765", "--repo", CANONICAL_REPOSITORY, "--log"]);
 
   const unavailable = verifyExactShaCi({
     revision,
@@ -454,21 +513,37 @@ test("a publisher log naming another CodeQL run cannot satisfy the exact-SHA evi
 });
 
 test("private GHCR images publish only after exact main-push builds pass on both architectures", () => {
-  assert.match(workflow, /production-images:[\s\S]*?if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/u);
+  assert.match(workflow, /production-images:[\s\S]*?if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && needs\.identity\.outputs\.is_canonical_repository == 'true'/u);
   assert.match(workflow, /needs: \[identity, validate, authenticated-e2e, email-worker-hol, recovery-pg18, tooling-policy, production-audit\][\s\S]*?arch: amd64[\s\S]*?runner: ubuntu-latest[\s\S]*?arch: arm64[\s\S]*?runner: ubuntu-24\.04-arm/u);
   assert.match(workflow, /--target production[\s\S]*?--target migrator/u);
   assert.match(workflow, /VIRKI_BUILD_REVISION=\$\{\{ github\.sha \}\}[\s\S]*?docker image inspect[\s\S]*?node scripts\/production-runtime-smoke\.mjs/u);
+  assert.match(workflow, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
+  assert.match(workflow, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
+  assert.match(workflow, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
+  assert.match(workflow, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+  assert.doesNotMatch(workflow, /VIRKI_(?:PUBLIC_SITE|PORTAL|HUB)_HOSTNAME:\s*\$\{\{\s*vars\.VIRKI_(?:PUBLIC_SITE|PORTAL|HUB)_HOSTNAME\s*\}\}:-/u);
   const migratorSmoke = workflow.indexOf("name: Production migrator image smoke");
   const publishStep = workflow.indexOf("name: Publish tested private GHCR images and record exact manifest digests");
   assert.ok(migratorSmoke >= 0 && publishStep > migratorSmoke);
   assert.ok(workflow.includes("VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}"));
   assert.ok(workflow.includes("node scripts/production-migrator-smoke.mjs"));
   assert.ok(workflow.includes("packages: write"));
-  const runtimePackage = workflow.indexOf("runtime=ghcr.io/bielxdh3/virki-runtime");
-  const migratorPackage = workflow.indexOf("migrator=ghcr.io/bielxdh3/virki-migrator");
+  const publishEnd = workflow.indexOf("\n      - name:", publishStep + 1);
+  const publishBlock = workflow.slice(publishStep, publishEnd < 0 ? undefined : publishEnd);
+  for (const [name, output] of [
+    ["PROJECT_OWNER", "repository_owner"], ["CONTAINER_REGISTRY", "container_registry"],
+    ["RUNTIME_PACKAGE", "runtime_package"], ["MIGRATOR_PACKAGE", "migrator_package"],
+    ["EVIDENCE_PACKAGE", "evidence_package"], ["RUNTIME_IMAGE", "runtime_image"],
+    ["MIGRATOR_IMAGE", "migrator_image"], ["EVIDENCE_IMAGE", "evidence_image"],
+  ]) {
+    assert.ok(publishBlock.includes(`${name}: \${{ needs.identity.outputs.${output} }}`),
+      `${name} must be wired from the canonical identity job output.`);
+  }
+  const runtimePackage = workflow.indexOf('runtime="$RUNTIME_IMAGE"');
+  const migratorPackage = workflow.indexOf('migrator="$MIGRATOR_IMAGE"');
   assert.ok(runtimePackage >= 0 && migratorPackage > runtimePackage);
   const privacyCheck = workflow.indexOf('test "$visibility" = private');
-  const registryLogin = workflow.indexOf("docker login ghcr.io");
+  const registryLogin = workflow.indexOf('docker login "$CONTAINER_REGISTRY"');
   const registryPush = workflow.indexOf("docker push");
   const manifest = workflow.indexOf("virki-production-images.manifest");
   assert.ok(privacyCheck > publishStep && privacyCheck < registryLogin && registryLogin < registryPush && registryPush < manifest);
@@ -483,17 +558,28 @@ test("private GHCR images publish only after exact main-push builds pass on both
 });
 
 test("PR runtime smoke builds and supplies the exact-revision migrator fixture", () => {
+  const runtimeBuild = workflow.indexOf("name: Build production Docker image");
   const build = workflow.indexOf("name: Build production migrator image for runtime smoke");
   const smoke = workflow.indexOf("name: Production runtime smoke");
-  assert.ok(build >= 0 && smoke > build,
-    "the PR validation job must build the migrator before running the production runtime smoke");
+  assert.ok(runtimeBuild >= 0 && build > runtimeBuild && smoke > build,
+    "the PR validation job must build both production images before running the production runtime smoke");
+  const runtimeBuildStep = workflow.slice(runtimeBuild, build);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www\.example\.test/u);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_PORTAL_HOSTNAME=portal\.example\.test/u);
+  assert.match(runtimeBuildStep, /--build-arg VIRKI_HUB_HOSTNAME=hub\.example\.test/u);
   const buildStep = workflow.slice(build, smoke);
   assert.match(buildStep, /if: github\.event_name == 'pull_request'/u);
+  assert.match(buildStep, /--build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www\.example\.test/u);
+  assert.match(buildStep, /--build-arg VIRKI_PORTAL_HOSTNAME=portal\.example\.test/u);
+  assert.match(buildStep, /--build-arg VIRKI_HUB_HOSTNAME=hub\.example\.test/u);
   assert.match(buildStep, /--target migrator --tag virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   const nextStep = workflow.indexOf("\n      - name:", smoke + 1);
   const smokeStep = workflow.slice(smoke, nextStep < 0 ? undefined : nextStep);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: www\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: portal\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: hub\.example\.test/u);
 });
 
 test("all production Docker builds and the disposable role fixture provide required surface hostnames", () => {
@@ -528,25 +614,39 @@ test("all production Docker builds and the disposable role fixture provide requi
   }
 });
 
-test("main production runtime smoke receives the migrator image built for its exact revision", () => {
+test("main production runtime smoke receives exact images and isolated test surface hosts", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   const build = publisher.indexOf("name: Build production and migrator images");
   const smoke = publisher.indexOf("name: Production runtime smoke");
   assert.ok(build >= 0 && smoke > build,
     "the main production job must build both images before the runtime smoke");
+  const buildStep = publisher.slice(build, smoke);
+  assert.match(buildStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
+  assert.match(buildStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
+  assert.match(buildStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
+  assert.match(buildStep, /--build-arg "VIRKI_PUBLIC_SITE_HOSTNAME=\$VIRKI_PUBLIC_SITE_HOSTNAME"[\s\S]*?--build-arg "VIRKI_PORTAL_HOSTNAME=\$VIRKI_PORTAL_HOSTNAME"[\s\S]*?--build-arg "VIRKI_HUB_HOSTNAME=\$VIRKI_HUB_HOSTNAME"/u);
   const smokeStep = publisher.slice(smoke).split("\n      - name:")[0];
   assert.match(smokeStep, /VIRKI_RUNTIME_IMAGE: virki-production-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_ARCH: \$\{\{ matrix\.arch \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
+  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: www\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: portal\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: hub\.example\.test/u);
   assert.match(smokeStep, /^ {8}run: node scripts\/production-runtime-smoke\.mjs$/mu);
+  const runtimeSmokeSource = readFileSync(path.join(repositoryRoot, "scripts", "production-runtime-smoke.mjs"), "utf8");
+  assert.match(runtimeSmokeSource, /readConfiguredProductionDomains/u);
+  assert.doesNotMatch(runtimeSmokeSource, /(?:biel\.dev\.br|portal\.biel\.dev\.br|hub\.biel\.dev\.br)/u);
   const revision = "0123456789abcdef0123456789abcdef01234567";
   const runSmoke = (step) => {
     const envBlock = step.match(/^ {8}env:\r?\n([\s\S]*?)^ {8}run:/mu)?.[1] ?? "";
     const configured = Object.fromEntries([...envBlock.matchAll(/^ {10}([A-Z_]+): (.+)$/gmu)]
       .map((match) => [match[1], match[2]
         .replaceAll("${{ github.sha }}", revision)
-        .replaceAll("${{ matrix.arch }}", "arm64")]));
+        .replaceAll("${{ matrix.arch }}", "arm64")
+        .replaceAll("${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}", "biel.dev.br")
+        .replaceAll("${{ vars.VIRKI_PORTAL_HOSTNAME }}", "portal.biel.dev.br")
+        .replaceAll("${{ vars.VIRKI_HUB_HOSTNAME }}", "hub.biel.dev.br")]));
     const childEnv = { ...process.env, ...configured, VIRKI_BUILD_ARCH: "arm64",
       VIRKI_BUILD_REVISION: revision, GITHUB_ACTIONS: "false" };
     if (!Object.hasOwn(configured, "VIRKI_MIGRATOR_IMAGE")) delete childEnv.VIRKI_MIGRATOR_IMAGE;
@@ -568,6 +668,11 @@ test("main production runtime smoke receives the migrator image built for its ex
     "omitting the main-job image must reproduce the failed hosted smoke precondition");
 });
 
+test("CI replaces incident-specific prepared recovery coverage with the generic migration checkpoint gate", () => {
+  assert.match(workflow, /Validate disposable migration Docker ownership, generic recovery, and CI admission[\s\S]*?production-migration-guard\.test\.mjs/u);
+  assert.doesNotMatch(workflow, /production-prepared-recovery\.test\.mjs/u);
+});
+
 test("main-push image attestations bind both published digests to the exact hosted workflow", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   assert.ok(publicationNeedsAreSafe(workflow));
@@ -587,7 +692,7 @@ test("main-push image attestations bind both published digests to the exact host
   for (const [name, start, end] of [["runtime", runtime, migrator], ["migrator", migrator, verify]]) {
     const step = publisher.slice(start, end);
     assert.match(step, /uses: actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6/u);
-    assert.ok(step.includes("subject-name: ghcr.io/bielxdh3/virki-" + name));
+    assert.ok(step.includes(`subject-name: \${{ needs.identity.outputs.${name}_image }}`));
     assert.ok(step.includes("subject-digest: ${{ steps.publish-images.outputs." + name + "_digest }}"));
     assert.match(step, /push-to-registry: false/u);
   }
@@ -596,15 +701,15 @@ test("main-push image attestations bind both published digests to the exact host
     'RUNTIME_DIGEST: ${{ steps.publish-images.outputs.runtime_digest }}',
     'MIGRATOR_DIGEST: ${{ steps.publish-images.outputs.migrator_digest }}',
     'gh attestation verify "oci://$image@$digest"',
-    '--repo bielxdh3/Virki',
-    '--signer-workflow bielxdh3/Virki/.github/workflows/ci.yml',
+    '--repo "$PROJECT_REPOSITORY"',
+    '--signer-workflow "$CI_WORKFLOW"',
     '--source-digest "$GITHUB_SHA"',
     '--signer-digest "$GITHUB_SHA"',
     '--source-ref refs/heads/main',
     '--deny-self-hosted-runners',
     '--predicate-type https://slsa.dev/provenance/v1',
-    'verify_image ghcr.io/bielxdh3/virki-runtime "$RUNTIME_DIGEST"',
-    'verify_image ghcr.io/bielxdh3/virki-migrator "$MIGRATOR_DIGEST"'
+    'verify_image "$RUNTIME_IMAGE" "$RUNTIME_DIGEST"',
+    'verify_image "$MIGRATOR_IMAGE" "$MIGRATOR_DIGEST"'
   ]) assert.ok(verification.includes(requirement), requirement);
   assert.match(verification, /set -euo pipefail/u);
 });
@@ -718,7 +823,7 @@ test("hosted Compose admission explicitly selects legacy access mode without mut
 test("hosted Linux CI explicitly executes native machine-id race regression with root privileges", () => {
   const normalized = workflow.replace(/\r\n/gu, "\n");
   const command = 'sudo "$(command -v node)" --test infra/offline/trusted-owner-machine-id-race.test.mjs';
-  assert.match(normalized, /- name: Verify native machine-id inode race defenses as root\n {8}if: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && github\.repository == 'bielxdh3\/Virki' \}\}\n(?:[^\n]*\n){0,4}\s+run: sudo "\$\(command -v node\)" --test infra\/offline\/trusted-owner-machine-id-race\.test\.mjs/u);
+  assert.match(normalized, /- name: Verify native machine-id inode race defenses as root\n {8}if: \$\{\{ runner\.environment == 'github-hosted' && runner\.os == 'Linux' && needs\.identity\.outputs\.is_canonical_repository == 'true' \}\}\n(?:[^\n]*\n){0,4}\s+run: sudo "\$\(command -v node\)" --test infra\/offline\/trusted-owner-machine-id-race\.test\.mjs/u);
   assert.ok(normalized.includes(command), "root-only native race tests cannot disappear from CI unnoticed");
   assert.ok(!normalized.includes("|| true " + command), "the native test must fail the job on failure");
 });
@@ -772,7 +877,7 @@ test("authenticated E2E uses the real PostgreSQL role initializer and scoped dis
   assert.doesNotMatch(e2e, /services:\r?\n\x20+postgres:/u);
 });
 
-test("public production browser validation precedes disposable database credential creation", () => {
+test("public browser validation uses a deterministic origin before disposable database credentials", () => {
   const e2e = workflow.match(/authenticated-e2e:[\s\S]*?(?=\n\x20{2}[a-z-]+:|$)/u)?.[0] ?? "";
   const install = e2e.indexOf("- name: Install Playwright Chromium");
   const publicGate = e2e.indexOf("- name: Verify public production 200/404 CSP and navigation in real Chromium");
@@ -780,8 +885,24 @@ test("public production browser validation precedes disposable database credenti
   assert.ok(install >= 0 && install < publicGate && publicGate < database,
     "public Next build and browser validation must run before database credentials exist");
   const gate = e2e.slice(publicGate, database);
+  assert.ok(e2e.includes("PUBLIC_SITE_URL: https://www.example.test"),
+    "the E2E job must use its deterministic, non-production public origin");
+  assert.ok(!gate.includes("PUBLIC_SITE_URL:"),
+    "the browser step must inherit the test origin instead of overriding it with an unset production variable");
   assert.match(gate, /run: \|\r?\n\s+npm run build --workspace @virki\/public-site\r?\n\s+npm run test:issue119:public-browser/u);
   assert.doesNotMatch(gate, /(?:^|\n)\s*(?:if|continue-on-error):/u);
+});
+
+test("application builds use a canonical fictional HTTPS origin in CI", () => {
+  const start = workflow.indexOf("- name: Build applications");
+  assert.ok(start >= 0);
+  const end = workflow.indexOf("\n      - name:", start + 1);
+  const step = workflow.slice(start, end < 0 ? undefined : end);
+  assert.ok(step.includes("PUBLIC_SITE_URL: https://www.example.test"));
+  assert.ok(step.includes("VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test"));
+  assert.ok(step.includes("VIRKI_PORTAL_HOSTNAME: portal.example.test"));
+  assert.ok(step.includes("VIRKI_HUB_HOSTNAME: hub.example.test"));
+  assert.match(step, /run: npm run build/u);
 });
 
 test("CI and CodeQL run on stacked cdx pull requests while production builds remain main-push only", () => {
@@ -789,7 +910,7 @@ test("CI and CodeQL run on stacked cdx pull requests while production builds rem
     assert.match(source, /pull_request:\r?\n\x20{4}branches:\r?\n\x20{6}- main\r?\n\x20{6}- ["']?cdx\/\*\*["']?/u);
     assert.match(source, /push:\r?\n\x20{4}branches:\r?\n\x20{6}- main/u);
   }
-  assert.match(workflow, /production-images:[\s\S]*?if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/u);
+  assert.match(workflow, /production-images:[\s\S]*?if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && needs\.identity\.outputs\.is_canonical_repository == 'true'/u);
 });
 
 test("CodeQL analysis stays read-only and preserves SARIF for later trusted publication", () => {
@@ -843,6 +964,7 @@ test("production approval waits for the exact CodeQL evidence publication and ch
 });
 
 test("production approval selects the latest successful exact main-push run by workflow and SHA", () => {
+  assert.match(approvalWorkflow, /github\.actor == github\.repository_owner/u);
   assert.match(approvalWorkflow, /node scripts\/production-run-selector\.mjs --name "\$workflow" --sha "\$TARGET_SHA"/u);
   assert.doesNotMatch(approvalWorkflow, /\[\[ "\$count" -eq 1 \]\]/u);
   assert.match(approvalWorkflow, /Latest exact main-push \$workflow run failed or was cancelled/u);
