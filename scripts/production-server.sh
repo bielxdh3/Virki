@@ -204,9 +204,22 @@ verify_image_manifest() {
 }
 
 load_repository_identity() {
-  local identity_output
+  local identity_output identity_dir archive
   local -a identity_fields=()
-  identity_output=$(node "$source_dir/scripts/repository-identity-cli.mjs" --shell-lines) || fail 'Checked-in repository identity could not be read.'
+  if [[ -n "$source_dir" ]]; then
+    identity_output=$(node "$source_dir/scripts/repository-identity-cli.mjs" --shell-lines) || fail 'Checked-in repository identity could not be read.'
+  else
+    verify_source_archive
+    archive="$temp_dir/source-$revision-$archive_id.tar"
+    identity_dir=$(mktemp -d "$temp_dir/.repository-identity.XXXXXXXX") || fail 'Could not allocate verified repository identity workspace.'
+    identity_output=$(
+      trap 'rm -rf -- "$identity_dir"' EXIT
+      mkdir -p -- "$identity_dir/scripts/lib" || fail 'Verified repository identity workspace could not be prepared.'
+      tar --extract --file "$archive" --to-stdout scripts/repository-identity-cli.mjs > "$identity_dir/scripts/repository-identity-cli.mjs" || fail 'Verified repository identity CLI could not be staged.'
+      tar --extract --file "$archive" --to-stdout scripts/lib/repository-identity.mjs > "$identity_dir/scripts/lib/repository-identity.mjs" || fail 'Verified repository identity module could not be staged.'
+      node "$identity_dir/scripts/repository-identity-cli.mjs" --shell-lines
+    ) || fail 'Checked-in repository identity could not be read.'
+  fi
   mapfile -t identity_fields <<< "$identity_output"
   ((${#identity_fields[@]} == 6)) || fail 'Checked-in repository identity is malformed.'
   canonical_owner=${identity_fields[0]}
