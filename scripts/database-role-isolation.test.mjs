@@ -604,6 +604,9 @@ function buildMigrationRunner(testRunId) {
     "buildx", "build", "--load", "--platform", "linux/amd64", "--progress", "plain",
     "--file", "infra/Dockerfile.prod", "--target", "migrator",
     "--build-arg", `VIRKI_BUILD_REVISION=${revision}`,
+    "--build-arg", "VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test",
+    "--build-arg", "VIRKI_PORTAL_HOSTNAME=portal.example.test",
+    "--build-arg", "VIRKI_HUB_HOSTNAME=hub.example.test",
     "--label", `virki.role-test.run=${testRunId}`,
     "--tag", image, "."
   ], "build disposable Prisma migration runner", { timeout: 20 * 60 * 1000, maxBuffer: 30 * 1024 * 1024 });
