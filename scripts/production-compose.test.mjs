@@ -398,7 +398,13 @@ test("database role setup follows migrations before first install and applicatio
     assert.ok(reconcileAt > body.indexOf(migrationMarker), `${name} must migrate before provisioning postmigration roles`);
     assert.ok(reconcileAt < body.indexOf(serviceMarker), `${name} must provision roles before verifying or starting application services`);
   }
-  assert.match(deploy ?? "", /apply_production_migrations\s+resume_services true/u,
+  assert.ok(deploy, "deploy must remain an explicit production-server action");
+  const migrationAppliedAt = deploy.indexOf("apply_production_migrations");
+  const resumePhaseAt = deploy.indexOf("deploy_diagnostic_phase=service_resume");
+  const resumeAt = deploy.indexOf("resume_services true");
+  assert.ok(migrationAppliedAt >= 0 && resumePhaseAt > migrationAppliedAt && resumeAt > resumePhaseAt,
+    "deploy must apply and verify migrations before entering the service-resume phase");
+  assert.doesNotMatch(deploy, /reconcile_application_database_roles/u,
     "deploy must not repeat role reconciliation immediately after its migration phase already applied it");
 });
 
