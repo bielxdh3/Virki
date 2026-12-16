@@ -8,7 +8,7 @@ import "./production-migration-guard.test.mjs";
 import { fileURLToPath } from "node:url";
 import { deployProduction } from "./deploy-production.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
-import { addCleanupDiagnostic, createDeployDiagnostic, formatDeployFailure } from "./lib/production-diagnostics.mjs";
+import { addCleanupDiagnostic, createDeployDiagnostic, formatDeployFailure, MAX_PRODUCTION_DIAGNOSTIC_BYTES } from "./lib/production-diagnostics.mjs";
 import { DOCKER_SCRIPT, runAcceptedProductionPreflight, runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
@@ -2035,6 +2035,118 @@ test("first-install uses the exact-SHA CI GHCR provenance and invokes only the g
   assert.equal(calls.filter((call) => call === "ssh").length, 1);
   assert.equal(existsSync(path.dirname(sourceArchivePath)), false);
   assert.equal(existsSync(path.dirname(imageArchivePath)), false);
+});
+
+test("interrupted deploy summaries preserve every emitted marker combination", () => {
+  const cleanupStates = ["ok", "failed"];
+  const interruptedCombinations = [];
+  for (const maintenance of ["active", "inactive"]) {
+    for (const tunnelStop of ["confirmed", "not_confirmed"]) {
+      for (const staging of cleanupStates) {
+        for (const migratorLog of cleanupStates) {
+          for (const payload of ["empty", "sanitized_log", "capture_failure"]) {
+            interruptedCombinations.push({ maintenance, tunnelStop, staging, migratorLog, payload });
+          }
+        }
+      }
+    }
+  }
+
+  for (const combination of interruptedCombinations) {
+    const stdout = [
+      "VIRKI_REMOTE_DEPLOY_STARTED=1",
+      ...(combination.payload === "sanitized_log" ? ["VIRKI_MIGRATOR_LOG|safe migration diagnostic"] : []),
+    ].join("\n");
+    const stderr = [
+      "VIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=23",
+      `VIRKI_DEPLOY_RESULT=interrupted maintenance=${combination.maintenance} tunnel_stop=${combination.tunnelStop} staging=${combination.staging} migrator_log=${combination.migratorLog} primary_status=23`,
+      ...(combination.payload === "capture_failure" ? ["VIRKI_MIGRATOR_CAPTURE_FAILURE status=9"] : []),
+      "VIRKI_ROUTED_SERVICE_STOP service=cloudflared result=confirmed",
+    ].join("\n");
+    const diagnostic = createDeployDiagnostic({ status: 23, stdout, stderr }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment failed.",
+      addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true }));
+    const expected = [
+      "Remote deployment did not complete.",
+      "Deployment result: interrupted.",
+      "Remote phase: migrator.",
+      "Migrator status: 23.",
+      ...(combination.payload === "capture_failure" ? ["Migrator log capture failed with status=9."] : []),
+      `Remote cleanup: initial staging cleanup ${combination.staging === "failed" ? "failed" : "confirmed"}; initial migrator log cleanup ${combination.migratorLog === "failed" ? "failed" : "confirmed"}.`,
+      `Maintenance marker/guard is ${combination.maintenance}.`,
+      `Cloudflare tunnel stop was ${combination.tunnelStop === "confirmed" ? "confirmed" : "not confirmed"}.`,
+      "routed service stops=cloudflared:confirmed.",
+      "The client staging-cleanup retry confirmed removal (cleanup status=0).",
+      ...(combination.payload === "sanitized_log"
+        ? [`Sanitized migrator output (up to ${MAX_PRODUCTION_DIAGNOSTIC_BYTES} bytes):`, "safe migration diagnostic"]
+        : []),
+    ].join("\n");
+
+    assert.equal(formatted, expected,
+      `interrupted marker combination: ${JSON.stringify(combination)}`);
+  }
+});
+
+test("completed deploy summaries preserve every valid result, cleanup, and post-resume combination", () => {
+  const completedCombinations = [];
+  for (const [staging, migratorLog] of [["failed", "ok"], ["ok", "failed"], ["failed", "failed"]]) {
+    for (const postResumeStatus of [0, 23]) {
+      for (const retryStatus of [0, 9]) {
+        completedCombinations.push({
+          result: "completed_cleanup_failed",
+          staging,
+          migratorLog,
+          postResumeStatus,
+          retryStatus,
+        });
+      }
+    }
+  }
+  for (const retryStatus of [0, 9]) {
+    completedCombinations.push({
+      result: "completed_after_resume_error",
+      staging: "ok",
+      migratorLog: "ok",
+      postResumeStatus: 23,
+      retryStatus,
+    });
+  }
+
+  for (const combination of completedCombinations) {
+    const stdout = "VIRKI_REMOTE_DEPLOY_STARTED=1\n";
+    const stderr = [
+      ...(combination.postResumeStatus > 0
+        ? [`VIRKI_DEPLOY_DIAGNOSTIC phase=service_resume primary_status=${combination.postResumeStatus}`]
+        : []),
+      `VIRKI_DEPLOY_RESULT=${combination.result} maintenance=inactive tunnel=running staging=${combination.staging} migrator_log=${combination.migratorLog} post_resume_status=${combination.postResumeStatus}`,
+    ].join("\n");
+    const diagnostic = createDeployDiagnostic({
+      status: combination.postResumeStatus || 1,
+      stdout,
+      stderr,
+    }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment failed.",
+      addCleanupDiagnostic(diagnostic, { status: combination.retryStatus }, { remote: true }));
+    const retry = combination.retryStatus === 0
+      ? "The client staging-cleanup retry confirmed removal (cleanup status=0)."
+      : "The client staging-cleanup retry could not confirm removal (cleanup status=9; remote).";
+    const expected = [
+      "Production deployment completed.",
+      `Deployment result: ${combination.result}.`,
+      ...(combination.postResumeStatus > 0 ? [
+        "Remote phase: service_resume.",
+        `Primary status: ${combination.postResumeStatus}.`,
+      ] : []),
+      `Post-resume command status: ${combination.postResumeStatus}.`,
+      `Remote cleanup: initial staging cleanup ${combination.staging === "failed" ? "failed" : "confirmed"}; initial migrator log cleanup ${combination.migratorLog === "failed" ? "failed" : "confirmed"}.`,
+      "Maintenance marker is inactive.",
+      "Cloudflare Tunnel was verified running.",
+      retry,
+    ].join("\n");
+
+    assert.equal(formatted, expected,
+      `completed marker combination: ${JSON.stringify(combination)}`);
+  }
 });
 
 test("failed deploy commands preserve bounded diagnostics and separate cleanup status", async (suite) => {

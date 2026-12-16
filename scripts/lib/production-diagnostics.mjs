@@ -188,6 +188,7 @@ export function createDeployDiagnostic(result, { phase = "remote_deploy", remote
 
   return {
     phase: protocol.remotePhase ?? fallbackPhase,
+    remotePhase: protocol.remotePhase ?? null,
     primaryStatus: validStatus(protocol.remoteStatus) ? protocol.remoteStatus : validStatus(result?.status) ? result.status : null,
     cleanupStatus: null,
     failureKind: classifyFailure(result, { remote, remoteStarted: protocol.remoteStarted }),
@@ -198,6 +199,7 @@ export function createDeployDiagnostic(result, { phase = "remote_deploy", remote
     cleanupSpawnErrorCode: undefined,
     cleanupSignal: undefined,
     routedServiceStops: protocol.routedServiceStops,
+    remoteDeployResultKind: protocol.remoteDeployResult?.kind ?? null,
     deploymentCompleted: protocol.remoteDeployResult?.kind === "completed_cleanup_failed" || protocol.remoteDeployResult?.kind === "completed_after_resume_error",
     deploymentInterrupted: protocol.remoteDeployResult?.kind === "interrupted",
     remoteMaintenanceState: protocol.remoteDeployResult?.maintenanceState ?? null,
@@ -206,7 +208,7 @@ export function createDeployDiagnostic(result, { phase = "remote_deploy", remote
     remoteStagingCleanupFailed: protocol.remoteDeployResult?.stagingCleanupFailed ?? false,
     remoteMigratorLogCleanupFailed: protocol.remoteDeployResult?.migratorLogCleanupFailed ?? false,
     postResumeStatus: protocol.remoteDeployResult?.postResumeStatus ?? null,
-    remotePrimaryStatus: protocol.remoteDeployResult?.primaryStatus ?? null,
+    remotePrimaryStatus: protocol.remoteDeployResult?.primaryStatus ?? protocol.remoteStatus ?? null,
     log: protocol.log,
     baseMessage: summary,
   };
@@ -233,17 +235,44 @@ export function addCleanupDiagnostic(diagnostic, cleanupResult, { remote = true 
 }
 
 export function formatDeployFailure(message, diagnostic) {
-  if (diagnostic.deploymentInterrupted) {
-    const primaryStatus = diagnosticStatus(diagnostic.remotePrimaryStatus);
-    const tunnelStop = diagnostic.remoteTunnelStopResult === "confirmed" ? "confirmed" : "not confirmed";
+  if (diagnostic.deploymentInterrupted || diagnostic.deploymentCompleted) {
+    const resultKind = diagnostic.remoteDeployResultKind ?? (diagnostic.deploymentInterrupted
+      ? "interrupted"
+      : diagnostic.remoteStagingCleanupFailed || diagnostic.remoteMigratorLogCleanupFailed
+        ? "completed_cleanup_failed"
+        : "completed_after_resume_error");
+    const lines = [diagnostic.deploymentInterrupted
+      ? "Remote deployment did not complete."
+      : "Production deployment completed."];
+    lines.push(`Deployment result: ${resultKind}.`);
+    if (diagnostic.remotePhase) lines.push(`Remote phase: ${diagnostic.remotePhase}.`);
+    if (validStatus(diagnostic.remotePrimaryStatus)) {
+      const label = diagnostic.remotePhase === "migrator" ? "Migrator status" : "Primary status";
+      lines.push(`${label}: ${diagnosticStatus(diagnostic.remotePrimaryStatus)}.`);
+    }
+    if (validStatus(diagnostic.migratorCaptureFailureStatus) && diagnostic.migratorCaptureFailureStatus > 0) {
+      lines.push(`Migrator log capture failed with status=${diagnostic.migratorCaptureFailureStatus}.`);
+    }
+    if (diagnostic.deploymentCompleted) {
+      lines.push(`Post-resume command status: ${diagnosticStatus(diagnostic.postResumeStatus)}.`);
+    }
+    const remoteCleanup = [
+      `initial staging cleanup ${diagnostic.remoteStagingCleanupFailed ? "failed" : "confirmed"}`,
+      `initial migrator log cleanup ${diagnostic.remoteMigratorLogCleanupFailed ? "failed" : "confirmed"}`,
+    ];
+    lines.push(`Remote cleanup: ${remoteCleanup.join("; ")}.`);
+    if (diagnostic.deploymentInterrupted) {
+      const tunnelStop = diagnostic.remoteTunnelStopResult === "confirmed" ? "confirmed" : "not confirmed";
+      lines.push(`Maintenance marker/guard is ${diagnostic.remoteMaintenanceState}.`);
+      lines.push(`Cloudflare tunnel stop was ${tunnelStop}.`);
+    } else {
+      lines.push(`Maintenance marker is ${diagnostic.remoteMaintenanceState}.`);
+      lines.push(`Cloudflare Tunnel was verified ${diagnostic.remoteTunnelState}.`);
+    }
     const routedServiceStops = (Array.isArray(diagnostic.routedServiceStops) ? diagnostic.routedServiceStops : [])
       .filter((stop) => stop && routedServices.has(stop.service) && (stop.result === "confirmed" || stop.result === "failed"))
       .map((stop) => `${stop.service}:${stop.result}`);
-    const routedStops = routedServiceStops.length > 0 ? ` routed service stops=${routedServiceStops.join(",")}.` : "";
-    const cleanupFailures = [];
-    if (diagnostic.remoteStagingCleanupFailed) cleanupFailures.push("initial staging cleanup failed");
-    if (diagnostic.remoteMigratorLogCleanupFailed) cleanupFailures.push("initial migrator log cleanup failed");
-    const remoteCleanup = cleanupFailures.length > 0 ? ` Remote cleanup also failed: ${cleanupFailures.join(" and ")}.` : "";
+    if (routedServiceStops.length > 0) lines.push(`routed service stops=${routedServiceStops.join(",")}.`);
     const retryStatus = diagnosticStatus(
       diagnostic.cleanupStatus,
       diagnostic.cleanupSpawnErrorCode,
@@ -252,25 +281,12 @@ export function formatDeployFailure(message, diagnostic) {
     const retry = diagnostic.cleanupFailureKind === "none"
       ? `The client staging-cleanup retry confirmed removal (cleanup status=${retryStatus}).`
       : `The client staging-cleanup retry could not confirm removal (cleanup status=${retryStatus}; ${diagnostic.cleanupFailureKind}).`;
-    return `Remote deployment did not complete (phase=${diagnostic.phase}; primary status=${primaryStatus}). Maintenance marker/guard is ${diagnostic.remoteMaintenanceState}; Cloudflare Tunnel stop was ${tunnelStop}.${routedStops}${remoteCleanup} ${retry}`;
-  }
-
-  if (diagnostic.deploymentCompleted) {
-    const cleanupFailures = [];
-    if (diagnostic.remoteStagingCleanupFailed) cleanupFailures.push("initial staging cleanup failed");
-    if (diagnostic.remoteMigratorLogCleanupFailed) cleanupFailures.push("initial migrator log cleanup failed");
-    const outcome = cleanupFailures.length > 0
-      ? `Production deployment completed with cleanup failure (${cleanupFailures.join(", ")}).`
-      : `Production deployment completed, but a post-resume command failed with status=${diagnostic.postResumeStatus}.`;
-    const retryStatus = diagnosticStatus(
-      diagnostic.cleanupStatus,
-      diagnostic.cleanupSpawnErrorCode,
-      diagnostic.cleanupSignal,
-    );
-    const retry = diagnostic.cleanupFailureKind === "none"
-      ? `The client staging-cleanup retry confirmed removal (cleanup status=${retryStatus}).`
-      : `The client staging-cleanup retry could not confirm removal (cleanup status=${retryStatus}; ${diagnostic.cleanupFailureKind}).`;
-    return `${outcome} Maintenance marker is inactive and Cloudflare Tunnel was verified running. ${retry}`;
+    lines.push(retry);
+    if (diagnostic.log) {
+      lines.push(`Sanitized migrator output (up to ${MAX_PRODUCTION_DIAGNOSTIC_BYTES} bytes):`);
+      lines.push(diagnostic.log);
+    }
+    return lines.join("\n");
   }
 
   const primaryStatus = diagnosticStatus(
