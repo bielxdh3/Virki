@@ -25,8 +25,27 @@ test("real role initializer path is regular and rejects simulated leaf, parent o
 });
 
 test("reviewed runtime and migrator profiles accept exact owned operations only", () => {
+  const hostEnvironment = {
+    VIRKI_PUBLIC_SITE_HOSTNAME: "www.example.test",
+    VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+    VIRKI_HUB_HOSTNAME: "hub.example.test",
+  };
+  const configuredHostEnvironment = {
+    VIRKI_PUBLIC_SITE_HOSTNAME: "www.virki.invalid",
+    VIRKI_PORTAL_HOSTNAME: "portal.virki.invalid",
+    VIRKI_HUB_HOSTNAME: "hub.virki.invalid",
+  };
+  const configuredHostValues = new Map([
+    ["PUBLIC_SITE_URL=https://www.example.test", `PUBLIC_SITE_URL=https://${configuredHostEnvironment.VIRKI_PUBLIC_SITE_HOSTNAME}`],
+    ["VIRKI_PORTAL_URL=https://portal.example.test", `VIRKI_PORTAL_URL=https://${configuredHostEnvironment.VIRKI_PORTAL_HOSTNAME}`],
+    ["VIRKI_HUB_URL=https://hub.example.test", `VIRKI_HUB_URL=https://${configuredHostEnvironment.VIRKI_HUB_HOSTNAME}`],
+    ["VIRKI_HUB_HOSTNAME=hub.example.test", `VIRKI_HUB_HOSTNAME=${configuredHostEnvironment.VIRKI_HUB_HOSTNAME}`],
+    ["VIRKI_PORTAL_HOSTNAME=portal.example.test", `VIRKI_PORTAL_HOSTNAME=${configuredHostEnvironment.VIRKI_PORTAL_HOSTNAME}`],
+    ["VIRKI_OIDC_ISSUER=https://portal.example.test", `VIRKI_OIDC_ISSUER=https://${configuredHostEnvironment.VIRKI_PORTAL_HOSTNAME}`],
+  ]);
+  const configureHosts = (args) => args.map((value) => configuredHostValues.get(value) ?? value);
   const runtime = { kind: "runtime", owner: OWNER, containers: ["public-run", "hub-run", "hub-native-run", "issuer-run", "database-run", "migrator-run"],
-    network: "validation-network" };
+    network: "validation-network", env: hostEnvironment };
   const label = `org.virki.validation=${OWNER}`;
   const revision = "a".repeat(40);
   const img = `virki-production-ci:${revision}`;
@@ -49,6 +68,15 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     args: publicArgs.map((value) => value === "PUBLIC_SITE_URL=https://www.example.test"
       ? "PUBLIC_SITE_URL=https://attacker.invalid" : value) }), /refused/u,
   "public-site smoke must reject non-fixture canonical origins");
+  const configuredPublicArgs = configureHosts(publicArgs);
+  assert.doesNotThrow(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    env: configuredHostEnvironment, stage: "create-public", args: configuredPublicArgs }),
+  "runtime smoke must accept canonical origins from configured production hostnames");
+  assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    env: configuredHostEnvironment, stage: "create-public",
+    args: configuredPublicArgs.map((value) => value === `PUBLIC_SITE_URL=https://${configuredHostEnvironment.VIRKI_PUBLIC_SITE_HOSTNAME}`
+      ? "PUBLIC_SITE_URL=https://attacker.invalid" : value) }), /refused/u,
+  "runtime smoke must still reject origins that differ from the configured hostnames");
   // These mounts are part of the reviewed privilege boundary; accepting an
   // omitted or duplicate tmpfs silently changes runtime security semantics.
   const firstTmpfs = publicArgs.indexOf("--tmpfs");
@@ -80,6 +108,10 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "--env", `DATABASE_URL=${runtimeDatabaseUrl}`,
     img, "npm", "run", "start", "--workspace", "@virki/issuer"];
   check(runtime, "create-issuer", issuerArgs);
+  const configuredIssuerArgs = configureHosts(issuerArgs);
+  assert.doesNotThrow(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    env: configuredHostEnvironment, stage: "create-issuer", args: configuredIssuerArgs }),
+  "runtime smoke must bind the issuer to the configured portal hostname");
   assert.throws(() => requireOwnedDisposableDockerMutation({ ...runtime, stage: "create-issuer",
     args: issuerArgs.map((value) => value.startsWith("VIRKI_RATE_LIMIT_HASH_SECRET=")
       ? "VIRKI_RATE_LIMIT_HASH_SECRET=invalid" : value) }), /refused/u,
@@ -102,11 +134,22 @@ test("reviewed runtime and migrator profiles accept exact owned operations only"
     "--env", "CLOUDFLARE_ACCESS_AUDIENCE=runtime-smoke-audience",
     "--env", "CLOUDFLARE_TEAM_DOMAIN=runtime.example.invalid", img];
   check(runtime, "create-hub", hubArgs);
+  const configuredHubArgs = configureHosts(hubArgs);
+  assert.doesNotThrow(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    env: configuredHostEnvironment, stage: "create-hub", args: configuredHubArgs }),
+  "runtime smoke must bind Hub URLs to the configured hostnames");
   const nativeArgs = hubArgs
     .filter((value, index, values) => !(/^(?:CLOUDFLARE_ACCESS_JWT_REQUIRED|CLOUDFLARE_ACCESS_AUDIENCE|CLOUDFLARE_TEAM_DOMAIN)=/u.test(value) ||
       (value === "--env" && /^(?:CLOUDFLARE_ACCESS_JWT_REQUIRED|CLOUDFLARE_ACCESS_AUDIENCE|CLOUDFLARE_TEAM_DOMAIN)=/u.test(values[index + 1] ?? ""))))
     .map((value) => value === "hub-run" ? "hub-native-run" : value === "VIRKI_HUB_PERIMETER_MODE=access" ? "VIRKI_HUB_PERIMETER_MODE=native" : value);
   check(runtime, "create-native-hub", nativeArgs);
+  const configuredNativeArgs = configuredHubArgs
+    .filter((value, index, values) => !(/^(?:CLOUDFLARE_ACCESS_JWT_REQUIRED|CLOUDFLARE_ACCESS_AUDIENCE|CLOUDFLARE_TEAM_DOMAIN)=/u.test(value) ||
+      (value === "--env" && /^(?:CLOUDFLARE_ACCESS_JWT_REQUIRED|CLOUDFLARE_ACCESS_AUDIENCE|CLOUDFLARE_TEAM_DOMAIN)=/u.test(values[index + 1] ?? ""))))
+    .map((value) => value === "hub-run" ? "hub-native-run" : value === "VIRKI_HUB_PERIMETER_MODE=access" ? "VIRKI_HUB_PERIMETER_MODE=native" : value);
+  assert.doesNotThrow(() => requireOwnedDisposableDockerMutation({ ...runtime,
+    env: configuredHostEnvironment, stage: "create-native-hub", args: configuredNativeArgs }),
+  "native runtime smoke must bind Hub URLs to the configured hostnames");
   const nativeImageIndex = nativeArgs.indexOf(img);
   for (const injection of [
     ["--env", "CLOUDFLARE_ACCESS_JWT_REQUIRED=false"],
