@@ -6,7 +6,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse
 } from "@simplewebauthn/server";
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import {
   authenticateUserWithRateLimit,
   consumeRateLimitAttemptInTransaction,
@@ -20,6 +20,7 @@ import {
 import { writeAuditLogInTransaction } from "./audit";
 import { assertSecurityElevationCurrentAfterWrite, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { consumeSecurityProofAttempt, decryptTotpSecret, lockActiveLoginAccountInTransaction, verifyTotpCode } from "./security";
+import { isRegistrationResponseJSON } from "./passkey-response";
 import { configuredPasskeyRPs, expectedConfiguredPasskeyRP } from "./surface-hostnames";
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
@@ -269,9 +270,10 @@ export async function startPasskeyRegistration(userId: string, sessionId: string
   return options;
 }
 
-export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: RegistrationResponseJSON, name: string, host?: string, role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
+export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: unknown, name: string, host?: string, role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
   requireAdminPasskeyFlag(role);
   if (adminEnrollmentOnly && role !== "ADMIN") throw FAILURE;
+  if (!isRegistrationResponseJSON(response)) throw FAILURE;
   const safeName = validatePasskeyName(name);
   if (!safeName) throw FAILURE;
   const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.create");

@@ -21,7 +21,7 @@ import {
   startPasskeyRegistration
 } from "@virki/auth/passkeys";
 import { finishSuperSecurityElevationPasskey, startSuperSecurityElevationPasskey } from "@virki/auth/administration";
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 
 export const dynamic = "force-dynamic";
 const noStore = { "cache-control": "no-store" };
@@ -163,7 +163,7 @@ export async function POST(request: Request) {
       const session = await requireProtectedSessionForRequest(enrollmentOnly);
       if (action === "register-verify" || action === "admin-register-verify" || enrollmentOnly) {
         const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
-        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly);
+        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response, property(body, "name", 80), host, role, enrollmentOnly);
         const response = guardedJson({ success: true });
         discardBrowserCookie(response);
         return response;
