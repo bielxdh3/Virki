@@ -50,6 +50,18 @@ test("post-deploy health verifies the approved SHA even after main advances with
   assert.throws(() => parseRemoteProductionCommand(["health", "--expected", "bad"]), /Revision is invalid/u);
 });
 
+test("health without its expected SHA fails before source inspection or preflight", () => {
+  let calls = 0;
+  assert.throws(() => runRemoteProductionCommand(["health"], {
+    config: operatorConfig,
+    execute() { calls += 1; },
+    inspectSource() { calls += 1; },
+    verifyCi() { calls += 1; },
+    preflight() { calls += 1; },
+  }), (error) => error instanceof ProductionRevisionError && error.code === "ARGUMENT_INVALID");
+  assert.equal(calls, 0, "health must not inspect production state or run SSH preflight without its approved revision");
+});
+
 test("remote Linux Bash script uses LF line endings", () => {
   const script = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
   assert.equal(script.includes("\r"), false);
@@ -184,9 +196,10 @@ test("preflight refuses missing protected-container configuration before SSH", a
 });
 
 test("remote actions use a fixed list and a non-interactive Linux Bash runner", () => {
-  for (const action of ["stage", "start", "stop", "status", "ports", "revision", "health", "logs", "backup-verify", "maintenance-on", "maintenance-off", "config"]) {
+  for (const action of ["stage", "start", "stop", "status", "ports", "revision", "logs", "backup-verify", "maintenance-on", "maintenance-off", "config"]) {
     assert.equal(parseRemoteProductionCommand([action]), action);
   }
+  assert.throws(() => parseRemoteProductionCommand(["health"]), (error) => error.code === "ARGUMENT_INVALID");
   assert.throws(() => parseRemoteProductionCommand(["first-install-recovery"]), (error) => error.code === "ARGUMENT_INVALID");
   assert.throws(
     () => parseRemoteProductionCommand(["bash", "-c", "whoami"]),

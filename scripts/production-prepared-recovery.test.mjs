@@ -173,7 +173,9 @@ test("rehearsal alone changes nothing in production", linuxOnly, () => {
     const before = lab.guard();
     const result = run(lab, "assert_prepared_recovery_target; rehearse_prepared_recovery");
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /count:User=3/u);
+    assert.match(result.stdout, /Isolated restore matches production/u);
+    assert.doesNotMatch(result.stdout, /virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc/u,
+      "successful rehearsal output must not disclose the private backup filename");
     assert.equal(lab.guard(), before);
     assert.doesNotMatch(lab.log(), /reconcile-production/u);
     assert.equal(statSync(lab.workerScript).mode & 0o777, 0o600);

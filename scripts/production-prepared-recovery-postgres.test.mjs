@@ -132,7 +132,9 @@ function redactFixtureOutput(value, credentials, environment) {
     .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gu, "[redacted private key block]");
 }
 
-function createPreparedRecoveryScratch(owner, { base = process.env.RUNNER_TEMP ?? os.tmpdir(), createDirectory = mkdirSync } = {}) {
+function createPreparedRecoveryScratch(owner, {
+  base = process.env.RUNNER_TEMP ?? os.tmpdir(), createDirectory = mkdirSync, removeDirectory = rmSync,
+} = {}) {
   const temporaryRoot = mkdtempSync(path.join(base, "virki-prepared-recovery-" + owner + "-"));
   try {
     chmodSync(temporaryRoot, 0o700);
@@ -145,9 +147,11 @@ function createPreparedRecoveryScratch(owner, { base = process.env.RUNNER_TEMP ?
     return { temporaryRoot, dockerConfig, backups };
   } catch (error) {
     try {
-      rmSync(temporaryRoot, { recursive: true, force: false });
+      removeDirectory(temporaryRoot, { recursive: true, force: false });
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "Prepared recovery fixture scratch setup and cleanup both failed.");
+      throw new AggregateError([error, cleanupError], "Prepared recovery fixture scratch setup and cleanup both failed.", {
+        cause: error,
+      });
     }
     throw error;
   }
@@ -298,6 +302,35 @@ test("prepared recovery fixture removes scratch when directory setup fails", () 
     }), /synthetic scratch setup failure/u);
     assert.equal(createdDirectories, 2);
     assert.deepEqual(readdirSync(parent), [], "temporary root must be removed after setup failure");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("prepared recovery fixture preserves the setup failure when scratch cleanup also fails", () => {
+  const parent = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-recovery-cleanup-parent-"));
+  const setupFailure = new Error("synthetic scratch setup failure");
+  const cleanupFailure = new Error("synthetic scratch cleanup failure");
+  let createdDirectories = 0;
+  try {
+    assert.throws(() => createPreparedRecoveryScratch("setup-cleanup-failure", {
+      base: parent,
+      createDirectory(directory, options) {
+        createdDirectories += 1;
+        if (createdDirectories === 2) throw setupFailure;
+        return mkdirSync(directory, options);
+      },
+      removeDirectory() {
+        throw cleanupFailure;
+      },
+    }), (error) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.cause, setupFailure);
+      assert.deepEqual(error.errors, [setupFailure, cleanupFailure]);
+      return true;
+    });
+    assert.equal(createdDirectories, 2);
+    assert.deepEqual(readdirSync(parent).length, 1, "failed cleanup must leave only the task-owned fixture root");
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

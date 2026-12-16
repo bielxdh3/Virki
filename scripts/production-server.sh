@@ -2139,7 +2139,7 @@ rehearse_prepared_recovery() {
   production_data=$(database_query "$(recovery_fingerprint_sql)") || fail 'Production data could not be fingerprinted.'
   [[ -n "$clone_data" && "$clone_data" == "$production_data" ]] || fail 'Production data differs from the restored and migrated backup.'
   printf 'Production migrations are already current at the accepted release; recovery will reconcile database roles only.\n'
-  printf 'Isolated restore of %s matches production:\n%s\n' "$migration_guard_origin_name" "$clone_data"
+  printf 'Isolated restore matches production.\n'
   )
 }
 
