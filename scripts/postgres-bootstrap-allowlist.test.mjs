@@ -38,7 +38,7 @@ test("PostgreSQL bootstrap allowlist accepts every table introduced by committed
 test("PostgreSQL role bootstrap never waits for an interactive password prompt", () => {
   const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
   const invocations = bootstrap.split(/\r?\n/u).filter((line) => /^\s*psql\b/u.test(line));
-  assert.equal(invocations.length, 2, "both role-management SQL entry points must remain explicit");
+  assert.equal(invocations.length, 3, "all role-management SQL connections must remain explicit");
   for (const invocation of invocations) {
     assert.match(invocation, /^\s*psql --no-psqlrc --no-password\b/u,
       "peer-auth failure must stop, never hang waiting for a password");
@@ -74,8 +74,8 @@ test("PostgreSQL role bootstrap clears ambient libpq overrides and pins the loca
   assert.match(bootstrap, /unset PGHOSTADDR PGHOST PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGUSER PGDATABASE/u);
   assert.match(bootstrap, /unset PGPASSWORD PGPASSFILE PGSSLMODE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGSSLCRL/u);
   assert.match(bootstrap, /export PGHOST=\/var\/run\/postgresql\s+export PGPORT=5432/u);
-  assert.equal((bootstrap.match(/--host=\/var\/run\/postgresql/g) ?? []).length, 2);
-  assert.equal((bootstrap.match(/--port=5432/g) ?? []).length, 2);
+  assert.equal((bootstrap.match(/--host=\/var\/run\/postgresql/g) ?? []).length, 3);
+  assert.equal((bootstrap.match(/--port=5432/g) ?? []).length, 3);
   assert.match(bootstrap, /inet_server_addr\(\) IS NOT NULL OR current_setting\('port'\) <> '5432'/u);
 });
 

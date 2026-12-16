@@ -150,14 +150,14 @@ export async function writeAuditLog(input: AuditLogInput): Promise<void> {
 }
 
 export async function writeAuditLogRequired(input: AuditLogInput): Promise<void> {
-  await prisma.auditLog.create({ data: createAuditLogData(input) });
+  await prisma.auditLog.create({ data: createAuditLogData(input), select: { id: true } });
 }
 
 export async function writeAuditLogInTransaction(
   transaction: PrismaTypes.TransactionClient,
   input: AuditLogInput
 ): Promise<void> {
-  await transaction.auditLog.create({ data: createAuditLogData(input) });
+  await transaction.auditLog.create({ data: createAuditLogData(input), select: { id: true } });
 }
 
 const PERSISTED_METADATA_KEYS = new Set([

@@ -363,6 +363,9 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
 
   assert.match(postgres, /POSTGRES_USER:\s*\$\{POSTGRES_USER:-virki_bootstrap\}/u);
   assert.match(postgres, /VIRKI_RUNTIME_DB_PASSWORD:\s*\$\{VIRKI_RUNTIME_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_HUB_DB_PASSWORD:\s*\$\{VIRKI_HUB_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_ISSUER_DB_PASSWORD:\s*\$\{VIRKI_ISSUER_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_SESSION_CLEANUP_DB_PASSWORD:\s*\$\{VIRKI_SESSION_CLEANUP_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_MIGRATOR_DB_PASSWORD:\s*\$\{VIRKI_MIGRATOR_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_PASSWORD:\s*\$\{VIRKI_EMAIL_WORKER_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\s*\$\{VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\?/u);
@@ -374,7 +377,14 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
   assert.match(developmentPostgres, /pg_isready -h 127\.0\.0\.1/u);
   assert.match(migrator, /MIGRATION_DATABASE_URL:\s*\$\{MIGRATION_DATABASE_URL:\?/u);
   assert.doesNotMatch(migrator, /^\s+DATABASE_URL:/mu);
-  assert.ok(applicationServices.every((block) => /DATABASE_URL:\s*\$\{DATABASE_URL:\?/u.test(block)));
+  const serviceDatabaseUrls = [
+    ["hub", "HUB_DATABASE_URL"],
+    ["oidc-issuer", "ISSUER_DATABASE_URL"],
+    ["session-cleanup", "SESSION_CLEANUP_DATABASE_URL"]
+  ];
+  assert.ok(serviceDatabaseUrls.every(([service, variable]) =>
+    new RegExp(`DATABASE_URL:\\s*\\$\\{${variable}:\\?`, "u").test(serviceBlock(productionCompose, service))));
+  assert.ok(applicationServices.every((block) => !/DATABASE_URL:\s*\$\{DATABASE_URL:\?/u.test(block)));
   assert.ok(applicationServices.every((block) => !/MIGRATION_DATABASE_URL|POSTGRES_PASSWORD|VIRKI_RUNTIME_DB_PASSWORD|VIRKI_MIGRATOR_DB_PASSWORD/u.test(block)));
   assert.match(emailWorker, /DATABASE_URL:\s*\$\{EMAIL_WORKER_DATABASE_URL:\?/u);
   assert.doesNotMatch(emailWorker, /DATABASE_URL:\s*\$\{DATABASE_URL:/u);
@@ -385,6 +395,12 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
   assert.match(productionServer, /reconcile_application_database_roles\(\)/u);
   assert.match(environmentTemplate, /^POSTGRES_USER=virki_bootstrap$/mu);
   assert.match(environmentTemplate, /^DATABASE_URL=postgresql:\/\/virki_runtime:/mu);
+  assert.match(environmentTemplate, /^HUB_DATABASE_URL=postgresql:\/\/virki_hub:/mu);
+  assert.match(environmentTemplate, /^ISSUER_DATABASE_URL=postgresql:\/\/virki_issuer:/mu);
+  assert.match(environmentTemplate, /^SESSION_CLEANUP_DATABASE_URL=postgresql:\/\/virki_session_cleanup:/mu);
+  assert.match(environmentTemplate, /^VIRKI_HUB_DB_PASSWORD=replace-with/mu);
+  assert.match(environmentTemplate, /^VIRKI_ISSUER_DB_PASSWORD=replace-with/mu);
+  assert.match(environmentTemplate, /^VIRKI_SESSION_CLEANUP_DB_PASSWORD=replace-with/mu);
   assert.match(environmentTemplate, /^MIGRATION_DATABASE_URL=postgresql:\/\/virki_migrator:/mu);
   assert.match(environmentTemplate, /^VIRKI_RUNTIME_DB_PASSWORD=replace-with-64-hex-character-secret$/mu);
   assert.match(environmentTemplate, /^VIRKI_MIGRATOR_DB_PASSWORD=replace-with-a-different-64-hex-character-secret$/mu);

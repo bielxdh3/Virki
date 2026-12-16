@@ -55,7 +55,7 @@ services:
       # The operator must pin access for the existing release or native after
       # independent staging acceptance. Never switch production by a default.
       VIRKI_HUB_PERIMETER_MODE: ${VIRKI_HUB_PERIMETER_MODE:?Explicit access or native ADMIN perimeter selection required}
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
+      DATABASE_URL: ${HUB_DATABASE_URL:?HUB_DATABASE_URL must be set in local .env}
       VIRKI_RATE_LIMIT_HASH_SECRET: ${VIRKI_RATE_LIMIT_HASH_SECRET:?VIRKI_RATE_LIMIT_HASH_SECRET must be set in local .env}
       VIRKI_AUDIT_HASH_SECRET: ${VIRKI_AUDIT_HASH_SECRET:?VIRKI_AUDIT_HASH_SECRET must be set in local .env}
       VIRKI_CSRF_SIGNING_KEY: ${VIRKI_CSRF_SIGNING_KEY:?VIRKI_CSRF_SIGNING_KEY must be set in local .env}
@@ -99,7 +99,7 @@ services:
         required: true
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
+      DATABASE_URL: ${ISSUER_DATABASE_URL:?ISSUER_DATABASE_URL must be set in local .env}
       VIRKI_RATE_LIMIT_HASH_SECRET: ${VIRKI_RATE_LIMIT_HASH_SECRET:?VIRKI_RATE_LIMIT_HASH_SECRET must be set in local .env}
       OIDC_ISSUER_PORT: 3003
     command: npm run start --workspace @virki/issuer
@@ -165,7 +165,7 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
+      DATABASE_URL: ${SESSION_CLEANUP_DATABASE_URL:?SESSION_CLEANUP_DATABASE_URL must be set in local .env}
       SESSION_CLEANUP_INTERVAL_SECONDS: ${SESSION_CLEANUP_INTERVAL_SECONDS:-3600}
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-180}
     command: ["sh", "-c", "while true; do npm run sessions:cleanup --workspace @virki/auth || exit 1; sleep \"$${SESSION_CLEANUP_INTERVAL_SECONDS:-3600}\"; done"]
@@ -228,6 +228,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-virki_bootstrap}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in local .env}
       VIRKI_RUNTIME_DB_PASSWORD: ${VIRKI_RUNTIME_DB_PASSWORD:?VIRKI_RUNTIME_DB_PASSWORD must be set in local .env}
+      VIRKI_HUB_DB_PASSWORD: ${VIRKI_HUB_DB_PASSWORD:?VIRKI_HUB_DB_PASSWORD must be set in local .env}
+      VIRKI_ISSUER_DB_PASSWORD: ${VIRKI_ISSUER_DB_PASSWORD:?VIRKI_ISSUER_DB_PASSWORD must be set in local .env}
+      VIRKI_SESSION_CLEANUP_DB_PASSWORD: ${VIRKI_SESSION_CLEANUP_DB_PASSWORD:?VIRKI_SESSION_CLEANUP_DB_PASSWORD must be set in local .env}
       VIRKI_MIGRATOR_DB_PASSWORD: ${VIRKI_MIGRATOR_DB_PASSWORD:?VIRKI_MIGRATOR_DB_PASSWORD must be set in local .env}
       VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: ${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD must be set in local .env}
       VIRKI_EMAIL_WORKER_DB_PASSWORD: ${VIRKI_EMAIL_WORKER_DB_PASSWORD:?VIRKI_EMAIL_WORKER_DB_PASSWORD must be set in local .env}

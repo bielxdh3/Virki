@@ -172,8 +172,10 @@ test("audit persistence strips controls and bounds keys, arrays, and strings", a
 
 test("transactional audit persistence sanitizes metadata and propagates storage errors", async () => {
   let createdData: Record<string, unknown> | undefined;
-  const create = async ({ data }: { data: Record<string, unknown> }) => {
+  let createdSelect: Record<string, boolean> | undefined;
+  const create = async ({ data, select }: { data: Record<string, unknown>; select?: Record<string, boolean> }) => {
     createdData = data;
+    createdSelect = select;
     return {};
   };
   const transaction = { auditLog: { create } } as unknown as Parameters<typeof writeAuditLogInTransaction>[0];
@@ -188,6 +190,7 @@ test("transactional audit persistence sanitizes metadata and propagates storage 
   };
 
   await writeAuditLogInTransaction(transaction, input);
+  assert.deepEqual(createdSelect, { id: true }, "Appending an audit row must return only its opaque ID.");
   assert.equal(createdData?.actorUserId, "verified-admin-id");
   assert.equal(createdData?.actorRole, "ADMIN");
   assert.equal(createdData?.sessionRef, "a".repeat(64));

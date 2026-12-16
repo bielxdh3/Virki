@@ -55,7 +55,7 @@ test("outbox fingerprint survives the committed key rewrites and still detects t
     assert.ok(Date.now() < deadline, "PostgreSQL did not become ready");
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  sql("CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_migrator; CREATE ROLE virki_runtime;");
+  sql("CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_migrator; CREATE ROLE virki_runtime; CREATE ROLE virki_hub NOLOGIN; CREATE ROLE virki_issuer NOLOGIN; CREATE ROLE virki_session_cleanup NOLOGIN;");
 
   const migrations = readdirSync(migrationsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   const apply = (names) => names.forEach((name) => sql(readFileSync(`${migrationsRoot}${name}/migration.sql`, "utf8")));

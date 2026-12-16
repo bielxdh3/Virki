@@ -25,7 +25,7 @@ const BUILDX = "C:\\Program Files\\Docker\\cli-plugins\\docker-buildx.exe";
 const POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 export const LINUX_CI_DOCKER = "/usr/bin/docker";
 export const LINUX_CI_ENGINE = "unix:///var/run/docker.sock";
-const SECRET_ENV = /^(?:POSTGRES_(?:PASSWORD|DB|USER|HOST_AUTH_METHOD|INITDB_ARGS)|VIRKI_(?:RUNTIME_DB_PASSWORD|MIGRATOR_DB_PASSWORD|AUDIT_MAINTENANCE_DB_PASSWORD|E2E_DATABASE_PASSWORD|TEST_MIGRATOR_PASSWORD)|(?:MIGRATION_)?DATABASE_URL|PGPASSWORD|AUDIT_LOG_RETENTION_DAYS)$/u;
+const SECRET_ENV = /^(?:POSTGRES_(?:PASSWORD|DB|USER|HOST_AUTH_METHOD|INITDB_ARGS)|VIRKI_(?:RUNTIME_DB_PASSWORD|HUB_DB_PASSWORD|ISSUER_DB_PASSWORD|SESSION_CLEANUP_DB_PASSWORD|MIGRATOR_DB_PASSWORD|AUDIT_MAINTENANCE_DB_PASSWORD|E2E_DATABASE_PASSWORD|TEST_MIGRATOR_PASSWORD)|(?:MIGRATION_)?DATABASE_URL|PGPASSWORD|AUDIT_LOG_RETENTION_DAYS)$/u;
 
 export function requireRoleFixtureLocalEnvironment(env = process.env, platform = process.platform) {
   const linuxCI = platform === "linux" && env.VIRKI_ROLE_FIXTURE_LINUX_CI === "1" &&
@@ -203,6 +203,9 @@ function expectedPostgresCreate(name, runId) {
     "--env", "POSTGRES_USER=virki_bootstrap",
     "--env=POSTGRES_PASSWORD",
     "--env=VIRKI_RUNTIME_DB_PASSWORD",
+    "--env=VIRKI_HUB_DB_PASSWORD",
+    "--env=VIRKI_ISSUER_DB_PASSWORD",
+    "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD",
     "--env=VIRKI_MIGRATOR_DB_PASSWORD",
     "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
     "--env=AUDIT_LOG_RETENTION_DAYS",
@@ -351,7 +354,7 @@ function requireReviewedRoleArguments(args, state) {
     while (args[index]?.startsWith("--env=")) vars.push(args[index++]);
     const target = args[index++];
     const command = args.slice(index);
-    const scripts = ["--env=VIRKI_RUNTIME_DB_PASSWORD", "--env=VIRKI_MIGRATOR_DB_PASSWORD", "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"];
+    const scripts = ["--env=VIRKI_RUNTIME_DB_PASSWORD", "--env=VIRKI_HUB_DB_PASSWORD", "--env=VIRKI_ISSUER_DB_PASSWORD", "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD", "--env=VIRKI_MIGRATOR_DB_PASSWORD", "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"];
     allowed = container(target) && (
       (!interactive && vars.length === 0 && identicalArgs(command, ["mkdir", "-m", "0700", "/test"]) && index === 2) ||
       (!interactive && vars.length === 0 && command.length === 2 && command[0] === "sha256sum" && ROLE_PATHS.has(command[1])) ||
@@ -360,7 +363,7 @@ function requireReviewedRoleArguments(args, state) {
       (!interactive && identicalArgs(vars, ["--env=VIRKI_E2E_DATABASE_PASSWORD"]) && command.length === 2 && command[0] === "sh" && command[1].endsWith("/20-virki-e2e-runtime-test-role.sh") && ROLE_PATHS.has(command[1])) ||
       (!interactive && identicalArgs(vars, ["--env=PGPASSWORD"]) && command.length === 14 &&
         identicalArgs(command.slice(0, 5), PSQL_PREFIX) &&
-        ["virki_bootstrap", "virki_runtime", "virki_runtime_test", "virki_migrator", "virki_audit_maintenance", "virki_connect_probe"].includes(command[5]) &&
+        ["virki_bootstrap", "virki_runtime", "virki_runtime_test", "virki_migrator", "virki_audit_maintenance", "virki_connect_probe", "virki_hub", "virki_issuer", "virki_session_cleanup"].includes(command[5]) &&
         identicalArgs(command.slice(6, 10), DB_SUFFIX) &&
         identicalArgs(command.slice(10, 14), ["--tuples-only", "--no-align", "--command", command[13]]) &&
         typeof command[13] === "string" && command[13].length > 0 && command[13].length < 32_768) ||

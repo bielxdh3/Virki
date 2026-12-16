@@ -19,6 +19,11 @@ const cleanupDeleteTableNames = [
   "AccountRecoveryRequest", "DeviceChallenge", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
   "RecoveryEmailRebind", "SecurityElevation", "Session", "TrustedDevice"
 ];
+const serviceRoleEnvArgs = [
+  "--env=VIRKI_RUNTIME_DB_PASSWORD", "--env=VIRKI_HUB_DB_PASSWORD", "--env=VIRKI_ISSUER_DB_PASSWORD",
+  "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD", "--env=VIRKI_MIGRATOR_DB_PASSWORD",
+  "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"
+];
 const testRunId = randomBytes(12).toString("hex");
 const guardedDocker = new OwnedRoleDocker({ runId: testRunId, cwd: repositoryRoot });
 
@@ -71,9 +76,22 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
   while ([bootstrapPassword, runtimePassword, migratorPassword, auditMaintenancePassword, priorMigratorPassword].includes(e2ePassword)) {
     e2ePassword = randomBytes(32).toString("hex");
   }
+  const usedPasswords = new Set([bootstrapPassword, runtimePassword, migratorPassword, auditMaintenancePassword, priorMigratorPassword, e2ePassword]);
+  const uniquePassword = () => {
+    let password = randomBytes(32).toString("hex");
+    while (usedPasswords.has(password)) password = randomBytes(32).toString("hex");
+    usedPasswords.add(password);
+    return password;
+  };
+  const hubPassword = uniquePassword();
+  const issuerPassword = uniquePassword();
+  const sessionCleanupPassword = uniquePassword();
   const fixtureSecrets = {
     POSTGRES_PASSWORD: bootstrapPassword,
     VIRKI_RUNTIME_DB_PASSWORD: runtimePassword,
+    VIRKI_HUB_DB_PASSWORD: hubPassword,
+    VIRKI_ISSUER_DB_PASSWORD: issuerPassword,
+    VIRKI_SESSION_CLEANUP_DB_PASSWORD: sessionCleanupPassword,
     VIRKI_MIGRATOR_DB_PASSWORD: migratorPassword,
     VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: auditMaintenancePassword,
     AUDIT_LOG_RETENTION_DAYS: "365",
@@ -95,6 +113,9 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     "--env", "POSTGRES_USER=virki_bootstrap",
     "--env=POSTGRES_PASSWORD",
     "--env=VIRKI_RUNTIME_DB_PASSWORD",
+    "--env=VIRKI_HUB_DB_PASSWORD",
+    "--env=VIRKI_ISSUER_DB_PASSWORD",
+    "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD",
     "--env=VIRKI_MIGRATOR_DB_PASSWORD",
     "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
     "--env=AUDIT_LOG_RETENTION_DAYS",
@@ -204,10 +225,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assert.notEqual(notYetConfigured.status, 0, "Recreating a container over initialized PGDATA must not silently rerun the init hook or change the stored migrator credential.");
       assert.match(notYetConfigured.stderr ?? "", /password authentication failed/u, "The changed configured credential must fail at PostgreSQL TCP authentication before reconciliation.");
       const repair = docker([
-        "exec",
-        "--env=VIRKI_RUNTIME_DB_PASSWORD",
-        "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-        "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+        "exec", ...serviceRoleEnvArgs,
         name,
         "sh", roleSetupContainerPath
       ], "complete interrupted role initialization", { env: fixtureSecrets });
@@ -221,16 +239,13 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     }
 
     if (kind === "populated") {
-      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE ROLE virki_audit_maintenance NOLOGIN;", "provision audit-maintenance role required by the audit-boundary migration");
+      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE ROLE virki_runtime NOLOGIN; CREATE ROLE virki_migrator NOLOGIN; CREATE ROLE virki_audit_maintenance NOLOGIN; CREATE ROLE virki_hub NOLOGIN; CREATE ROLE virki_issuer NOLOGIN; CREATE ROLE virki_session_cleanup NOLOGIN;", "provision application roles required by the migrations");
       runMigrationsDirect(migrationRunner, network, name, testRunId, bootstrapUrl, "prepare populated legacy fixture");
-      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE ROLE virki_role_parent NOLOGIN; CREATE ROLE virki_role_child NOLOGIN; CREATE ROLE virki_runtime NOLOGIN; CREATE ROLE virki_migrator NOLOGIN; GRANT CREATE ON DATABASE virki_roles_test TO virki_migrator; GRANT virki_role_parent TO virki_runtime, virki_migrator; GRANT virki_runtime, virki_migrator TO virki_role_child;", "seed pre-existing role memberships and database DDL privilege");
-      runPsql(name, "virki_bootstrap", bootstrapPassword, "GRANT TRUNCATE, REFERENCES, TRIGGER ON TABLE public.\"User\" TO virki_runtime, PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator GRANT TRUNCATE ON TABLES TO virki_runtime, PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public GRANT TRUNCATE ON TABLES TO virki_runtime, PUBLIC; CREATE FUNCTION public.__virki_public_exec_probe() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$; GRANT EXECUTE ON FUNCTION public.__virki_public_exec_probe() TO PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator GRANT EXECUTE ON ROUTINES TO PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public GRANT EXECUTE ON ROUTINES TO PUBLIC;", "seed excess existing and default runtime grants");
+      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE ROLE virki_role_parent NOLOGIN; CREATE ROLE virki_role_child NOLOGIN; GRANT CREATE ON DATABASE virki_roles_test TO virki_migrator; GRANT virki_role_parent TO virki_runtime, virki_migrator, virki_hub, virki_issuer, virki_session_cleanup; GRANT virki_runtime, virki_migrator, virki_hub, virki_issuer, virki_session_cleanup TO virki_role_child;", "seed pre-existing role memberships and database DDL privilege");
+      runPsql(name, "virki_bootstrap", bootstrapPassword, "GRANT TRUNCATE, REFERENCES, TRIGGER ON TABLE public.\"User\" TO virki_runtime, virki_hub, virki_issuer, virki_session_cleanup, PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator GRANT TRUNCATE ON TABLES TO virki_runtime, virki_hub, virki_issuer, virki_session_cleanup, PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public GRANT TRUNCATE ON TABLES TO virki_runtime, virki_hub, virki_issuer, virki_session_cleanup, PUBLIC; CREATE FUNCTION public.__virki_public_exec_probe() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$; GRANT EXECUTE ON FUNCTION public.__virki_public_exec_probe() TO PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator GRANT EXECUTE ON ROUTINES TO PUBLIC; ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public GRANT EXECUTE ON ROUTINES TO PUBLIC;", "seed excess existing and default runtime grants");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE FUNCTION public.__virki_security_definer_probe() RETURNS integer LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;", "seed unreviewed SECURITY DEFINER routine");
       const unsafeRoutine = docker([
-        "exec",
-        "--env=VIRKI_RUNTIME_DB_PASSWORD",
-        "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-        "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+        "exec", ...serviceRoleEnvArgs,
         name,
         "sh", "/test/10-virki-database-roles.sh"
       ], "reject unreviewed SECURITY DEFINER routine", { allowFailure: true, env: fixtureSecrets });
@@ -239,10 +254,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       runPsql(name, "virki_bootstrap", bootstrapPassword, "DROP FUNCTION public.__virki_security_definer_probe();", "remove SECURITY DEFINER fixture routine");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE SCHEMA IF NOT EXISTS virki_security AUTHORIZATION virki_migrator; ALTER SCHEMA virki_security OWNER TO virki_bootstrap;", "inject a deterministic role-initializer failure at the protected-schema ownership boundary");
       const interruptedProvision = docker([
-        "exec",
-        "--env=VIRKI_RUNTIME_DB_PASSWORD",
-        "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-        "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+        "exec", ...serviceRoleEnvArgs,
         name,
         "sh", "/test/10-virki-database-roles.sh"
       ], "stop role provisioning at the protected-schema ownership boundary", { allowFailure: true, env: fixtureSecrets });
@@ -253,14 +265,11 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
         AND (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_roles WHERE rolname = 'virki_migrator')
         AND has_database_privilege('virki_migrator', current_database(), 'CREATE')
         AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')));`, "inspect committed role state after the injected provisioning failure");
+        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')));`, "inspect committed role state after the injected provisioning failure");
       assert.equal(committedBeforeFailure.trim(), "t", "Statements committed before the protected-schema boundary must remain valid and least-privileged after interruption.");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "ALTER SCHEMA virki_security OWNER TO virki_migrator;", "restore the expected owner before role-provisioning convergence");
       const provision = docker([
-        "exec",
-        "--env=VIRKI_RUNTIME_DB_PASSWORD",
-        "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-        "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+        "exec", ...serviceRoleEnvArgs,
         name,
         "sh", "/test/10-virki-database-roles.sh"
       ], "transition populated disposable fixture", { env: fixtureSecrets });
@@ -309,14 +318,19 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     }
 
     const repeatProvision = docker([
-      "exec",
-      "--env=VIRKI_RUNTIME_DB_PASSWORD",
-      "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-      "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+      "exec", ...serviceRoleEnvArgs,
       name,
       "sh", roleSetupContainerPath
     ], "repeat database role transition", { env: fixtureSecrets });
     assert.equal(repeatProvision.status, 0, "Database role transition must be safe to repeat after migrations.");
+    const serviceRoles = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL) FROM pg_roles WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup');`, "inspect service-specific runtime login roles");
+    assert.equal(serviceRoles.trim(), "t", "Hub, issuer, and session cleanup must have separate restricted database login roles.");
+    for (const [role, password] of [
+      ["virki_hub", hubPassword], ["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]
+    ]) {
+      assert.equal(runPsql(name, role, password, "SELECT current_user;", `verify ${role} password authentication`).trim(), role,
+        `The ${role} credential must authenticate only as its dedicated PostgreSQL role.`);
+    }
     const repeatE2eRole = docker([
       "exec",
       "--env=VIRKI_E2E_DATABASE_PASSWORD",
@@ -326,11 +340,104 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     assert.equal(repeatE2eRole.status, 0, "Isolated E2E runtime role provisioning must be safe to repeat.");
     runPsql(name, "virki_migrator", migratorPassword, "BEGIN; ALTER TABLE public.\"User\" ADD COLUMN \"__virkiRoleProbe\" TEXT; ALTER TABLE public.\"User\" DROP COLUMN \"__virkiRoleProbe\"; ROLLBACK;", "migrator can alter migrated objects");
 
-    const rolePolicy = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 4 AND bool_and(NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance');`, "inspect restricted database roles");
-    assert.equal(rolePolicy.trim(), "t", "Runtime, migrator, isolated E2E, and audit-maintenance roles must not have privileged attributes or inheritance.");
+    const rolePolicy = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 7 AND bool_and(NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup');`, "inspect restricted database roles");
+    assert.equal(rolePolicy.trim(), "t", "Runtime, migrator, isolated E2E, audit-maintenance, Hub, issuer, and session-cleanup roles must not have privileged attributes or inheritance.");
 
-    const memberships = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 0 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance'));`, "inspect role memberships");
+    const memberships = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 0 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup'));`, "inspect role memberships");
     assert.equal(memberships.trim(), "t", "Application roles must not have role memberships.");
+
+    const serviceRolePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
+      has_database_privilege('virki_hub', current_database(), 'CONNECT')
+      AND NOT has_database_privilege('virki_hub', current_database(), 'CREATE')
+      AND NOT has_database_privilege('virki_hub', current_database(), 'TEMPORARY')
+      AND has_schema_privilege('virki_hub', 'public', 'USAGE')
+      AND NOT has_schema_privilege('virki_hub', 'public', 'CREATE')
+      AND NOT has_schema_privilege('virki_hub', 'virki_security', 'USAGE')
+      AND has_table_privilege('virki_hub', 'public."User"', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public."User"', 'INSERT')
+      AND has_table_privilege('virki_hub', 'public."User"', 'UPDATE')
+      AND NOT has_table_privilege('virki_hub', 'public."User"', 'DELETE')
+      AND NOT has_table_privilege('virki_hub', 'public."User"', 'TRUNCATE')
+      AND has_table_privilege('virki_hub', 'public."Session"', 'DELETE')
+      AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'UPDATE')
+      AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'DELETE')
+      AND has_any_column_privilege('virki_hub', 'public."AuditLog"', 'INSERT')
+      AND NOT has_table_privilege('virki_hub', 'public."_prisma_migrations"', 'SELECT')
+      AND NOT has_function_privilege('virki_hub', 'virki_security.delete_expired_audit_logs()', 'EXECUTE')
+      AND has_database_privilege('virki_issuer', current_database(), 'CONNECT')
+      AND NOT has_database_privilege('virki_issuer', current_database(), 'CREATE')
+      AND NOT has_database_privilege('virki_issuer', current_database(), 'TEMPORARY')
+      AND has_schema_privilege('virki_issuer', 'public', 'USAGE')
+      AND NOT has_schema_privilege('virki_issuer', 'public', 'CREATE')
+      AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'USAGE')
+      AND has_table_privilege('virki_issuer', 'public."User"', 'SELECT')
+      AND has_type_privilege('virki_issuer', 'public."UserRole"', 'USAGE')
+      AND NOT has_table_privilege('virki_issuer', 'public."User"', 'INSERT')
+      AND NOT has_table_privilege('virki_issuer', 'public."User"', 'UPDATE')
+      AND NOT has_table_privilege('virki_issuer', 'public."User"', 'DELETE')
+      AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'INSERT')
+      AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'UPDATE')
+      AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'DELETE')
+      AND NOT has_table_privilege('virki_issuer', 'public."Session"', 'DELETE')
+      AND NOT has_table_privilege('virki_issuer', 'public."User"', 'TRUNCATE')
+      AND NOT has_table_privilege('virki_issuer', 'public."AuditLog"', 'SELECT')
+      AND has_column_privilege('virki_issuer', 'public."AuditLog"', 'id', 'SELECT')
+      AND NOT has_column_privilege('virki_issuer', 'public."AuditLog"', 'message', 'SELECT')
+      AND has_any_column_privilege('virki_issuer', 'public."AuditLog"', 'INSERT')
+      AND NOT has_table_privilege('virki_issuer', 'public."_prisma_migrations"', 'SELECT')
+      AND has_database_privilege('virki_session_cleanup', current_database(), 'CONNECT')
+      AND NOT has_database_privilege('virki_session_cleanup', current_database(), 'CREATE')
+      AND NOT has_database_privilege('virki_session_cleanup', current_database(), 'TEMPORARY')
+      AND has_schema_privilege('virki_session_cleanup', 'public', 'USAGE')
+      AND NOT has_schema_privilege('virki_session_cleanup', 'public', 'CREATE')
+      AND NOT has_schema_privilege('virki_session_cleanup', 'virki_security', 'USAGE')
+      AND has_table_privilege('virki_session_cleanup', 'public."Session"', 'SELECT')
+      AND has_table_privilege('virki_session_cleanup', 'public."Session"', 'DELETE')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."Session"', 'INSERT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."Session"', 'UPDATE')
+      AND has_table_privilege('virki_session_cleanup', 'public."LoginRateLimit"', 'DELETE')
+      AND has_table_privilege('virki_session_cleanup', 'public."LoginRateLimit"', 'SELECT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."User"', 'SELECT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."User"', 'TRUNCATE')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."OidcArtifact"', 'SELECT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."AuditLog"', 'SELECT')
+      AND has_column_privilege('virki_session_cleanup', 'public."AuditLog"', 'id', 'SELECT')
+      AND NOT has_column_privilege('virki_session_cleanup', 'public."AuditLog"', 'message', 'SELECT')
+      AND has_any_column_privilege('virki_session_cleanup', 'public."AuditLog"', 'INSERT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public."_prisma_migrations"', 'SELECT');`, "inspect dedicated service database privileges");
+    assert.equal(serviceRolePrivileges.trim(), "t", "Hub, issuer, and session cleanup must have separate least-privilege table, column, schema, and database access.");
+    for (const [role, password] of [
+      ["virki_hub", hubPassword], ["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]
+    ]) {
+      const deniedUserDelete = runPsql(name, role, password, `DELETE FROM public."User" WHERE false;`, `deny ${role} User deletion`, { allowFailure: true });
+      assert.notEqual(deniedUserDelete.status, 0, `${role} must not delete User rows.`);
+      assert.match(deniedUserDelete.stderr ?? "", /permission denied/u, `${role} User deletion must fail because of PostgreSQL privileges.`);
+    }
+    for (const [role, password, table] of [
+      ["virki_issuer", issuerPassword, "Session"], ["virki_session_cleanup", sessionCleanupPassword, "OidcArtifact"]
+    ]) {
+      const deniedDelete = runPsql(name, role, password, `DELETE FROM public."${table}" WHERE false;`, `deny ${role} deletion from ${table}`, { allowFailure: true });
+      assert.notEqual(deniedDelete.status, 0, `${role} must not delete ${table} rows.`);
+      assert.match(deniedDelete.stderr ?? "", /permission denied/u, `${role} deletion from ${table} must fail because of PostgreSQL privileges.`);
+    }
+    for (const [role, password] of [["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]]) {
+      runPsql(name, role, password, `SELECT "id" FROM public."AuditLog" LIMIT 1;`, `read only the audit reference id with ${role}`);
+      const deniedAuditDetailRead = runPsql(name, role, password, `SELECT "message" FROM public."AuditLog" LIMIT 1;`, `deny ${role} audit detail read`, { allowFailure: true });
+      assert.notEqual(deniedAuditDetailRead.status, 0, `${role} must not read audit message details.`);
+      assert.match(deniedAuditDetailRead.stderr ?? "", /permission denied/u, `${role} audit detail reads must fail because of column privileges.`);
+    }
+    for (const [role, password] of [
+      ["virki_hub", hubPassword], ["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]
+    ]) {
+      const auditId = `service-audit-${role.replaceAll("virki_", "")}-${randomBytes(6).toString("hex")}`;
+      const insertedAuditOutput = runPsql(name, role, password, `INSERT INTO public."AuditLog" ("id", "eventType", "result") VALUES ('${auditId}', 'service_permission_probe', 'INFO') RETURNING "id";`, `append audit and return only its id as ${role}`);
+      const [returnedAuditId, insertTag] = insertedAuditOutput.trim().split(/\r?\n/u);
+      assert.equal(returnedAuditId, auditId, `${role} must return only the inserted audit row identifier.`);
+      assert.equal(insertTag, "INSERT 0 1", `${role} must append the allowed audit fields.`);
+    }
+    runPsql(name, "virki_hub", hubPassword, `DELETE FROM public."Session" WHERE false;`, "verify Hub's required cleanup delete grant");
+    runPsql(name, "virki_issuer", issuerPassword, `DELETE FROM public."OidcArtifact" WHERE false;`, "verify issuer's expiring OIDC artifact delete grant");
+    runPsql(name, "virki_session_cleanup", sessionCleanupPassword, `DELETE FROM public."Session" WHERE false; DELETE FROM public."LoginRateLimit" WHERE false;`, "verify session-cleanup's narrow delete grants");
 
     const publicConnect = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT NOT has_database_privilege('virki_connect_probe', current_database(), 'CONNECT') AND NOT has_table_privilege('virki_connect_probe', 'public."User"', 'TRUNCATE') AND NOT EXISTS (SELECT 1 FROM pg_database AS db_entry CROSS JOIN LATERAL aclexplode(COALESCE(db_entry.datacl, acldefault('d', db_entry.datdba))) AS privilege WHERE db_entry.datname = current_database() AND privilege.grantee = 0 AND privilege.privilege_type = 'CONNECT');`, "inspect public database connectivity");
     assert.equal(publicConnect.trim(), "t", "Only explicitly provisioned Virki roles and the bootstrap role may connect to the application database.");
@@ -349,10 +456,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     ];
     for (const { label, runtimePassword: candidateRuntimePassword, migratorPassword: candidateMigratorPassword, auditMaintenancePassword: candidateAuditMaintenancePassword = auditMaintenancePassword } of passwordReuseCases) {
       const rejected = docker([
-        "exec",
-        "--env=VIRKI_RUNTIME_DB_PASSWORD",
-        "--env=VIRKI_MIGRATOR_DB_PASSWORD",
-        "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
+        "exec", ...serviceRoleEnvArgs,
         name,
         "sh", roleSetupContainerPath
       ], `reject ${label}`, {
@@ -366,6 +470,22 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       });
       assert.notEqual(rejected.status, 0, `Role provisioning must reject when ${label}.`);
       assert.match(rejected.stderr ?? "", /bootstrap, runtime, migrator, and audit-maintenance database passwords must differ/u, `Role provisioning must reject ${label} before executing SQL.`);
+    }
+    for (const [label, key, reusedPassword] of [
+      ["Hub password reuses runtime", "VIRKI_HUB_DB_PASSWORD", runtimePassword],
+      ["issuer password reuses migrator", "VIRKI_ISSUER_DB_PASSWORD", migratorPassword],
+      ["session-cleanup password reuses bootstrap", "VIRKI_SESSION_CLEANUP_DB_PASSWORD", bootstrapPassword]
+    ]) {
+      const rejected = docker([
+        "exec", ...serviceRoleEnvArgs, name,
+        "sh", roleSetupContainerPath
+      ], `reject ${label}`, {
+        allowFailure: true,
+        env: { ...fixtureSecrets, [key]: reusedPassword }
+      });
+      assert.notEqual(rejected.status, 0, `Role provisioning must reject when ${label}.`);
+      assert.match(rejected.stderr ?? "", /Dedicated service database passwords must be unique across database roles/u,
+        `Role provisioning must reject ${label} before changing a service role credential.`);
     }
 
     const ownership = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public."User"'::regclass;`, "inspect application table owner");
@@ -453,6 +573,19 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     runPsql(name, "virki_migrator", migratorPassword, "CREATE TABLE public.__virki_role_probe (id integer PRIMARY KEY, value text NOT NULL); ALTER TABLE public.__virki_role_probe ADD COLUMN changed boolean NOT NULL DEFAULT false;", "create objects with migration role");
     const newObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'SELECT') AND has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'INSERT') AND has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public.__virki_role_probe', 'TRUNCATE');`, "inspect future runtime grants");
     assert.equal(newObjectPrivileges.trim(), "t", "Future migration objects must preserve DML while denying unreviewed runtime deletion.");
+    const newServiceObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
+      has_table_privilege('virki_hub', 'public.__virki_role_probe', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public.__virki_role_probe', 'INSERT')
+      AND has_table_privilege('virki_hub', 'public.__virki_role_probe', 'UPDATE')
+      AND NOT has_table_privilege('virki_hub', 'public.__virki_role_probe', 'DELETE')
+      AND NOT has_table_privilege('virki_hub', 'public.__virki_role_probe', 'TRUNCATE')
+      AND NOT has_table_privilege('virki_issuer', 'public.__virki_role_probe', 'SELECT')
+      AND NOT has_table_privilege('virki_issuer', 'public.__virki_role_probe', 'INSERT')
+      AND NOT has_table_privilege('virki_issuer', 'public.__virki_role_probe', 'TRUNCATE')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public.__virki_role_probe', 'SELECT')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public.__virki_role_probe', 'DELETE')
+      AND NOT has_table_privilege('virki_session_cleanup', 'public.__virki_role_probe', 'TRUNCATE');`, "inspect future service-role grants");
+    assert.equal(newServiceObjectPrivileges.trim(), "t", "New tables must inherit only Hub's reviewed DML defaults; issuer and session cleanup must receive no future-table access.");
     const newE2eObjectPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, "SELECT NOT has_table_privilege('virki_runtime_test', 'public.__virki_role_probe', 'TRUNCATE');", "inspect future isolated E2E grants");
     assert.equal(newE2eObjectPrivileges.trim(), "t", "Future migration objects must not inherit stale isolated E2E privileges.");
     runPsql(name, "virki_migrator", migratorPassword, "CREATE FUNCTION public.__virki_role_probe_routine() RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;", "create future migration routine");

@@ -93,6 +93,9 @@ function postgresCreate() {
     "--env", "POSTGRES_USER=virki_bootstrap",
     "--env=POSTGRES_PASSWORD",
     "--env=VIRKI_RUNTIME_DB_PASSWORD",
+    "--env=VIRKI_HUB_DB_PASSWORD",
+    "--env=VIRKI_ISSUER_DB_PASSWORD",
+    "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD",
     "--env=VIRKI_MIGRATOR_DB_PASSWORD",
     "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
     "--env=AUDIT_LOG_RETENTION_DAYS",
@@ -182,6 +185,15 @@ test("controlled runtime DDL denial uses exactly the reviewed psql invocation", 
   const fake = mockGuard();
   fake.guard.call(networkCreate());
   fake.guard.call(postgresCreate());
+  for (const role of ["virki_hub", "virki_issuer", "virki_session_cleanup"]) {
+    const connectionProbe = ["exec", "--env=PGPASSWORD", name, "psql", "--no-psqlrc",
+      "--host", "127.0.0.1", "--username", role, "--dbname", "virki_roles_test",
+      "--set", "ON_ERROR_STOP=1", "--tuples-only", "--no-align", "--command", "SELECT current_user;"];
+    const execCallsBefore = fake.calls.filter(([operation]) => operation === "exec").length;
+    assert.equal(fake.guard.call(connectionProbe).status, 1);
+    assert.equal(fake.calls.filter(([operation]) => operation === "exec").length, execCallsBefore + 1,
+      `the reviewed fixture must allow a credential probe for ${role}`);
+  }
   const probe = ["exec", "--env=PGPASSWORD", name, "psql", "--no-psqlrc",
     "--host", "127.0.0.1", "--username", "virki_runtime", "--dbname",
     "virki_roles_test", "--set", "ON_ERROR_STOP=1", "--command",

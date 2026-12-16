@@ -1083,7 +1083,7 @@ test("sessions cleanup runs as a configured one-shot service during maintenance"
   const worker = compose.slice(compose.indexOf("  session-cleanup:"), compose.indexOf("\n  audit-maintenance:", compose.indexOf("  session-cleanup:")));
   assert.match(action, /compose run --rm --no-deps session-cleanup npm run sessions:cleanup --workspace @virki\/auth/u);
   assert.doesNotMatch(action, /compose exec[^\n]*\bhub\b/u);
-  assert.match(worker, /DATABASE_URL: \$\{DATABASE_URL/u);
+  assert.match(worker, /DATABASE_URL: \$\{SESSION_CLEANUP_DATABASE_URL/u);
   assert.match(worker, /SESSION_CLEANUP_INTERVAL_SECONDS: \$\{SESSION_CLEANUP_INTERVAL_SECONDS/u);
   assert.match(worker, /AUDIT_LOG_RETENTION_DAYS: \$\{AUDIT_LOG_RETENTION_DAYS/u);
 });
