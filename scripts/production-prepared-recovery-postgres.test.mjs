@@ -560,8 +560,10 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
     ).slice(-5000);
     assert.equal(recovery.status, 0,
       "actual prepared recovery exited " + (recovery.status ?? "unavailable") + "; sanitized output:\n" + (recoveryOutput || "[empty]"));
-    assert.match(recovery.stdout, /PASS synthetic PostgreSQL restore; PREPARED -> VERIFIED;/u,
-      "actual recovery did not report the verified synthetic PostgreSQL rehearsal");
+    assert.match(recovery.stdout, /Isolated restore matches production\./u,
+      "actual recovery did not report the synthetic PostgreSQL restore match");
+    assert.match(recovery.stdout, /Checkpoint VERIFIED\. Maintenance stays active and no service was started\./u,
+      "actual recovery did not report VERIFIED while maintenance stayed active");
 
     cleanupOwnedResources("containers", cloneLabel, isolationId);
     cleanupOwnedResources("networks", cloneLabel, isolationId);
