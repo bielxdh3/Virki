@@ -181,6 +181,21 @@ test("database privilege transition guide documents the dedicated email-worker r
   assert.doesNotMatch(guide.split("## Initialization and legacy volumes")[0], /email worker `DATABASE_URL` for `virki_runtime`/u);
 });
 
+test("database privilege guide does not describe the AuditLog ID grant as row-scoped", () => {
+  const guide = readFileSync(path.join(repositoryRoot, "docs", "database-privilege-transition.md"), "utf8");
+  const roleSection = guide.split("## Runtime boundary")[0];
+  const auditRoleDescriptions = roleSection.split(/\n\n/u).filter((paragraph) =>
+    /issuer/iu.test(paragraph) && /AuditLog/u.test(paragraph));
+
+  assert.equal(auditRoleDescriptions.length, 2, "both service-role descriptions must document the audit ID grant");
+  for (const description of auditRoleDescriptions) {
+    assert.match(description, /column-level `SELECT` on `AuditLog\.id`/u);
+    assert.match(description, /read IDs from existing audit rows/u);
+    assert.match(description, /INSERT \.\.\. RETURNING id/u);
+    assert.match(description, /does not scope the database grant to the inserted row/u);
+  }
+});
+
 test("production Hub requires explicit perimeter selection and native never depends on Access-only variables", () => {
   const hub = serviceBlock(productionCompose, "hub");
   const issuer = serviceBlock(productionCompose, "oidc-issuer");
