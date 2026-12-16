@@ -370,6 +370,17 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assert.equal(runPsql(name, role, password, "SELECT current_user;", `verify ${role} password authentication`).trim(), role,
         `The ${role} credential must authenticate only as its dedicated PostgreSQL role.`);
     }
+    for (const [service, role, password] of [
+      ["hub", "virki_hub", hubPassword],
+      ["issuer", "virki_issuer", issuerPassword],
+      ["session-cleanup", "virki_session_cleanup", sessionCleanupPassword],
+    ]) {
+      runServiceRoleHealthcheck(migrationRunner, network, name, testRunId, service, connectionUrl(role, password),
+        `accept ${service} healthcheck with its dedicated role`);
+      runServiceRoleHealthcheck(migrationRunner, network, name, testRunId, service,
+        connectionUrl("virki_runtime", runtimePassword),
+        `reject ${service} healthcheck with a valid legacy runtime URL`, 1);
+    }
     const repeatE2eRole = docker([
       "exec",
       "--env=VIRKI_E2E_DATABASE_PASSWORD",
@@ -821,6 +832,23 @@ function runMigrationCommand(runner, network, fixtureName, testRunId, urlKey, da
   if (result.status === 0) assertFixtureContainer(name, network, testRunId, fixtureName, "migration-runner");
   const detail = result.stderr.trim();
   assert.equal(result.status, 0, `${label} failed (exit ${result.status ?? "unknown"})${detail ? `: ${detail}` : ""}.`);
+}
+
+function runServiceRoleHealthcheck(runner, network, fixtureName, testRunId, service, databaseUrl, label, expectedStatus = 0) {
+  const name = `${fixtureName}-migrate-${randomBytes(6).toString("hex")}`;
+  const result = docker([
+    "run", "--name", name, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${testRunId}`,
+    "--label", `virki.role-test.fixture=${fixtureName}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--entrypoint", "node", runner.image,
+    "--import", "tsx", "/app/packages/database/src/session-role-healthcheck.ts", service
+  ], label, { allowFailure: true, env: { DATABASE_URL: databaseUrl } });
+  if (result.status === 0) assertFixtureContainer(name, network, testRunId, fixtureName, "migration-runner");
+  assert.equal(result.status, expectedStatus,
+    `${label} must exit ${expectedStatus}${result.stderr ? `: ${result.stderr.trim()}` : ""}.`);
+  if (expectedStatus !== 0) assert.equal((result.stderr ?? "").trim(), "Database session role mismatch.");
 }
 
 function connectionUrl(role, password) {

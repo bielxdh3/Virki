@@ -602,5 +602,19 @@ test("pins allowed migrator command to the verified image digest rather than mut
   assert.ok(sent.includes(digest));
   assert.equal(sent.includes(tag), false);
   assert.equal(fake.guard.ownedContainersForFixture(fixture).length, 1);
+
+  const healthcheckName = `${fixture}-migrate-${"2".repeat(12)}`;
+  const healthcheckArgs = [
+    "run", "--name", healthcheckName, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${runId}`,
+    "--label", `virki.role-test.fixture=${fixture}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--entrypoint", "node", tag,
+    "--import", "tsx", "/app/packages/database/src/session-role-healthcheck.ts", "hub",
+  ];
+  assert.equal(fake.guard.call(healthcheckArgs, { env: { DATABASE_URL: "opaque" } }).status, 0);
+  assert.throws(() => fake.guard.call([...healthcheckArgs.slice(0, -1), "audit-maintenance"],
+    { env: { DATABASE_URL: "opaque" } }), /unreviewed Docker arguments/u);
   assert.throws(() => fake.guard.call([...args, "--privileged"]), /unreviewed Docker arguments/u);
 });

@@ -15,6 +15,7 @@ const cloudflareTemplate = readFileSync(path.join(repositoryRoot, "infra", "clou
 const environmentTemplate = readFileSync(path.join(repositoryRoot, ".env.example"), "utf8");
 const databaseRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "10-virki-database-roles.sh"), "utf8");
 const emailWorkerRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "11-virki-email-worker-role.sh"), "utf8");
+const sessionRoleHealthcheck = readFileSync(path.join(repositoryRoot, "packages", "database", "src", "session-role-healthcheck.ts"), "utf8");
 const productionServer = readFileSync(path.join(repositoryRoot, "scripts", "production-server.sh"), "utf8");
 
 function serviceBlock(compose, service) {
@@ -127,6 +128,27 @@ test("production exposes only the public site and loopback application surfaces"
   }
   assert.doesNotMatch(productionCompose, /^\x20{2}intake:/mu);
   assert.doesNotMatch(productionCompose, /VIRKI_INTAKE|apps\/intake/iu);
+});
+
+test("production service healthchecks verify their effective database roles", () => {
+  for (const [service, healthcheckName] of [
+    ["hub", "hub"], ["oidc-issuer", "issuer"], ["session-cleanup", "session-cleanup"],
+  ]) {
+    const block = serviceBlock(productionCompose, service);
+    assert.match(block, /healthcheck:/u, `${service} needs a healthcheck`);
+    const roleCheck = service === "session-cleanup"
+      ? /session-role-healthcheck\.ts", "session-cleanup"/u
+      : new RegExp(`packages/database/src/session-role-healthcheck\\.ts ${healthcheckName}`, "u");
+    assert.match(block, roleCheck,
+      `${service} healthcheck must verify the role used by its DATABASE_URL`);
+  }
+
+  assert.match(serviceBlock(productionCompose, "hub"), /api\/health/u,
+    "Hub must keep its HTTP readiness check after verifying its PostgreSQL role");
+  assert.match(serviceBlock(productionCompose, "oidc-issuer"), /\.well-known\/openid-configuration/u,
+    "Issuer must keep its HTTP readiness check after verifying its PostgreSQL role");
+  assert.match(sessionRoleHealthcheck, /current_user AS "current_user"/u);
+  assert.match(sessionRoleHealthcheck, /session_user AS "session_user"/u);
 });
 
 test("the SMTP worker alone receives its configurable provider send interval with unchanged 250ms default", () => {

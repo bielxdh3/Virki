@@ -235,6 +235,9 @@ const MIGRATOR_COMMANDS = [
   ["/app/packages/database/scripts/prisma-migrate.mjs", "status"],
   ["/app/node_modules/prisma/build/index.js", "migrate", "deploy",
     "--schema", "/app/packages/database/prisma/schema.prisma"],
+  ...["hub", "issuer", "session-cleanup"].map((service) => [
+    "--import", "tsx", "/app/packages/database/src/session-role-healthcheck.ts", service,
+  ]),
 ];
 
 const CONTAINER_FORMATS = new Set([

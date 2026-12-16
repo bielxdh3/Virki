@@ -74,7 +74,11 @@ services:
     command: npm run start --workspace @virki/hub
     networks: [default, ingress]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        - CMD-SHELL
+        - >-
+          node --import tsx packages/database/src/session-role-healthcheck.ts hub &&
+          node -e "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -105,7 +109,11 @@ services:
     command: npm run start --workspace @virki/issuer
     networks: [default, ingress]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/.well-known/openid-configuration', {headers: {'cf-connecting-ip': '127.0.0.1'}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        - CMD-SHELL
+        - >-
+          node --import tsx packages/database/src/session-role-healthcheck.ts issuer &&
+          node -e "fetch('http://127.0.0.1:3003/.well-known/openid-configuration', {headers: {'cf-connecting-ip': '127.0.0.1'}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -170,6 +178,11 @@ services:
       AUDIT_LOG_RETENTION_DAYS: ${AUDIT_LOG_RETENTION_DAYS:-180}
     command: ["sh", "-c", "while true; do npm run sessions:cleanup --workspace @virki/auth || exit 1; sleep \"$${SESSION_CLEANUP_INTERVAL_SECONDS:-3600}\"; done"]
     networks: [default]
+    healthcheck:
+      test: ["CMD", "node", "--import", "tsx", "packages/database/src/session-role-healthcheck.ts", "session-cleanup"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   audit-maintenance:
     image: ${VIRKI_PRODUCTION_IMAGE:?VIRKI_PRODUCTION_IMAGE must be set in local .env}
