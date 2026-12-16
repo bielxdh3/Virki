@@ -252,7 +252,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assert.notEqual(unsafeRoutine.status, 0, "Existing-volume transition must stop when public contains an unreviewed SECURITY DEFINER routine.");
       assert.match(unsafeRoutine.stderr ?? "", /SECURITY DEFINER routines in public schema/u, "Routine rejection must identify the manual-review requirement.");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "DROP FUNCTION public.__virki_security_definer_probe();", "remove SECURITY DEFINER fixture routine");
-      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE SCHEMA IF NOT EXISTS virki_security AUTHORIZATION virki_migrator; ALTER SCHEMA virki_security OWNER TO virki_bootstrap;", "inject a deterministic role-initializer failure at the protected-schema ownership boundary");
+      runPsql(name, "virki_bootstrap", bootstrapPassword, "CREATE SCHEMA IF NOT EXISTS virki_security AUTHORIZATION virki_migrator; ALTER SCHEMA virki_security OWNER TO virki_role_parent;", "inject a deterministic role-initializer failure at the protected-schema ownership boundary");
       const interruptedProvision = docker([
         "exec", ...serviceRoleEnvArgs,
         name,
