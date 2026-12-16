@@ -146,9 +146,15 @@ function createPreparedRecoveryScratch(owner, {
     chmodSync(backups, 0o700);
     return { temporaryRoot, dockerConfig, backups };
   } catch (error) {
+    let cleanupError;
+    let cleanupFailed = false;
     try {
       removeDirectory(temporaryRoot, { recursive: true, force: false });
-    } catch (cleanupError) {
+    } catch (caughtCleanupError) {
+      cleanupFailed = true;
+      cleanupError = caughtCleanupError;
+    }
+    if (cleanupFailed) {
       throw new AggregateError([error, cleanupError], "Prepared recovery fixture scratch setup and cleanup both failed.", {
         cause: error,
       });
