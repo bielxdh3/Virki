@@ -12,6 +12,7 @@ image_id=${7:-}
 deploy_diagnostics_enabled=false
 deploy_diagnostic_phase=deploy_setup
 deploy_migrator_log_path=
+deploy_tunnel_stop_result=not_attempted
 if [[ "$action" == deploy ]]; then deploy_diagnostics_enabled=true; fi
 
 report_deploy_diagnostic() {
@@ -72,6 +73,7 @@ readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly recovery_path="$root/.virki-first-install-recovery"
 readonly maintenance_path="$root/.virki-maintenance"
 maintenance_transition_started=false
+deploy_resume_confirmed=false
 readonly first_install_path="$root/.virki-first-install"
 readonly first_install_volume='virki-prod_virki_postgres_data'
 # Exceptional one-time bridge for the proven October 2026 no-ADMIN install.
@@ -2359,6 +2361,7 @@ stop_routed_services() {
       printf 'Routed service stop could not be confirmed for %s.\n' "$service" >&2
       stop_failed=1
     fi
+    if [[ "$service" == cloudflared ]]; then deploy_tunnel_stop_result=$stop_result; fi
     if [[ "${deploy_diagnostics_enabled:-false}" == true ]]; then
       case "$service" in
         cloudflared|public-site|hub|oidc-issuer|session-cleanup|audit-maintenance|email-worker)
@@ -2421,10 +2424,13 @@ resume_services() {
     rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared.'
   fi
   sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
+  assert_no_maintenance
   compose up --detach cloudflared >/dev/null
   assert_tunnel_running
   if [[ "$action" != deploy ]]; then
     trap - EXIT
+  else
+    deploy_resume_confirmed=true
   fi
 }
 
@@ -2521,13 +2527,15 @@ cleanup_deploy_migrator_log() {
 
 cleanup_failed_deploy() {
   local original_status=$1 migrator_log_cleanup_failed=0 routed_service_stop_failed=0 staging_cleanup_failed=0
+  local deploy_result=completed_after_resume_error staging_result=ok migrator_log_result=ok
+  local maintenance_state=inactive tunnel_stop_state=not_confirmed
   trap - EXIT
   set +e
   if ! cleanup_deploy_migrator_log; then
     migrator_log_cleanup_failed=1
     printf '%s\n' 'Deployment migrator log cleanup could not be confirmed.' >&2
   fi
-  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true ]]; then
+  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true && "${deploy_resume_confirmed:-false}" != true ]]; then
     stop_routed_services || routed_service_stop_failed=1
   fi
   if ((routed_service_stop_failed)); then
@@ -2536,6 +2544,36 @@ cleanup_failed_deploy() {
   if ! verify_cleanup_target || ! cleanup_deploy_staging "$revision" "$archive_id"; then staging_cleanup_failed=1; fi
   if ((staging_cleanup_failed)); then
     printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
+  fi
+  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true && "${deploy_resume_confirmed:-false}" != true ]]; then
+    if [[ -e "$maintenance_path" || -L "$maintenance_path" || -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      maintenance_state=active
+    fi
+    if [[ "${deploy_tunnel_stop_result:-not_attempted}" == confirmed ]]; then tunnel_stop_state=confirmed; fi
+    ((staging_cleanup_failed)) && staging_result=failed
+    ((migrator_log_cleanup_failed)) && migrator_log_result=failed
+    printf 'VIRKI_DEPLOY_RESULT=interrupted maintenance=%s tunnel_stop=%s staging=%s migrator_log=%s primary_status=%s\n' \
+      "$maintenance_state" "$tunnel_stop_state" "$staging_result" "$migrator_log_result" "$original_status" >&2
+    printf 'Production deployment did not complete; maintenance marker/guard is %s and Cloudflare Tunnel stop was %s.\n' \
+      "$maintenance_state" "$tunnel_stop_state" >&2
+    exit "$original_status"
+  fi
+  if [[ "${deploy_resume_confirmed:-false}" == true ]] && ((original_status != 0 || migrator_log_cleanup_failed || staging_cleanup_failed)); then
+    if ((migrator_log_cleanup_failed || staging_cleanup_failed)); then
+      deploy_result=completed_cleanup_failed
+    fi
+    ((staging_cleanup_failed)) && staging_result=failed
+    ((migrator_log_cleanup_failed)) && migrator_log_result=failed
+    printf 'VIRKI_DEPLOY_RESULT=%s maintenance=inactive tunnel=running staging=%s migrator_log=%s post_resume_status=%s\n' \
+      "$deploy_result" "$staging_result" "$migrator_log_result" "$original_status" >&2
+    if [[ "$deploy_result" == completed_cleanup_failed ]]; then
+      printf '%s\n' 'Production deployment completed with cleanup failure; maintenance is inactive and Cloudflare Tunnel was verified running.' >&2
+    else
+      printf 'Production deployment completed; maintenance is inactive and Cloudflare Tunnel was verified running, but a post-resume command failed with status %s.\n' \
+        "$original_status" >&2
+    fi
+    ((original_status != 0)) || original_status=1
+    exit "$original_status"
   fi
   if ((original_status == 0 && (migrator_log_cleanup_failed || staging_cleanup_failed))); then exit 1; fi
   exit "$original_status"

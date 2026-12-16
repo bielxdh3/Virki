@@ -651,24 +651,96 @@ test("failed deploy preflight cleanup preserves routed services before maintenan
     "a backup-encryption refusal before maintenance must not stop active routed services");
 });
 
-test("failed deploy cleanup stops routed services after maintenance transition begins", () => {
+test("failed deploy cleanup reports maintenance and Tunnel state after stopping routed services", { skip: process.platform !== "linux" ? "Requires Linux Bash." : false }, () => {
   const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
   const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
   const cleanup = serverScript.slice(cleanupStart, cleanupEnd);
   const result = spawnSync("bash", ["-c", [
     cleanup,
-    "cleanup_deploy_migrator_log() { return 0; }",
-    "stop_routed_services() { printf 'routed-services-stopped\\n'; return 0; }",
-    "verify_cleanup_target() { return 0; }",
-    "cleanup_deploy_staging() { return 0; }",
     "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
     "maintenance_transition_started=true",
+    "deploy_diagnostics_enabled=true",
+    "deploy_resume_confirmed=false",
+    "maintenance_path=/dev/null",
+    "migration_guard_path=/__virki_test_migration_guard",
+    "deploy_tunnel_stop_result=not_attempted",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "stop_routed_services() { deploy_tunnel_stop_result=confirmed; printf 'routed-services-stopped\\n'; return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { return 0; }",
     "cleanup_failed_deploy 23",
   ].join("\n")], { encoding: "utf8" });
 
   assert.equal(result.status, 23);
   assert.match(result.stdout, /routed-services-stopped/u);
+  assert.match(result.stderr, /VIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=confirmed staging=ok migrator_log=ok primary_status=23/u);
+});
+
+test("successful service resume followed by staging cleanup failure reports the completed production state", { skip: process.platform !== "linux" ? "Requires Linux Bash." : false }, () => {
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const trapStart = cleanupEnd + 1;
+  const trapEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", trapStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-deploy-resumed-cleanup-"));
+  const maintenancePath = path.join(temporary, "maintenance");
+  writeFileSync(maintenancePath, "maintenance\n");
+  const runner = [
+    serverScript.slice(resumeStart, resumeEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    serverScript.slice(trapStart, trapEnd),
+    `root='${temporary}'`,
+    `maintenance_path='${maintenancePath}'`,
+    `migration_guard_path='${path.join(temporary, "migration-guard")}'`,
+    `verification_path='${path.join(temporary, "verification")}'`,
+    "action=deploy",
+    "deploy_resume_confirmed=false",
+    "maintenance_transition_started=true",
+    "deploy_migrator_log_path=",
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "application_services=(hub oidc-issuer)",
+    "deploy_diagnostics_enabled=true",
+    "tunnel_state=stopped",
+    "compose() { if [[ \"$1 $2 $3\" == 'up --detach cloudflared' ]]; then tunnel_state=running; elif [[ \"$1 $2\" == 'stop cloudflared' ]]; then tunnel_state=stopped; fi; return 0; }",
+    "assert_tunnel_stopped() { [[ \"$tunnel_state\" == stopped ]]; }",
+    "assert_tunnel_running() { [[ \"$tunnel_state\" == running && ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" ]]; }",
+    "assert_no_maintenance() { [[ ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" && ! -e \"$migration_guard_path\" && ! -L \"$migration_guard_path\" ]]; }",
+    "recover_interrupted_verified_resume() { :; }",
+    "assert_backup_verified() { :; }",
+    "run_migration_status() { :; }",
+    "verify_migration_schema() { :; }",
+    "reconcile_application_database_roles() { :; }",
+    "activate_source() { :; }",
+    "assert_revisions() { :; }",
+    "assert_loopback_ports() { :; }",
+    "assert_production_mail_worker_ready() { :; }",
+    "assert_health() { :; }",
+    "sync() { :; }",
+    "stop_routed_services() { printf 'unexpected routed-service stop\\n' >&2; return 0; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf 'staging cleanup failed\\n' >&2; return 1; }",
+    "install_action_exit_trap",
+    "resume_services true",
+    "exit 0",
+  ].join("\n");
+
+  try {
+    assert.ok(resumeStart >= 0 && resumeEnd > resumeStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+    assert.ok(trapEnd > trapStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /VIRKI_DEPLOY_RESULT=completed_cleanup_failed maintenance=inactive tunnel=running staging=failed migrator_log=ok post_resume_status=0/u);
+    assert.match(result.stderr, /deployment completed/i);
+    assert.doesNotMatch(result.stderr, /unexpected routed-service stop/u,
+      "a staging cleanup failure after verified resume must not stop the healthy production services");
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 });
 
 test("failed deploy cleanup reports routed-service stop failure separately and preserves the primary status", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
@@ -1986,6 +2058,16 @@ test("failed deploy commands preserve bounded diagnostics and separate cleanup s
       cleanupFailureKind: "none",
     },
     {
+      name: "interrupted service resume with maintenance and Tunnel state",
+      stage: "interrupted-deploy",
+      primaryStatus: 23,
+      cleanupStatus: 0,
+      phase: "service_resume",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+      interrupted: true,
+    },
+    {
       name: "staging cleanup failure",
       stage: "cleanup-failure",
       primaryStatus: 23,
@@ -1993,6 +2075,16 @@ test("failed deploy commands preserve bounded diagnostics and separate cleanup s
       phase: "migrator",
       failureKind: "remote",
       cleanupFailureKind: "remote",
+    },
+    {
+      name: "completed deployment with failed staging cleanup and successful client retry",
+      stage: "completed-cleanup-after-resume",
+      primaryStatus: 1,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+      deploymentCompleted: true,
     },
     {
       name: "SSH spawn failure without an exit code",
@@ -2103,6 +2195,20 @@ test("failed deploy commands preserve bounded diagnostics and separate cleanup s
                 stderr: "RAW_REMOTE_255_STDERR_SECRET=do-not-print",
               };
             }
+            if (failure.stage === "interrupted-deploy") {
+              return {
+                status: 23,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=service_resume primary_status=23\nVIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=confirmed staging=failed migrator_log=ok primary_status=23\nVIRKI_ROUTED_SERVICE_STOP service=cloudflared result=confirmed\n",
+                stderr: "",
+              };
+            }
+            if (failure.stage === "completed-cleanup-after-resume") {
+              return {
+                status: 1,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_RESULT=completed_cleanup_failed maintenance=inactive tunnel=running staging=failed migrator_log=ok post_resume_status=0\n",
+                stderr: "",
+              };
+            }
             const databaseUrl = ["postgresql://migrator", "sentinel-url-secret@postgres/virki"].join(":");
             const migratorLog = `VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=private_path primary_status=9\nVIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=23\nVIRKI_MIGRATOR_LOG|{"password":"sentinel-stdout-secret"}\nVIRKI_MIGRATOR_LOG|${databaseUrl}\nVIRKI_MIGRATOR_LOG|safe stdout diagnostic\nVIRKI_MIGRATOR_LOG|${"x".repeat(12000)}\n`;
             return {
@@ -2120,8 +2226,30 @@ test("failed deploy commands preserve bounded diagnostics and separate cleanup s
         assert.equal(error.diagnostic?.failureKind, failure.failureKind);
         assert.equal(error.diagnostic?.cleanupFailureKind, failure.cleanupFailureKind);
         assert.ok(Buffer.byteLength(error.diagnostic?.log ?? "") <= 4096);
-        assert.match(error.message, /primary status/u);
-        assert.match(error.message, /cleanup status/u);
+        if (failure.deploymentCompleted) {
+          assert.equal(error.diagnostic?.deploymentCompleted, true);
+          assert.equal(error.diagnostic?.remoteStagingCleanupFailed, true);
+          assert.match(error.message, /deployment completed/i);
+          assert.match(error.message, /maintenance marker is inactive/i);
+          assert.match(error.message, /tunnel.*verified running/i);
+          assert.match(error.message, /initial staging cleanup failed/i);
+          assert.match(error.message, /retry.*status=0/i);
+          assert.doesNotMatch(error.message, /deployment stopped|maintenance remains active|primary status=1/iu);
+        } else if (failure.interrupted) {
+          assert.equal(error.diagnostic?.deploymentInterrupted, true);
+          assert.equal(error.diagnostic?.remoteMaintenanceState, "active");
+          assert.equal(error.diagnostic?.remoteTunnelStopResult, "confirmed");
+          assert.equal(error.diagnostic?.remoteStagingCleanupFailed, true);
+          assert.match(error.message, /deployment did not complete/i);
+          assert.match(error.message, /maintenance marker\/guard is active/i);
+          assert.match(error.message, /tunnel stop was confirmed/i);
+          assert.match(error.message, /routed service stops=cloudflared:confirmed/u);
+          assert.match(error.message, /initial staging cleanup failed/i);
+          assert.match(error.message, /retry confirmed removal/i);
+        } else {
+          assert.match(error.message, /primary status/u);
+          assert.match(error.message, /cleanup status/u);
+        }
         assert.doesNotMatch(error.message, /sentinel|RAW_.*SECRET|do-not-print/iu);
         assert.doesNotMatch(error.diagnostic?.log ?? "", /sentinel|RAW_.*SECRET|do-not-print/iu);
         if (failure.stage === "ssh-spawn") assert.match(error.message, /ENOENT/u);

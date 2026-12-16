@@ -418,7 +418,7 @@ export async function deployProduction({
             ? "Partial Virki first-install recovery stopped; existing Virki database and verified backups were preserved."
           : action === "first-admin-rescue-prepare"
             ? "First ADMIN rescue preparation stopped; original installed release, identity markers, and persistent data were preserved."
-          : "Remote deployment stopped. Maintenance remains active if production mutation had begun.",
+          : "Remote deployment did not reach verified service resume.",
         { phase: "remote_deploy", remote: true },
       );
     } catch (error) {

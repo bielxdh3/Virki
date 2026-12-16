@@ -25,6 +25,8 @@ const allowedPhases = new Set([
 
 const remoteStartedMarker = "VIRKI_REMOTE_DEPLOY_STARTED=1";
 const diagnosticMarker = /^VIRKI_DEPLOY_DIAGNOSTIC phase=([a-z_]+) primary_status=(\d{1,3})$/u;
+const completedDeployResultMarker = /^VIRKI_DEPLOY_RESULT=(completed_cleanup_failed|completed_after_resume_error) maintenance=inactive tunnel=running staging=(ok|failed) migrator_log=(ok|failed) post_resume_status=(\d{1,3})$/u;
+const interruptedDeployResultMarker = /^VIRKI_DEPLOY_RESULT=interrupted maintenance=(active|inactive) tunnel_stop=(confirmed|not_confirmed) staging=(ok|failed) migrator_log=(ok|failed) primary_status=(\d{1,3})$/u;
 const migratorCaptureFailureMarker = /^VIRKI_MIGRATOR_CAPTURE_FAILURE status=([1-9]\d{0,2})$/u;
 const migratorLogPrefix = "VIRKI_MIGRATOR_LOG|";
 const routedServiceStopMarker = /^VIRKI_ROUTED_SERVICE_STOP service=([a-z-]+) result=(confirmed|failed)$/u;
@@ -79,6 +81,7 @@ function readProtocol(stdout = "", stderr = "") {
   let remoteStarted = false;
   let remotePhase;
   let remoteStatus;
+  let remoteDeployResult;
   let migratorCaptureFailureStatus;
   const logLines = [];
   const routedServiceStops = new Map();
@@ -90,6 +93,40 @@ function readProtocol(stdout = "", stderr = "") {
         remoteStarted = true;
         continue;
       }
+      const completedDeployResult = line.match(completedDeployResultMarker);
+      if (completedDeployResult) {
+        const postResumeStatus = Number(completedDeployResult[4]);
+        const stagingCleanupFailed = completedDeployResult[2] === "failed";
+        const migratorLogCleanupFailed = completedDeployResult[3] === "failed";
+        const cleanupFailed = stagingCleanupFailed || migratorLogCleanupFailed;
+        if (postResumeStatus <= 255 && (completedDeployResult[1] === "completed_cleanup_failed" ? cleanupFailed : postResumeStatus > 0 && !cleanupFailed)) {
+          remoteDeployResult = {
+            kind: completedDeployResult[1],
+            maintenanceState: "inactive",
+            tunnelState: "running",
+            stagingCleanupFailed,
+            migratorLogCleanupFailed,
+            postResumeStatus,
+          };
+        }
+        continue;
+      }
+      const interruptedDeployResult = line.match(interruptedDeployResultMarker);
+      if (interruptedDeployResult) {
+        const primaryStatus = Number(interruptedDeployResult[5]);
+        if (primaryStatus > 0 && primaryStatus <= 255) {
+          remoteDeployResult = {
+            kind: "interrupted",
+            maintenanceState: interruptedDeployResult[1],
+            tunnelStopResult: interruptedDeployResult[2],
+            stagingCleanupFailed: interruptedDeployResult[3] === "failed",
+            migratorLogCleanupFailed: interruptedDeployResult[4] === "failed",
+            primaryStatus,
+          };
+        }
+        continue;
+      }
+      if (line.startsWith("VIRKI_DEPLOY_RESULT=")) continue;
       const captureFailure = line.match(migratorCaptureFailureMarker);
       if (captureFailure) {
         const status = Number(captureFailure[1]);
@@ -118,6 +155,7 @@ function readProtocol(stdout = "", stderr = "") {
     remoteStarted,
     remotePhase,
     remoteStatus,
+    remoteDeployResult,
     migratorCaptureFailureStatus,
     routedServiceStops: [...routedServiceStops].map(([service, result]) => ({ service, result })),
     log: sanitizeMigratorLog(logLines, MAX_PRODUCTION_DIAGNOSTIC_BYTES),
@@ -160,6 +198,15 @@ export function createDeployDiagnostic(result, { phase = "remote_deploy", remote
     cleanupSpawnErrorCode: undefined,
     cleanupSignal: undefined,
     routedServiceStops: protocol.routedServiceStops,
+    deploymentCompleted: protocol.remoteDeployResult?.kind === "completed_cleanup_failed" || protocol.remoteDeployResult?.kind === "completed_after_resume_error",
+    deploymentInterrupted: protocol.remoteDeployResult?.kind === "interrupted",
+    remoteMaintenanceState: protocol.remoteDeployResult?.maintenanceState ?? null,
+    remoteTunnelState: protocol.remoteDeployResult?.tunnelState ?? null,
+    remoteTunnelStopResult: protocol.remoteDeployResult?.tunnelStopResult ?? null,
+    remoteStagingCleanupFailed: protocol.remoteDeployResult?.stagingCleanupFailed ?? false,
+    remoteMigratorLogCleanupFailed: protocol.remoteDeployResult?.migratorLogCleanupFailed ?? false,
+    postResumeStatus: protocol.remoteDeployResult?.postResumeStatus ?? null,
+    remotePrimaryStatus: protocol.remoteDeployResult?.primaryStatus ?? null,
     log: protocol.log,
     baseMessage: summary,
   };
@@ -186,6 +233,46 @@ export function addCleanupDiagnostic(diagnostic, cleanupResult, { remote = true 
 }
 
 export function formatDeployFailure(message, diagnostic) {
+  if (diagnostic.deploymentInterrupted) {
+    const primaryStatus = diagnosticStatus(diagnostic.remotePrimaryStatus);
+    const tunnelStop = diagnostic.remoteTunnelStopResult === "confirmed" ? "confirmed" : "not confirmed";
+    const routedServiceStops = (Array.isArray(diagnostic.routedServiceStops) ? diagnostic.routedServiceStops : [])
+      .filter((stop) => stop && routedServices.has(stop.service) && (stop.result === "confirmed" || stop.result === "failed"))
+      .map((stop) => `${stop.service}:${stop.result}`);
+    const routedStops = routedServiceStops.length > 0 ? ` routed service stops=${routedServiceStops.join(",")}.` : "";
+    const cleanupFailures = [];
+    if (diagnostic.remoteStagingCleanupFailed) cleanupFailures.push("initial staging cleanup failed");
+    if (diagnostic.remoteMigratorLogCleanupFailed) cleanupFailures.push("initial migrator log cleanup failed");
+    const remoteCleanup = cleanupFailures.length > 0 ? ` Remote cleanup also failed: ${cleanupFailures.join(" and ")}.` : "";
+    const retryStatus = diagnosticStatus(
+      diagnostic.cleanupStatus,
+      diagnostic.cleanupSpawnErrorCode,
+      diagnostic.cleanupSignal,
+    );
+    const retry = diagnostic.cleanupFailureKind === "none"
+      ? `The client staging-cleanup retry confirmed removal (cleanup status=${retryStatus}).`
+      : `The client staging-cleanup retry could not confirm removal (cleanup status=${retryStatus}; ${diagnostic.cleanupFailureKind}).`;
+    return `Remote deployment did not complete (phase=${diagnostic.phase}; primary status=${primaryStatus}). Maintenance marker/guard is ${diagnostic.remoteMaintenanceState}; Cloudflare Tunnel stop was ${tunnelStop}.${routedStops}${remoteCleanup} ${retry}`;
+  }
+
+  if (diagnostic.deploymentCompleted) {
+    const cleanupFailures = [];
+    if (diagnostic.remoteStagingCleanupFailed) cleanupFailures.push("initial staging cleanup failed");
+    if (diagnostic.remoteMigratorLogCleanupFailed) cleanupFailures.push("initial migrator log cleanup failed");
+    const outcome = cleanupFailures.length > 0
+      ? `Production deployment completed with cleanup failure (${cleanupFailures.join(", ")}).`
+      : `Production deployment completed, but a post-resume command failed with status=${diagnostic.postResumeStatus}.`;
+    const retryStatus = diagnosticStatus(
+      diagnostic.cleanupStatus,
+      diagnostic.cleanupSpawnErrorCode,
+      diagnostic.cleanupSignal,
+    );
+    const retry = diagnostic.cleanupFailureKind === "none"
+      ? `The client staging-cleanup retry confirmed removal (cleanup status=${retryStatus}).`
+      : `The client staging-cleanup retry could not confirm removal (cleanup status=${retryStatus}; ${diagnostic.cleanupFailureKind}).`;
+    return `${outcome} Maintenance marker is inactive and Cloudflare Tunnel was verified running. ${retry}`;
+  }
+
   const primaryStatus = diagnosticStatus(
     diagnostic.primaryStatus,
     diagnostic.primarySpawnErrorCode,
@@ -218,6 +305,7 @@ export function formatDeployFailure(message, diagnostic) {
 export function stripDeployProtocolMarkers(output = "") {
   return output.split(/\r?\n/u)
     .filter((line) => line !== remoteStartedMarker && !diagnosticMarker.test(line) &&
+      !line.startsWith("VIRKI_DEPLOY_RESULT=") &&
       !migratorCaptureFailureMarker.test(line) && !line.startsWith("VIRKI_ROUTED_SERVICE_STOP ") &&
       !line.startsWith(migratorLogPrefix))
     .join("\n");
