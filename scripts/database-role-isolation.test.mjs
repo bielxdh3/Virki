@@ -261,8 +261,9 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assert.notEqual(interruptedProvision.status, 0, "Role provisioning must stop rather than take over a security schema owned by another role.");
       assert.match(interruptedProvision.stderr ?? "", /virki_security must be owned by virki_migrator/u, "The deterministic statement-boundary failure must identify the invalid schema owner.");
       const committedBeforeFailure = JSON.parse(runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT json_build_object(
-        'runtimeRoleSafe', (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_authid WHERE rolname = 'virki_runtime'),
-        'migratorRoleSafe', (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_authid WHERE rolname = 'virki_migrator'),
+        'runtimeRoleSafe', (SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'virki_runtime'),
+        'migratorRoleSafe', (SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'virki_migrator'),
+        'auditMaintenanceRoleSafe', (SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NULL FROM pg_authid WHERE rolname = 'virki_audit_maintenance'),
         'serviceRolesLocked', (SELECT count(*) = 3 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL) FROM pg_authid WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')),
         'migratorCanCreate', has_database_privilege('virki_migrator', current_database(), 'CREATE'),
         'runtimeCannotCreate', NOT has_database_privilege('virki_runtime', current_database(), 'CREATE'),
@@ -271,12 +272,41 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assert.deepEqual(committedBeforeFailure, {
         runtimeRoleSafe: true,
         migratorRoleSafe: true,
+        auditMaintenanceRoleSafe: true,
         serviceRolesLocked: true,
         migratorCanCreate: true,
         runtimeCannotCreate: true,
         noRoleMemberships: true
-      }, "Statements committed before the protected-schema boundary must remain valid and least-privileged after interruption.");
+      }, "Initial login locks and previously committed least-privilege grants must remain valid after the protected-schema failure.");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "ALTER SCHEMA virki_security OWNER TO virki_migrator;", "restore the expected owner before role-provisioning convergence");
+
+      runPsql(name, "virki_bootstrap", bootstrapPassword, `CREATE FUNCTION public.__virki_abort_service_role_reconciliation()
+        RETURNS event_trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+          IF current_query() LIKE '%ON SCHEMA public FROM virki_hub, virki_issuer, virki_session_cleanup%' THEN
+            RAISE EXCEPTION 'injected service role reconciliation interruption';
+          END IF;
+        END;
+        $$;
+        CREATE EVENT TRIGGER __virki_abort_service_role_reconciliation
+          ON ddl_command_start
+          WHEN TAG IN ('REVOKE')
+          EXECUTE FUNCTION public.__virki_abort_service_role_reconciliation();`, "install a disposable event trigger that interrupts the service-role privilege pass");
+      const interruptedReconciliation = docker([
+        "exec", ...serviceRoleEnvArgs,
+        name,
+        "sh", "/test/10-virki-database-roles.sh"
+      ], "interrupt service-role reconciliation after it begins", { allowFailure: true, env: fixtureSecrets });
+      assert.notEqual(interruptedReconciliation.status, 0, "The injected service-role privilege failure must stop role reconciliation.");
+      assert.match(interruptedReconciliation.stderr ?? "", /injected service role reconciliation interruption/u, "The disposable event trigger must interrupt the service-role grant pass itself.");
+      const lockedServiceRoles = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 3 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL)
+        FROM pg_authid
+        WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup');`, "verify interrupted service-role reconciliation leaves every login disabled");
+      assert.equal(lockedServiceRoles.trim(), "t", "A failed privilege transaction must retain the committed service-role login lock.");
+      runPsql(name, "virki_bootstrap", bootstrapPassword, "DROP EVENT TRIGGER __virki_abort_service_role_reconciliation; DROP FUNCTION public.__virki_abort_service_role_reconciliation();", "remove the disposable service-role interruption trigger");
+
       const provision = docker([
         "exec", ...serviceRoleEnvArgs,
         name,

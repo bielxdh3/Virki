@@ -122,6 +122,16 @@ export VIRKI_RUNTIME_DB_PASSWORD VIRKI_MIGRATOR_DB_PASSWORD VIRKI_AUDIT_MAINTENA
 export VIRKI_HUB_DB_PASSWORD VIRKI_ISSUER_DB_PASSWORD VIRKI_SESSION_CLEANUP_DB_PASSWORD VIRKI_DEDICATED_DB_ROLES
 export AUDIT_LOG_RETENTION_DAYS
 
+case "${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}" in
+  false|true) ;;
+  *)
+    echo 'VIRKI_LOCAL_MIGRATOR_CREATEDB must be true or false.' >&2
+    exit 1
+    ;;
+esac
+VIRKI_LOCAL_MIGRATOR_CREATEDB=${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}
+export VIRKI_LOCAL_MIGRATOR_CREATEDB
+
 psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
 \getenv database_name POSTGRES_DB
@@ -129,6 +139,7 @@ psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
 \getenv migrator_password VIRKI_MIGRATOR_DB_PASSWORD
 \getenv audit_pwd VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
 \getenv audit_retention_days AUDIT_LOG_RETENTION_DAYS
+\getenv migrator_createdb VIRKI_LOCAL_MIGRATOR_CREATEDB
 
 DO $$
 BEGIN
@@ -138,16 +149,21 @@ BEGIN
 END
 $$;
 
--- Disable the service login roles before any schema preflight or ownership
--- transition can abort. A failed repair must not leave stale memberships
--- usable by existing Hub, issuer, or session-cleanup credentials.
+-- Disable every application login before schema preflight or ownership work,
+-- and remove stale role memberships while all application roles are locked.
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', role_name)
-FROM (VALUES ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')) AS service_roles(role_name)
+FROM (VALUES
+  ('virki_runtime'), ('virki_migrator'), ('virki_audit_maintenance'),
+  ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')
+) AS application_roles(role_name)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
 \gexec
 
 SELECT format('ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_name)
-FROM (VALUES ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')) AS service_roles(role_name)
+FROM (VALUES
+  ('virki_runtime'), ('virki_migrator'), ('virki_audit_maintenance'),
+  ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')
+) AS application_roles(role_name)
 \gexec
 
 DO $$
@@ -159,8 +175,8 @@ BEGIN
     FROM pg_auth_members AS role_membership
     JOIN pg_roles AS granted_role ON granted_role.oid = role_membership.roleid
     JOIN pg_roles AS member_role ON member_role.oid = role_membership.member
-    WHERE granted_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
-       OR member_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+    WHERE granted_role.rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')
+       OR member_role.rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')
   LOOP
     EXECUTE format('REVOKE %I FROM %I', membership.granted_role_name, membership.member_role_name);
   END LOOP;
@@ -228,21 +244,23 @@ BEGIN
 END
 $$;
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_runtime')
+BEGIN;
+
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_runtime')
 \gexec
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_migrator')
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_migrator')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_migrator')
 \gexec
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_audit_maintenance')
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_audit_maintenance')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_audit_maintenance')
 \gexec
 
-ALTER ROLE virki_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
-ALTER ROLE virki_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'migrator_password';
-ALTER ROLE virki_audit_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
+ALTER ROLE virki_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
+ALTER ROLE virki_migrator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'migrator_password';
+ALTER ROLE virki_audit_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
 
 DO $$
 DECLARE
@@ -655,6 +673,16 @@ ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO virki_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
   GRANT USAGE ON TYPES TO virki_runtime;
+
+ALTER ROLE virki_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
+SELECT format(
+  'ALTER ROLE virki_migrator LOGIN NOSUPERUSER %s NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  CASE WHEN :'migrator_createdb' = 'true' THEN 'CREATEDB' ELSE 'NOCREATEDB' END,
+  :'migrator_password'
+)
+\gexec
+ALTER ROLE virki_audit_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
+COMMIT;
 SQL
 
 psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
@@ -665,15 +693,11 @@ psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
 \getenv issuer_password VIRKI_ISSUER_DB_PASSWORD
 \getenv session_cleanup_password VIRKI_SESSION_CLEANUP_DB_PASSWORD
 
-SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', role_name)
-FROM (VALUES ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')) AS service_roles(role_name)
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
-\gexec
+BEGIN;
 
 SELECT format(
-  'ALTER ROLE %I %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  'ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
   role_name,
-  CASE WHEN :'service_roles_enabled' = 'true' THEN 'LOGIN' ELSE 'NOLOGIN' END,
   CASE WHEN :'service_roles_enabled' = 'true' THEN role_password ELSE NULL END
 )
 FROM (VALUES
@@ -915,17 +939,17 @@ BEGIN
   END LOOP;
 END
 $$;
-SQL
 
-case "${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}" in
-  false) ;;
-  true)
-    psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
-      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 \
-      --command 'ALTER ROLE virki_migrator CREATEDB'
-    ;;
-  *)
-    echo 'VIRKI_LOCAL_MIGRATOR_CREATEDB must be true or false.' >&2
-    exit 1
-    ;;
-esac
+SELECT format(
+  'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  role_name, role_password
+)
+FROM (VALUES
+  ('virki_hub', :'hub_password'),
+  ('virki_issuer', :'issuer_password'),
+  ('virki_session_cleanup', :'session_cleanup_password')
+) AS service_roles(role_name, role_password)
+WHERE :'service_roles_enabled' = 'true'
+\gexec
+COMMIT;
+SQL
