@@ -950,6 +950,7 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
       });
       const result = runRecovery(target);
       assert.equal(result.status, 1);
+      assert.doesNotMatch(result.output, /local: marker_path: readonly variable/u);
       assert.match(result.output, /Verified the exact retained partial first-install target/u);
       assert.match(result.output, /Verified GHCR provenance manifest is missing or unsafe/u);
       assert.ok(result.dockerCalls.some((call) => call.includes(".Config.Image")));
@@ -960,6 +961,26 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
       assert.equal(contaminated.status, 1);
       assert.match(contaminated.output, /backup directory contains unverified artifacts/u);
       assert.deepEqual(contaminated.dockerCalls, []);
+    });
+
+    await suite.test("recovery refuses a stale but intact verified backup before image or database work", () => {
+      const backupName = "virki-20261010-120000-abcdef.dump.enc";
+      const target = partialRecoveryFixture("recovery-stale-backup", ({ root, backups }) => {
+        writeFileSync(path.join(backups, backupName), "", { mode: 0o600 });
+        writeFileSync(path.join(root, ".virki-migration-verification"), [
+          `revision=${revision}`,
+          `backup_name=${backupName}`,
+          "backup_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          `verified_at=${new Date(Date.now() - 86_401_000).toISOString()}`,
+          "",
+        ].join("\n"), { mode: 0o600 });
+      });
+      const checkpoint = readFileSync(path.join(target.root, ".virki-first-install-recovery"), "utf8");
+      const result = runRecovery(target);
+      assert.equal(result.status, 1);
+      assert.match(result.output, /Verified backup is stale/u);
+      assert.deepEqual(result.dockerCalls, []);
+      assert.equal(readFileSync(path.join(target.root, ".virki-first-install-recovery"), "utf8"), checkpoint);
     });
 
     await suite.test("recovery accepts the pinned PostgreSQL image reference and safely repeats a prepared checkpoint", () => {

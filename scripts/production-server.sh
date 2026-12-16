@@ -1734,11 +1734,11 @@ assert_backup_verified() {
 }
 
 assert_backup_marker_integrity() {
-  local marker_path=$1 marked_revision backup_name backup_hash backup_path actual_hash
-  [[ -f "$marker_path" && ! -L "$marker_path" && "$(stat -c '%a' -- "$marker_path")" == 600 && "$(stat -c '%u' -- "$marker_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
-  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$marker_path")
-  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$marker_path")
-  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$marker_path")
+  local marker_file_path=$1 marked_revision backup_name backup_hash backup_path actual_hash
+  [[ -f "$marker_file_path" && ! -L "$marker_file_path" && "$(stat -c '%a' -- "$marker_file_path")" == 600 && "$(stat -c '%u' -- "$marker_file_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
+  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
+  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
+  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
   [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
   backup_path="$backup_dir/$backup_name"
   [[ -f "$backup_path" && ! -L "$backup_path" && "$(stat -c '%a' -- "$backup_path")" == 600 && "$(stat -c '%u' -- "$backup_path")" == "$(id -u)" ]] || fail 'Verified production backup file is missing or unsafe.'
