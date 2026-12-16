@@ -260,14 +260,22 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       ], "stop role provisioning at the protected-schema ownership boundary", { allowFailure: true, env: fixtureSecrets });
       assert.notEqual(interruptedProvision.status, 0, "Role provisioning must stop rather than take over a security schema owned by another role.");
       assert.match(interruptedProvision.stderr ?? "", /virki_security must be owned by virki_migrator/u, "The deterministic statement-boundary failure must identify the invalid schema owner.");
-      const committedBeforeFailure = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
-        (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_roles WHERE rolname = 'virki_runtime')
-        AND (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_roles WHERE rolname = 'virki_migrator')
-        AND (SELECT count(*) = 3 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL) FROM pg_roles WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup'))
-        AND has_database_privilege('virki_migrator', current_database(), 'CREATE')
-        AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')));`, "inspect committed role state after the injected provisioning failure");
-      assert.equal(committedBeforeFailure.trim(), "t", "Statements committed before the protected-schema boundary must remain valid and least-privileged after interruption.");
+      const committedBeforeFailure = JSON.parse(runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT json_build_object(
+        'runtimeRoleSafe', (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_authid WHERE rolname = 'virki_runtime'),
+        'migratorRoleSafe', (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_authid WHERE rolname = 'virki_migrator'),
+        'serviceRolesLocked', (SELECT count(*) = 3 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL) FROM pg_authid WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')),
+        'migratorCanCreate', has_database_privilege('virki_migrator', current_database(), 'CREATE'),
+        'runtimeCannotCreate', NOT has_database_privilege('virki_runtime', current_database(), 'CREATE'),
+        'noRoleMemberships', NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')))
+      )::text;`, "inspect committed role state after the injected provisioning failure").trim());
+      assert.deepEqual(committedBeforeFailure, {
+        runtimeRoleSafe: true,
+        migratorRoleSafe: true,
+        serviceRolesLocked: true,
+        migratorCanCreate: true,
+        runtimeCannotCreate: true,
+        noRoleMemberships: true
+      }, "Statements committed before the protected-schema boundary must remain valid and least-privileged after interruption.");
       runPsql(name, "virki_bootstrap", bootstrapPassword, "ALTER SCHEMA virki_security OWNER TO virki_migrator;", "restore the expected owner before role-provisioning convergence");
       const provision = docker([
         "exec", ...serviceRoleEnvArgs,
