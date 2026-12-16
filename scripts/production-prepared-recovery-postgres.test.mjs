@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -130,6 +130,27 @@ function redactFixtureOutput(value, credentials, environment) {
   return redacted
     .replace(/(postgres(?:ql)?:\/\/[^:/\s]+:)[^@\s]+@/giu, "$1[redacted]@")
     .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gu, "[redacted private key block]");
+}
+
+function createPreparedRecoveryScratch(owner, { base = process.env.RUNNER_TEMP ?? os.tmpdir(), createDirectory = mkdirSync } = {}) {
+  const temporaryRoot = mkdtempSync(path.join(base, "virki-prepared-recovery-" + owner + "-"));
+  try {
+    chmodSync(temporaryRoot, 0o700);
+    const dockerConfig = path.join(temporaryRoot, "docker-config");
+    const backups = path.join(temporaryRoot, "backups");
+    createDirectory(dockerConfig, { mode: 0o700 });
+    createDirectory(backups, { mode: 0o700 });
+    chmodSync(dockerConfig, 0o700);
+    chmodSync(backups, 0o700);
+    return { temporaryRoot, dockerConfig, backups };
+  } catch (error) {
+    try {
+      rmSync(temporaryRoot, { recursive: true, force: false });
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Prepared recovery fixture scratch setup and cleanup both failed.");
+    }
+    throw error;
+  }
 }
 
 function syntheticEnvironment(root, migratorImage, credentials) {
@@ -263,14 +284,33 @@ test("synthetic recovery failure excerpts redact generated passwords and databas
   assert.match(result, /\[redacted\]/u);
 });
 
+test("prepared recovery fixture removes scratch when directory setup fails", () => {
+  const parent = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-recovery-setup-parent-"));
+  let createdDirectories = 0;
+  try {
+    assert.throws(() => createPreparedRecoveryScratch("setup-failure", {
+      base: parent,
+      createDirectory(directory, options) {
+        createdDirectories += 1;
+        if (createdDirectories === 2) throw new Error("synthetic scratch setup failure");
+        return mkdirSync(directory, options);
+      },
+    }), /synthetic scratch setup failure/u);
+    assert.equal(createdDirectories, 2);
+    assert.deepEqual(readdirSync(parent), [], "temporary root must be removed after setup failure");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test("synthetic existing installation restores backup and promotes PREPARED to VERIFIED on real PostgreSQL", {
   skip: authorizedRunner ? false : "requires explicit GitHub-hosted PR PostgreSQL rehearsal opt-in",
 }, async () => {
   const acceptedSource = process.env.VIRKI_PREPARED_ACCEPTED_SOURCE;
   assert.ok(acceptedSource && path.isAbsolute(acceptedSource), "accepted release checkout path is missing");
   const acceptedRevision = productionScript.match(/readonly prepared_recovery_revision='([a-f0-9]{40})'/u)?.[1];
-  const acceptedBackupName = productionScript.match(/readonly prepared_recovery_backup_name='([^']+)'/u)?.[1];
-  assert.ok(acceptedRevision && acceptedBackupName, "pinned prepared recovery target is missing");
+  const acceptedBackupName = "virki-20000101-000000-deadbe.dump.enc";
+  assert.ok(acceptedRevision, "pinned prepared recovery revision is missing");
   const checkedOutRevision = requireCommand("accepted release revision check",
     run("git", ["-C", acceptedSource, "rev-parse", "HEAD"])).trim();
   assert.equal(checkedOutRevision, acceptedRevision, "migrator source must be the exact accepted release revision");
@@ -290,15 +330,10 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
   const sourceNetwork = projectName + "-default";
   const sourceContainer = projectName + "-postgres";
   const migratorImage = "virki-prepared-recovery-migrator:" + owner;
-  const temporaryRoot = mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), "virki-prepared-recovery-" + owner + "-"));
-  chmodSync(temporaryRoot, 0o700);
-  const dockerConfig = path.join(temporaryRoot, "docker-config");
-  const backups = path.join(temporaryRoot, "backups");
-  mkdirSync(dockerConfig, { mode: 0o700 });
-  mkdirSync(backups, { mode: 0o700 });
-  chmodSync(dockerConfig, 0o700);
-  chmodSync(backups, 0o700);
-  process.env.VIRKI_PREPARED_DOCKER_CONFIG = dockerConfig;
+  const previousDockerConfig = process.env.VIRKI_PREPARED_DOCKER_CONFIG;
+  let temporaryRoot;
+  let dockerConfig;
+  let backups;
   const createdEnvFiles = [];
   let backupKeyDirectory;
   let imageBuildAttempted = false;
@@ -320,6 +355,8 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
   };
 
   try {
+    ({ temporaryRoot, dockerConfig, backups } = createPreparedRecoveryScratch(owner));
+    process.env.VIRKI_PREPARED_DOCKER_CONFIG = dockerConfig;
     backupKeyDirectory = mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), "virki-prepared-backup-key-" + owner + "-"));
     chmodSync(backupKeyDirectory, 0o700);
     assert.ok(!backupKeyDirectory.startsWith(temporaryRoot + path.sep), "synthetic backup key custody must be outside the fixture state root");
@@ -536,12 +573,15 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
       cleanupFailures.push("task-owned backup key custody cleanup failed");
     }
   }
-  try {
-    rmSync(temporaryRoot, { recursive: true, force: false });
-  } catch {
-    cleanupFailures.push("task-owned temporary fixture cleanup failed");
+  if (temporaryRoot) {
+    try {
+      rmSync(temporaryRoot, { recursive: true, force: false });
+    } catch {
+      cleanupFailures.push("task-owned temporary fixture cleanup failed");
+    }
   }
-  delete process.env.VIRKI_PREPARED_DOCKER_CONFIG;
+  if (previousDockerConfig === undefined) delete process.env.VIRKI_PREPARED_DOCKER_CONFIG;
+  else process.env.VIRKI_PREPARED_DOCKER_CONFIG = previousDockerConfig;
   if (fixtureFailure || cleanupFailures.length) {
     const failureText = fixtureFailure instanceof Error ? fixtureFailure.message : "unknown rehearsal failure";
     throw new Error([failureText, ...cleanupFailures].join("; "));

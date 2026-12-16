@@ -200,14 +200,16 @@ test("remote actions use a fixed list and a non-interactive Linux Bash runner", 
   assert.throws(() => buildRemoteSshArgs("status", "bad", operatorConfig), /Revision is invalid/u);
 });
 
-test("prepared recovery commands are pinned to the approved release and backup while generic guards remain", () => {
+test("prepared recovery commands pin the accepted release and verify the recorded checkpoint backup", () => {
   const server = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
   for (const action of ["rehearse-prepared", "recover-prepared"]) {
     assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
-    assert.match(server, new RegExp(`readonly prepared_recovery_${action === "rehearse-prepared" ? "revision" : "backup_name"}='[^']+'`, "u"));
+    assert.match(server, /readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'/u);
   }
-  assert.match(server, /readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'/u);
-  assert.match(server, /readonly prepared_recovery_backup_name='virki-20261215-015329-9c328c\.dump\.enc'/u);
+  assert.doesNotMatch(server, /prepared_recovery_backup_name/u);
+  assert.match(server, /migration_guard_backup_name" == "\$migration_guard_origin_name"[\s\S]*?migration_guard_backup_hash" == "\$migration_guard_origin_hash"/u);
+  assert.match(server, /assert_original_migration_backup/u);
+  assert.match(server, /grep -Fxq "backup_name=\$migration_guard_backup_name" "\$verification_path"/u);
   assert.match(server, /assert_prepared_recovery_target\(\)/u);
   assert.match(server, /assert_migration_guard_verified/u);
 });

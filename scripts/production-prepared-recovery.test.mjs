@@ -15,16 +15,11 @@ function slice(from, to) {
 }
 const linuxOnly = { skip: process.platform === "linux" ? false : "POSIX file modes require Linux" };
 const recoveryTargetRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
-const recoveryTargetBackup = "virki-20261215-015329-9c328c.dump.enc";
 const revision = recoveryTargetRevision;
 const recoveryDigest = "b".repeat(64);
 const identity = "1|2|3";
-const backupName = recoveryTargetBackup;
-
-test("prepared recovery is pinned to the owner-approved release and backup identity", () => {
-  assert.ok(source.includes(`readonly prepared_recovery_revision='${recoveryTargetRevision}'`));
-  assert.ok(source.includes(`readonly prepared_recovery_backup_name='${recoveryTargetBackup}'`));
-});
+const backupName = "virki-20000101-000000-deadbe.dump.enc";
+const otherBackupName = "virki-20000101-000001-cafeba.dump.enc";
 
 function fixture({
   phase = "PREPARED",
@@ -80,7 +75,6 @@ verification_path="$root/.virki-migration-verification"
 migration_guard_path="$root/.virki-migration-integrity-guard"
 maintenance_path="$root/.virki-maintenance"
 readonly prepared_recovery_revision='${recoveryTargetRevision}'
-readonly prepared_recovery_backup_name='${recoveryTargetBackup}'
 application_services=(hub email-worker)
 fail() { printf '%s\\n' "$1" >&2; exit 77; }
 log() { printf '%s\\n' "$*" >> "$root/log"; }
@@ -228,9 +222,9 @@ for (const [name, options, env, message] of [
   ["a staged revision that does not match the checkpoint", {}, { REVISION: "e".repeat(40) }, /accepted release/u],
   ["an unaccepted revision even when its checkpoint and verification agree", { checkpointRevision: "e".repeat(40), verificationRevision: "e".repeat(40), maintenanceRevision: "e".repeat(40) }, { REVISION: "e".repeat(40) }, /pinned accepted release/u],
   ["a PREPARED checkpoint for a different pinned revision", { checkpointRevision: "e".repeat(40) }, {}, /revision/u],
-  ["a PREPARED checkpoint for a different backup identity", { checkpointBackupName: "virki-20261215-015330-9c328c.dump.enc" }, {}, /backup identity/u],
-  ["a PREPARED checkpoint with a different original backup identity", { originBackupName: "virki-20261215-015330-9c328c.dump.enc" }, {}, /backup identity/u],
-  ["a verified marker that points to a different backup", { verificationBackupName: "virki-20261215-015330-9c328c.dump.enc" }, {}, /Verified backup identity does not match the PREPARED checkpoint/u],
+  ["a PREPARED checkpoint whose backup differs from its original identity", { checkpointBackupName: otherBackupName, originBackupName: backupName }, {}, /backup identity/u],
+  ["a PREPARED checkpoint with a different original backup identity", { originBackupName: otherBackupName }, {}, /backup identity/u],
+  ["a verified marker that points to a different backup", { verificationBackupName: otherBackupName }, {}, /Verified backup identity does not match the PREPARED checkpoint/u],
   ["a running application service", {}, { RUNNING: "hub" }, /must be stopped/u],
   ["a running tunnel", {}, { RUNNING: "cloudflared" }, /must be stopped/u],
   ["a backup that does not match the baseline", {}, { CLONE_RECOVERY: "e".repeat(64) }, /does not match the checkpoint baseline/u],

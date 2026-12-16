@@ -83,7 +83,6 @@ readonly migration_status_args=(--profile migration run --rm --no-deps migrate n
 readonly application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)
 # One-time prepared recovery is authorized only for this verified incident target.
 readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'
-readonly prepared_recovery_backup_name='virki-20261215-015329-9c328c.dump.enc'
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
@@ -2020,9 +2019,7 @@ assert_prepared_recovery_target() {
   [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared recovery revision does not match the pinned accepted release.'
   [[ "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
     fail 'PREPARED checkpoint revision does not match the pinned accepted release.'
-  [[ "$migration_guard_backup_name" == "$prepared_recovery_backup_name" &&
-    "$migration_guard_origin_name" == "$prepared_recovery_backup_name" &&
-    "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
     "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
     fail 'PREPARED checkpoint backup identity does not match the pinned original.'
   assert_original_migration_backup
@@ -2043,9 +2040,7 @@ assert_prepared_recovery_verified() {
   [[ "$revision" == "$prepared_recovery_revision" && "$migration_guard_phase" == VERIFIED &&
     "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
     fail 'Prepared recovery checkpoint is not VERIFIED for the accepted release.'
-  [[ "$migration_guard_backup_name" == "$prepared_recovery_backup_name" &&
-    "$migration_guard_origin_name" == "$prepared_recovery_backup_name" &&
-    "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
     "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
     fail 'VERIFIED prepared recovery backup identity does not match the pinned original.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
