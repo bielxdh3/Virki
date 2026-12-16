@@ -71,6 +71,10 @@ export function runCommand(command, args, options = {}) {
   };
 }
 
+export function processExitCodeForCommandStatus(status) {
+  return Number.isInteger(status) ? status : 1;
+}
+
 function requireSuccess(result) {
   if (result.status !== 0) {
     throw new ProductionRevisionError("COMMAND_FAILED");

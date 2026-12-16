@@ -5,6 +5,7 @@ import {
   inspectProductionSource,
   normalizeRevision,
   ProductionRevisionError,
+  processExitCodeForCommandStatus,
   runCommand,
 } from "./lib/production-revision.mjs";
 import { verifyExactShaCi } from "./lib/production-ci.mjs";
@@ -142,7 +143,7 @@ if (isMainModule()) {
         if (result.status === 0) console.log(line);
         else console.error(line);
       }
-      process.exitCode = result.status;
+      process.exitCode = processExitCodeForCommandStatus(result.status);
     })
     .catch((error) => {
       const message =

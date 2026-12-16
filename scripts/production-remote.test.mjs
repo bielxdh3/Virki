@@ -8,7 +8,7 @@ import {
   parseRemoteProductionCommand,
   runRemoteProductionCommand,
 } from "./production-remote.mjs";
-import { ProductionRevisionError } from "./lib/production-revision.mjs";
+import { ProductionRevisionError, processExitCodeForCommandStatus } from "./lib/production-revision.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
 import { CANONICAL_REMOTE } from "./lib/repository-identity.mjs";
 import { runProductionPreflight } from "./production-preflight.mjs";
@@ -60,6 +60,27 @@ test("health without its expected SHA fails before source inspection or prefligh
     preflight() { calls += 1; },
   }), (error) => error instanceof ProductionRevisionError && error.code === "ARGUMENT_INVALID");
   assert.equal(calls, 0, "health must not inspect production state or run SSH preflight without its approved revision");
+});
+
+test("missing SSH status stays null diagnostically but exits unsuccessfully", () => {
+  const result = runRemoteProductionCommand(["status"], {
+    config: operatorConfig,
+    execute(command) {
+      assert.equal(command, "ssh");
+      return { status: null, stdout: "", stderr: "", signal: "SIGTERM" };
+    },
+    inspectSource: () => ({ revision }),
+    verifyCi: ({ revision: exact }) => {
+      assert.equal(exact, revision);
+      return { ok: true, lines: [] };
+    },
+    preflight: () => ({ status: 0, lines: [] }),
+  });
+
+  assert.equal(result.status, null, "the remote result must retain the unavailable exit status");
+  assert.equal(processExitCodeForCommandStatus(result.status), 1);
+  assert.equal(processExitCodeForCommandStatus(0), 0);
+  assert.equal(processExitCodeForCommandStatus(23), 23);
 });
 
 test("remote Linux Bash script uses LF line endings", () => {

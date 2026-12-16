@@ -7,6 +7,7 @@ import { CANONICAL_OWNER, CANONICAL_REPOSITORY } from "./lib/repository-identity
 import {
   inspectProductionSource,
   ProductionRevisionError,
+  processExitCodeForCommandStatus,
   runCommand,
 } from "./lib/production-revision.mjs";
 import { verifyExactShaCi } from "./lib/production-ci.mjs";
@@ -445,7 +446,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   deployProduction({ action: process.argv[2] ?? "deploy" })
     .then((result) => {
       for (const line of result.lines ?? ["Remote deployment complete."]) console.log(line);
-      process.exitCode = result.status ?? 0;
+      process.exitCode = processExitCodeForCommandStatus(result.status);
     })
     .catch((error) => {
       console.error(error instanceof ProductionRevisionError ? error.message : "Remote deployment failed.");
