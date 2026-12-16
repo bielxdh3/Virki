@@ -80,7 +80,24 @@ fail() { printf '%s\\n' "$1" >&2; exit 77; }
 log() { printf '%s\\n' "$*" >> "$root/log"; }
 ${slice("assert_backup_verified() {", "# This bridge accepts only")}
 ${slice("# One-time, owner-authorized recovery", "\nrun_migration_status() {")}
-compose() { [[ "$1" == ps ]] || { log "compose $*"; return 1; }; printf '%s\\n' postgres \${RUNNING:-}; }
+compose() {
+  [[ "$1" == ps ]] || { log "compose $*"; return 1; }
+  shift
+  local rows=\${COMPOSE_PS_ROWS-'cloudflared|exited
+hub|exited
+email-worker|exited
+postgres|running'}
+  if [[ -n "\${RUNNING:-}" ]]; then rows+=$'\\n'"$RUNNING|running"; fi
+  if [[ " $* " == *" --status running "* ]]; then
+    while IFS='|' read -r service state; do
+      [[ "$state" != running ]] || printf '%s\\n' "$service"
+    done <<< "$rows"
+    return 0
+  fi
+  [[ " $* " == *" --all "* && " $* " == *" --format "* ]] || return 89
+  [[ "\${COMPOSE_PS_FAIL:-0}" != 1 ]] || return 1
+  printf '%s\\n' "$rows"
+}
 docker() { log "docker $1"; case "$1" in exec) [[ -t 0 ]] || cat >/dev/null ;; esac; [[ "\${FAIL_AT:-}" != "docker-$1" ]]; }
 node() { printf 'dump'; }
 assert_backup_encryption_ready() { :; }
@@ -265,6 +282,41 @@ for (const [name, options, env, message] of [
     try {
       const result = run(lab, "recover_prepared_migration", env);
       assertUntouched(lab, result, message);
+    } finally {
+      lab.dispose();
+    }
+  });
+}
+
+for (const [name, phase, command, overrides, message] of [
+  ["a restarting Tunnel during PREPARED recovery", "PREPARED", "assert_prepared_recovery_target", {
+    COMPOSE_PS_ROWS: ["cloudflared|restarting", "hub|exited", "email-worker|exited", "postgres|running"].join("\n")
+  }, /stopped/u],
+  ["a paused application service during PREPARED recovery", "PREPARED", "assert_prepared_recovery_target", {
+    COMPOSE_PS_ROWS: ["cloudflared|exited", "hub|paused", "email-worker|exited", "postgres|running"].join("\n")
+  }, /stopped/u],
+  ["a restarting application service during VERIFIED confirmation", "VERIFIED", "assert_prepared_recovery_verified", {
+    COMPOSE_PS_ROWS: ["cloudflared|exited", "hub|restarting", "email-worker|exited", "postgres|running"].join("\n")
+  }, /stopped/u],
+  ["a paused Tunnel during VERIFIED confirmation", "VERIFIED", "assert_prepared_recovery_verified", {
+    COMPOSE_PS_ROWS: ["cloudflared|paused", "hub|exited", "email-worker|exited", "postgres|running"].join("\n")
+  }, /stopped/u],
+  ["an inconclusive Compose inspection during PREPARED recovery", "PREPARED", "assert_prepared_recovery_target", {
+    COMPOSE_PS_FAIL: "1"
+  }, /could not be inspected/u],
+  ["malformed Compose state during VERIFIED confirmation", "VERIFIED", "assert_prepared_recovery_verified", {
+    COMPOSE_PS_ROWS: "cloudflared"
+  }, /could not be verified/u]
+]) {
+  test(`prepared recovery refuses ${name} without changing the checkpoint`, linuxOnly, () => {
+    const lab = fixture({ phase });
+    try {
+      const result = run(lab, command, overrides);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, message);
+      assert.match(lab.guard(), new RegExp(`^phase=${phase}$`, "mu"));
+      assert.ok(existsSync(path.join(lab.root, ".virki-maintenance")));
+      assert.doesNotMatch(lab.log(), /reconcile-production|migration-status-current|schema-current/u);
     } finally {
       lab.dispose();
     }

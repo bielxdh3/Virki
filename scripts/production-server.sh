@@ -2021,6 +2021,25 @@ verify_first_install_recovery_backups() {
 # One-time, owner-authorized recovery for the exact accepted stopped release
 # and original backup above. The staged release must match the checkpoint
 # before any production role change; this is not a generic PREPARED bypass.
+assert_prepared_recovery_services_stopped() {
+  local states container_service container_state extra service
+  # --all is required because the default status filter omits paused/restarting containers.
+  states=$(compose ps --all --format '{{.Service}}|{{.State}}') || fail 'Production service states could not be inspected.'
+  [[ -n "$states" ]] || return 0
+  while IFS='|' read -r container_service container_state extra; do
+    [[ -n "$container_service" && -n "$container_state" && -z "$extra" ]] ||
+      fail 'Production service states could not be verified.'
+    for service in cloudflared "${application_services[@]}"; do
+      [[ "$container_service" == "$service" ]] || continue
+      case "$container_state" in
+        created|exited) ;;
+        *) fail 'The Tunnel and every application service must be stopped for recovery.' ;;
+      esac
+      break
+    done
+  done <<< "$states"
+}
+
 assert_prepared_recovery_target() {
   read_migration_guard
   [[ "$migration_guard_phase" == PREPARED ]] || fail 'Prepared recovery applies only to a PREPARED checkpoint.'
@@ -2036,11 +2055,7 @@ assert_prepared_recovery_target() {
     grep -Fxq "backup_sha256=$migration_guard_backup_hash" "$verification_path" ||
     fail 'Verified backup identity does not match the PREPARED checkpoint.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery requires maintenance mode.'
-  local running service
-  running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
-  for service in cloudflared "${application_services[@]}"; do
-    ! grep -Fxq -- "$service" <<< "$running" || fail 'The Tunnel and every application service must be stopped for recovery.'
-  done
+  assert_prepared_recovery_services_stopped
 }
 
 assert_prepared_recovery_verified() {
@@ -2052,11 +2067,7 @@ assert_prepared_recovery_verified() {
     "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
     fail 'VERIFIED prepared recovery backup identity does not match the pinned original.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
-  local running service
-  running=$(compose ps --status running --services) || fail 'Running production services could not be listed.'
-  for service in cloudflared "${application_services[@]}"; do
-    ! grep -Fxq -- "$service" <<< "$running" || fail 'The Tunnel and every application service must be stopped for recovery.'
-  done
+  assert_prepared_recovery_services_stopped
   assert_migration_guard_verified
   run_migration_status
   verify_migration_schema '' '' '' ''
