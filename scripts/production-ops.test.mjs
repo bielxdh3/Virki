@@ -424,6 +424,7 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
   const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
   const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-"));
   const captureSavedFifo = path.join(temporary, "capture-saved.fifo");
+  const runnerEventsPath = path.join(temporary, "runner-events.log");
   const sentinel = ["pass", "word", "=", "sentinel-migrator-secret"].join("");
   const captureSource = serverScript.slice(captureStart, captureEnd).replace(
     "capture_sanitized_migrator_log() {",
@@ -435,15 +436,18 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
     "report_deploy_diagnostic() { :; }",
     `temp_dir='${temporary}'`,
     `capture_saved_fifo='${captureSavedFifo}'`,
+    `runner_events='${runnerEventsPath}'`,
     "mkfifo \"$capture_saved_fifo\"",
     "compose() {",
     `  printf '%s\\n' '${sentinel}'`,
     "  printf '%s\\n' 'safe migrator diagnostic'",
+    "  exec 1>&- 2>&-",
     "  local capture_saved",
     "  IFS= read -r capture_saved < \"$capture_saved_fifo\" || return 24",
     "  [[ \"$capture_saved\" == complete ]] || return 24",
-    "  printf '%s\\n' 'saved_before_disposal=1'",
-    "  printf '%s\\n' 'simulated_runner_disposal'",
+    "  grep -Fqx '[REDACTED sensitive migrator output]' \"$deploy_migrator_log_path\" || return 25",
+    "  grep -Fqx 'safe migrator diagnostic' \"$deploy_migrator_log_path\" || return 25",
+    "  printf '%s\\n' 'saved_before_disposal=1' 'simulated_runner_disposal' > \"$runner_events\"",
     "  return 23",
     "}",
     captureSource,
@@ -462,8 +466,8 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
     assert.equal(result.status, 23, result.stderr);
     assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|\[REDACTED sensitive migrator output\]/u);
     assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|safe migrator diagnostic/u);
-    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|saved_before_disposal=1/u);
-    assert.ok(result.stdout.indexOf("saved_before_disposal=1") < result.stdout.indexOf("simulated_runner_disposal"));
+    const runnerEvents = readFileSync(runnerEventsPath, "utf8");
+    assert.match(runnerEvents, /saved_before_disposal=1\nsimulated_runner_disposal\n/u);
     assert.doesNotMatch(`${result.stdout}${result.stderr}`, /sentinel-migrator-secret/u);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
