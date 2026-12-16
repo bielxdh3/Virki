@@ -22,7 +22,7 @@ test('disposable PG runner finds its own installed tsx before invoking Docker', 
     for (const name of [
       'disposable-docker-session.mjs', 'disposable-docker-cleanup.mjs',
       'disposable-docker-mutation-policy.mjs', 'production-boundary-assertion.mjs',
-      'disposable-docker-receipt-security.mjs'
+      'disposable-docker-receipt-security.mjs', 'production-domains.mjs'
     ]) {
       const dest = join(root, 'scripts', 'lib', name);
       mkdirSync(dirname(dest), { recursive: true });

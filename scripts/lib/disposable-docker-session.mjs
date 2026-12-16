@@ -340,7 +340,7 @@ export function createDisposableDockerSession({
         refuse("out-of-order, repeated or uncertain Docker mutation");
       }
     }
-    if (!cleanupOperation) requireOwnedDisposableDockerMutation({ kind, owner, containers, network, stage, args });
+    if (!cleanupOperation) requireOwnedDisposableDockerMutation({ kind, owner, containers, network, stage, args, env });
     if (!cleanupOperation) verifyEnvironmentOverride(stage, options);
     const initializerIdentity = !cleanupOperation && ["create-database", "create-runtime-database"].includes(stage)
       ? verifyTrustedRoleSetup() : null;
