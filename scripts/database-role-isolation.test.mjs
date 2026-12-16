@@ -263,6 +263,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       const committedBeforeFailure = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
         (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_roles WHERE rolname = 'virki_runtime')
         AND (SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit AND rolpassword IS NOT NULL FROM pg_roles WHERE rolname = 'virki_migrator')
+        AND (SELECT count(*) = 3 AND bool_and(NOT rolcanlogin AND rolpassword IS NULL) FROM pg_roles WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup'))
         AND has_database_privilege('virki_migrator', current_database(), 'CREATE')
         AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE')
         AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')) OR member IN (SELECT oid FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')));`, "inspect committed role state after the injected provisioning failure");

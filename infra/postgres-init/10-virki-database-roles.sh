@@ -138,6 +138,35 @@ BEGIN
 END
 $$;
 
+-- Disable the service login roles before any schema preflight or ownership
+-- transition can abort. A failed repair must not leave stale memberships
+-- usable by existing Hub, issuer, or session-cleanup credentials.
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', role_name)
+FROM (VALUES ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')) AS service_roles(role_name)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
+\gexec
+
+SELECT format('ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_name)
+FROM (VALUES ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')) AS service_roles(role_name)
+\gexec
+
+DO $$
+DECLARE
+  membership record;
+BEGIN
+  FOR membership IN
+    SELECT granted_role.rolname AS granted_role_name, member_role.rolname AS member_role_name
+    FROM pg_auth_members AS role_membership
+    JOIN pg_roles AS granted_role ON granted_role.oid = role_membership.roleid
+    JOIN pg_roles AS member_role ON member_role.oid = role_membership.member
+    WHERE granted_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+       OR member_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+  LOOP
+    EXECUTE format('REVOKE %I FROM %I', membership.granted_role_name, membership.member_role_name);
+  END LOOP;
+END
+$$;
+
 DO $$
 BEGIN
   IF EXISTS (
