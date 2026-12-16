@@ -1995,12 +1995,13 @@ test("production health checks use validated configured hosts and the configured
   assert.doesNotMatch(health, /portal\.biel\.dev\.br|hub\.biel\.dev\.br/u);
 });
 
-test("ADMIN health probes fail closed for the effective native or Access perimeter", { skip: process.platform === "win32" ? "Requires a Bash operator fixture; Linux CI runs it." : false }, () => {
+test("ADMIN health probes fail closed for the effective native or Access perimeter", { skip: process.platform === "win32" && !existsSync("C:\\Program Files\\Git\\bin\\bash.exe") ? "Requires Bash; native Linux CI runs it." : false }, () => {
   const validatorStart = serverScript.indexOf("is_valid_dns_hostname() {");
   const healthStart = serverScript.indexOf("assert_health() {");
   assert.ok(validatorStart >= 0 && healthStart >= 0);
   const validator = serverScript.slice(validatorStart, serverScript.indexOf("\n}\n", validatorStart) + 2);
   const health = serverScript.slice(healthStart, serverScript.indexOf("\n}\n", healthStart) + 2);
+  const bashExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
   const bashFixture = String.raw`
 set -euo pipefail
 fail() { printf 'DENIED:%s\n' "$1" >&2; exit 80; }
@@ -2037,6 +2038,7 @@ curl() {
   fi
 }
 assert_production_response_headers() { :; }
+assert_service_database_roles() { :; }
 ${validator}
 ${health}
 assert_health
@@ -2061,7 +2063,8 @@ assert_health
     { mode: "native", status: "307", location: `${expected}\r\nLocation: ${expected}`, allowed: false },
     { mode: "native", status: "307", location: `${expected}\r\n\r\nHTTP/1.1 403 Forbidden\r\nLocation: https://attacker.invalid`, allowed: false },
   ]) {
-    const result = spawnSync("bash", ["-c", bashFixture], {
+    const result = spawnSync(bashExecutable, ["--noprofile", "--norc", "-s"], {
+      input: bashFixture,
       encoding: "utf8",
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
