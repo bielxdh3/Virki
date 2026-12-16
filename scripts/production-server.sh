@@ -71,6 +71,7 @@ readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly recovery_path="$root/.virki-first-install-recovery"
 readonly maintenance_path="$root/.virki-maintenance"
+maintenance_transition_started=false
 readonly first_install_path="$root/.virki-first-install"
 readonly first_install_volume='virki-prod_virki_postgres_data'
 # Exceptional one-time bridge for the proven October 2026 no-ADMIN install.
@@ -2314,6 +2315,7 @@ maintenance_on() {
   fi
   assert_migration_guard_absent
   [[ ! -L "$maintenance_path" ]] || fail 'Production maintenance marker is unsafe.'
+  maintenance_transition_started=true
   # Close the external route and stop all writers FIRST. An abrupt process or
   # host crash must never leave a new durable maintenance marker while the
   # always-restart Tunnel can still route requests.
@@ -2513,7 +2515,9 @@ cleanup_failed_deploy() {
     migrator_log_cleanup_failed=1
     printf '%s\n' 'Deployment migrator log cleanup could not be confirmed.' >&2
   fi
-  if ((original_status != 0)); then stop_routed_services || routed_service_stop_failed=1; fi
+  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true ]]; then
+    stop_routed_services || routed_service_stop_failed=1
+  fi
   if ((routed_service_stop_failed)); then
     printf '%s\n' 'Routed service cleanup could not be confirmed.' >&2
   fi

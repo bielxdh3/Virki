@@ -527,6 +527,12 @@ test("deploy staging cleanup remains reachable through migration logging and ser
   const deployCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_deploy() {"), serverScript.indexOf("\ncleanup_failed_first_install() {"));
 
   assert.doesNotMatch(migrator, /trap\s+['"][^\n]*EXIT/u, "migrator logging must not replace the action cleanup trap");
+  const transitionGuard = maintenance.indexOf("assert_migration_guard_absent");
+  const transitionStart = maintenance.indexOf("maintenance_transition_started=true");
+  const transitionTunnelStop = maintenance.indexOf("compose stop cloudflared");
+  assert.ok(transitionGuard >= 0 && transitionStart > transitionGuard
+    && transitionStart < transitionTunnelStop,
+  "deploy cleanup may stop routed services only after maintenance preconditions pass and the transition starts");
   assert.match(maintenance, /install_action_exit_trap/u);
   assert.match(resume, /install_action_exit_trap/u);
   assert.match(resume, /if \[\[ "\$action" != deploy \]\]; then\n\s*trap - EXIT/u);
@@ -534,7 +540,37 @@ test("deploy staging cleanup remains reachable through migration logging and ser
   assert.match(deployCleanup, /cleanup_deploy_migrator_log[\s\S]*?cleanup_deploy_staging "\$revision" "\$archive_id"/u);
 });
 
-test("failed deploy cleanup stops routed services after maintenance marker removal", () => {
+test("failed deploy preflight cleanup preserves routed services before maintenance transition", () => {
+  const stopStart = serverScript.indexOf("stop_routed_services() {");
+  const stopEnd = serverScript.indexOf("\nstop_tunnel_on_failure() {", stopStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const result = spawnSync("bash", ["-c", [
+    serverScript.slice(stopStart, stopEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    "application_services=(public-site hub email-worker)",
+    "deploy_diagnostics_enabled=false",
+    "maintenance_transition_started=false",
+    "deploy_migrator_log_path=",
+    "compose() { [[ \"$1\" == stop ]] || return 91; return 0; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf 'staging-cleaned\\n'; return 0; }",
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "trap 'cleanup_failed_deploy \"$?\"' EXIT",
+    "assert_backup_encryption_ready() { return 1; }",
+    "assert_backup_encryption_ready || exit 23",
+  ].join("\n")], { encoding: "utf8" });
+
+  assert.ok(stopStart >= 0 && stopEnd > stopStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+  assert.equal(result.status, 23, result.stderr);
+  assert.match(result.stdout, /staging-cleaned/u);
+  assert.doesNotMatch(result.stderr, /Routed service stop (?:confirmed|could not be confirmed)/u,
+    "a backup-encryption refusal before maintenance must not stop active routed services");
+});
+
+test("failed deploy cleanup stops routed services after maintenance transition begins", () => {
   const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
   const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
   const cleanup = serverScript.slice(cleanupStart, cleanupEnd);
@@ -546,7 +582,7 @@ test("failed deploy cleanup stops routed services after maintenance marker remov
     "cleanup_deploy_staging() { return 0; }",
     "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
-    "maintenance_path=/virki-test-no-maintenance-marker",
+    "maintenance_transition_started=true",
     "cleanup_failed_deploy 23",
   ].join("\n")], { encoding: "utf8" });
 
@@ -571,6 +607,7 @@ test("failed deploy cleanup reports routed-service stop failure separately and p
     `staging_path='${stagingPath}'`,
     "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "archive_id=bbbbbbbbbbbbbbbbbbbb",
+    "maintenance_transition_started=true",
     "compose() { [[ \"$1\" == stop ]] || return 91; printf '%s\\n' \"$2\" >> \"$attempts_path\"; [[ \"$2\" != hub ]]; }",
     "cleanup_deploy_migrator_log() { return 0; }",
     "verify_cleanup_target() { return 0; }",
