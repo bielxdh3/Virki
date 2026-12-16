@@ -253,7 +253,7 @@ function shellHarness() {
     'write_migration_guard PREPARED "$snapshot_identity" "$snapshot_recovery"',
     "read_migration_guard",
     '[[ "$migration_guard_phase" == PREPARED ]] || fail "Synthetic checkpoint was not PREPARED before recovery."',
-    "recover_prepared_migration >/dev/null",
+    "recover_prepared_migration",
     "assert_migration_guard_verified",
     "assert_prepared_recovery_verified",
     "read_migration_guard",
@@ -560,10 +560,11 @@ test("synthetic existing installation restores backup and promotes PREPARED to V
     ).slice(-5000);
     assert.equal(recovery.status, 0,
       "actual prepared recovery exited " + (recovery.status ?? "unavailable") + "; sanitized output:\n" + (recoveryOutput || "[empty]"));
-    assert.match(recovery.stdout, /Isolated restore matches production\./u,
-      "actual recovery did not report the synthetic PostgreSQL restore match");
-    assert.match(recovery.stdout, /Checkpoint VERIFIED\. Maintenance stays active and no service was started\./u,
-      "actual recovery did not report VERIFIED while maintenance stayed active");
+    const sanitizedOutputDetail = "; sanitized output:\n" + (recoveryOutput || "[empty]");
+    assert.match(recoveryOutput, /Isolated restore matches production\./u,
+      "actual recovery did not report the synthetic PostgreSQL restore match" + sanitizedOutputDetail);
+    assert.match(recoveryOutput, /Checkpoint VERIFIED\. Maintenance stays active and no service was started\./u,
+      "actual recovery did not report VERIFIED while maintenance stayed active" + sanitizedOutputDetail);
 
     cleanupOwnedResources("containers", cloneLabel, isolationId);
     cleanupOwnedResources("networks", cloneLabel, isolationId);
