@@ -614,7 +614,7 @@ test("all production Docker builds and the disposable role fixture provide requi
   }
 });
 
-test("main production runtime smoke receives exact images and isolated test surface hosts", () => {
+test("main production runtime smoke uses the repository hostnames supplied to the image build", () => {
   const publisher = workflow.match(/\n {2}production-images:\r?\n([\s\S]*?)(?=\n {2}[a-z][a-z-]*:\r?\n|$)/u)?.[1] ?? "";
   const build = publisher.indexOf("name: Build production and migrator images");
   const smoke = publisher.indexOf("name: Production runtime smoke");
@@ -630,9 +630,9 @@ test("main production runtime smoke receives exact images and isolated test surf
   assert.match(smokeStep, /VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:\$\{\{ github\.sha \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_ARCH: \$\{\{ matrix\.arch \}\}/u);
   assert.match(smokeStep, /VIRKI_BUILD_REVISION: \$\{\{ github\.sha \}\}/u);
-  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: www\.example\.test/u);
-  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: portal\.example\.test/u);
-  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: hub\.example\.test/u);
+  assert.match(smokeStep, /VIRKI_PUBLIC_SITE_HOSTNAME: \$\{\{ vars\.VIRKI_PUBLIC_SITE_HOSTNAME \}\}/u);
+  assert.match(smokeStep, /VIRKI_PORTAL_HOSTNAME: \$\{\{ vars\.VIRKI_PORTAL_HOSTNAME \}\}/u);
+  assert.match(smokeStep, /VIRKI_HUB_HOSTNAME: \$\{\{ vars\.VIRKI_HUB_HOSTNAME \}\}/u);
   assert.match(smokeStep, /^ {8}run: node scripts\/production-runtime-smoke\.mjs$/mu);
   const runtimeSmokeSource = readFileSync(path.join(repositoryRoot, "scripts", "production-runtime-smoke.mjs"), "utf8");
   assert.match(runtimeSmokeSource, /readConfiguredProductionDomains/u);
