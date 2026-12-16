@@ -3,6 +3,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { lstatSync, realpathSync } from "node:fs";
+import { readConfiguredProductionDomains } from "./production-domains.mjs";
 import { assertion as pinnedRuntimeAssertion } from "./production-boundary-assertion.mjs";
 
 const POSTGRES = "postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24";
@@ -37,14 +38,8 @@ const ENV_NAMES = {
 };
 const FIXED_ENV = new Map([
   ["NODE_ENV", "production"],
-  ["PUBLIC_SITE_URL", "https://www.example.test"],
-  ["VIRKI_PORTAL_URL", "https://portal.example.test"],
-  ["VIRKI_HUB_URL", "https://hub.example.test"],
-  ["VIRKI_HUB_HOSTNAME", "hub.example.test"],
-  ["VIRKI_PORTAL_HOSTNAME", "portal.example.test"],
   ["VIRKI_OIDC_PROXY_URL", "http://oidc-issuer:3003"],
   ["OIDC_ISSUER_PORT", "3003"],
-  ["VIRKI_OIDC_ISSUER", "https://portal.example.test"],
   // The value is pinned per-stage instead of being shared with all profiles.
   ["CLOUDFLARE_ACCESS_JWT_REQUIRED", "true"],
   ["CLOUDFLARE_ACCESS_AUDIENCE", "runtime-smoke-audience"],
@@ -53,8 +48,11 @@ const FIXED_ENV = new Map([
 const HEX_SECRETS = new Set(["VIRKI_OIDC_ADAPTER_KEY", "VIRKI_TOTP_ENCRYPTION_KEY",
   "VIRKI_RATE_LIMIT_HASH_SECRET", "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY",
   "VIRKI_EMAIL_OUTBOX_KEY"]);
+const SURFACE_HOST_STAGES = new Set(["create-public", "create-issuer", "create-hub", "create-native-hub"]);
+const SURFACE_HOST_ENV = new Set(["PUBLIC_SITE_URL", "VIRKI_PORTAL_URL", "VIRKI_HUB_URL",
+  "VIRKI_HUB_HOSTNAME", "VIRKI_PORTAL_HOSTNAME", "VIRKI_OIDC_ISSUER"]);
 
-function validEnvArgument(value, stage) {
+function validEnvArgument(value, stage, surfaceEnvironment) {
   const split = value.indexOf("=");
   const name = split < 0 ? value : value.slice(0, split);
   const body = split < 0 ? null : value.slice(split + 1);
@@ -67,6 +65,7 @@ function validEnvArgument(value, stage) {
   if (name === "VIRKI_HUB_PERIMETER_MODE") {
     return body === (stage === "create-native-hub" ? "native" : "access");
   }
+  if (SURFACE_HOST_ENV.has(name)) return body === surfaceEnvironment?.get(name);
   if (name === "DATABASE_URL") {
     return /^postgresql:\/\/virki_runtime:[a-f0-9]{64}@database:5432\/virki_validation$/u.test(body);
   }
@@ -126,7 +125,8 @@ export function verifyTrustedRoleSetup({ observe = lstatSync, canonicalize = rea
   return identity;
 }
 
-export function requireOwnedDisposableDockerMutation({ kind, owner, containers, network, stage, args }) {
+export function requireOwnedDisposableDockerMutation({ kind, owner, containers, network, stage, args,
+  env = process.env }) {
   const refuse = () => { throw Error("Disposable Docker mutation refused: unreviewed stage, flags, resource or image."); };
   if (!Array.isArray(args) || args.some((value) => typeof value !== "string")) refuse();
   if (typeof network !== "string" || /^(?:host|bridge|none|default)$/iu.test(network)) refuse();
@@ -199,11 +199,25 @@ export function requireOwnedDisposableDockerMutation({ kind, owner, containers, 
     if (mount !== ROLE_SETUP) refuse();
   } else if (list("--volume").length) refuse();
   const permittedEnvironment = ENV_NAMES[stage];
+  let surfaceEnvironment;
+  if (SURFACE_HOST_STAGES.has(stage)) {
+    try {
+      const domains = readConfiguredProductionDomains(env);
+      surfaceEnvironment = new Map([
+        ["PUBLIC_SITE_URL", `https://${domains.publicSite}`],
+        ["VIRKI_PORTAL_URL", `https://${domains.portal}`],
+        ["VIRKI_HUB_URL", `https://${domains.hub}`],
+        ["VIRKI_HUB_HOSTNAME", domains.hub],
+        ["VIRKI_PORTAL_HOSTNAME", domains.portal],
+        ["VIRKI_OIDC_ISSUER", `https://${domains.portal}`],
+      ]);
+    } catch { refuse(); }
+  }
   const suppliedEnvironment = list("--env").map((value) => value.split("=", 1)[0]);
   if (suppliedEnvironment.some((name) => !permittedEnvironment?.has(name)) ||
       new Set(suppliedEnvironment).size !== suppliedEnvironment.length ||
       suppliedEnvironment.length !== permittedEnvironment?.size ||
-      list("--env").some((value) => !validEnvArgument(value, stage))) refuse();
+      list("--env").some((value) => !validEnvArgument(value, stage, surfaceEnvironment))) refuse();
 
   const image = args[index++];
   if (profile.image === "postgres" ? image !== POSTGRES :
