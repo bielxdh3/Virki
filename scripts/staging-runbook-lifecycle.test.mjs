@@ -600,9 +600,17 @@ docker "$@"
 `;
     writeFileSync(dockerExecutable, dockerScript, { mode: 0o755 });
     chmodSync(dockerExecutable, 0o755);
-    const timeoutVersion = spawnSync("timeout", ["--version"], { encoding: "utf8" });
-    assert.equal(timeoutVersion.status, 0, timeoutVersion.stderr);
-    assert.match(timeoutVersion.stdout, /GNU coreutils/u, "the runbook fixture must use the real GNU timeout executable");
+    const gnuTimeoutExecutable = ["gnutimeout", "timeout"].find((command) => {
+      const version = spawnSync(command, ["--version"], { encoding: "utf8" });
+      return version.status === 0 && /GNU coreutils/u.test(version.stdout);
+    });
+    assert.ok(gnuTimeoutExecutable, "the runbook fixture must use the real GNU timeout executable");
+    const gnuTimeoutPath = (process.env.PATH ?? "/usr/bin:/bin")
+      .split(path.delimiter)
+      .map((directory) => path.join(directory, gnuTimeoutExecutable))
+      .find(existsSync);
+    assert.ok(gnuTimeoutPath, `GNU timeout ${gnuTimeoutExecutable} must resolve from PATH`);
+    symlinkSync(gnuTimeoutPath, path.join(binDirectory, "timeout"));
     const marker = path.join(dir, "injected");
     // Use an absolute marker in the command-substitution payload because the
     // extracted runbook helper intentionally runs from the repository root.
