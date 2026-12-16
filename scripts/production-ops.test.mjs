@@ -423,27 +423,34 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
   const migratorStart = captureEnd + 1;
   const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
   const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-"));
+  const captureSavedFifo = path.join(temporary, "capture-saved.fifo");
   const sentinel = ["pass", "word", "=", "sentinel-migrator-secret"].join("");
+  const captureSource = serverScript.slice(captureStart, captureEnd).replace(
+    "capture_sanitized_migrator_log() {",
+    "capture_sanitized_migrator_log_original() {",
+  );
   const runner = [
     "set -Eeuo pipefail",
     "fail() { local status=${2:-1}; printf '%s\\n' \"$1\" >&2; exit \"$status\"; }",
     "report_deploy_diagnostic() { :; }",
     `temp_dir='${temporary}'`,
+    `capture_saved_fifo='${captureSavedFifo}'`,
+    "mkfifo \"$capture_saved_fifo\"",
     "compose() {",
     `  printf '%s\\n' '${sentinel}'`,
     "  printf '%s\\n' 'safe migrator diagnostic'",
-    "  for attempt in $(seq 1 100); do",
-    "    if grep -Fxq '[REDACTED sensitive migrator output]' \"$deploy_migrator_log_path\"; then",
-    "      printf '%s\\n' 'saved_before_disposal=1'",
-    "      printf '%s\\n' 'simulated_runner_disposal'",
-    "      return 23",
-    "    fi",
-    "    sleep 0.01",
-    "  done",
-    "  printf '%s\\n' 'saved_before_disposal=0'",
+    "  local capture_saved",
+    "  IFS= read -r capture_saved < \"$capture_saved_fifo\" || return 24",
+    "  [[ \"$capture_saved\" == complete ]] || return 24",
+    "  printf '%s\\n' 'saved_before_disposal=1'",
+    "  printf '%s\\n' 'simulated_runner_disposal'",
     "  return 23",
     "}",
-    serverScript.slice(captureStart, captureEnd),
+    captureSource,
+    "capture_sanitized_migrator_log() {",
+    "  capture_sanitized_migrator_log_original \"$@\" || return $?",
+    "  printf '%s\\n' 'complete' > \"$capture_saved_fifo\"",
+    "}",
     serverScript.slice(migratorStart, migratorEnd),
     "run_logged_production_migrator",
   ].join("\n");
@@ -451,6 +458,7 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
   try {
     assert.ok(captureStart >= 0 && captureEnd > captureStart && migratorEnd > migratorStart);
     const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.error, undefined, String(result.error));
     assert.equal(result.status, 23, result.stderr);
     assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|\[REDACTED sensitive migrator output\]/u);
     assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|safe migrator diagnostic/u);
@@ -487,14 +495,15 @@ test("drains the migrator pipe after log capture errors", (t) => {
   try {
     assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && captureStart >= 0 && captureEnd > captureStart && migratorStart >= 0 && migratorEnd > migratorStart);
     for (const scenario of scenarios) {
-      const failureMarker = `/tmp/${path.basename(temporary)}-${scenario.mode}-failed`;
       const runner = [
         "set -Eeuo pipefail",
+        "coproc capture_sync { IFS= read -r event; printf '%s\\n' \"$event\"; }",
+        "exec {capture_sync_read}<&\"${capture_sync[0]}\"",
+        "exec {capture_sync_write}>&\"${capture_sync[1]}\"",
         "deploy_diagnostics_enabled=true",
         "deploy_diagnostic_phase=migrator",
         "deploy_migrator_log_path=",
         `failure_mode='${scenario.mode}'`,
-        `failure_marker='${failureMarker}'`,
         "temp_dir=/tmp",
         "mktemp() { case \"$failure_mode\" in disk-full) printf '%s\\n' '/dev/full' ;; permission-denied) printf '%s\\n' '/proc/self/status' ;; *) command mktemp \"$@\" ;; esac; }",
         "chmod() { case \"$failure_mode\" in disk-full|permission-denied) : ;; *) command chmod \"$@\" ;; esac; }",
@@ -503,9 +512,9 @@ test("drains the migrator pipe after log capture errors", (t) => {
         "  case \"$failure_mode\" in",
         "    disk-full|permission-denied) command awk \"$@\"; status=$? ;;",
         "    missing-awk) status=127 ;;",
-        "    signaled-awk) command awk \"$@\" & local awk_pid=$!; sleep 0.01; kill -TERM \"$awk_pid\" 2>/dev/null || :; wait \"$awk_pid\"; status=$? ;;",
+        "    signaled-awk) command awk \"$@\" & local awk_pid=$!; kill -TERM \"$awk_pid\" 2>/dev/null || :; wait \"$awk_pid\"; status=$? ;;",
         "  esac",
-        "  if ((status != 0)); then : > \"$failure_marker\"; fi",
+        "  if ((status != 0)); then printf '%s\\n' 'failed' >&\"$capture_sync_write\"; fi",
         "  return \"$status\"",
         "}",
         "compose() {",
@@ -514,15 +523,13 @@ test("drains the migrator pipe after log capture errors", (t) => {
         "    printf '%2097152s\\n' x || return 141",
         "    return 23",
         "  fi",
-        "  for ((attempt=0; attempt<500; attempt++)); do",
-        "    [[ -e \"$failure_marker\" ]] && break",
-        "    sleep 0.01",
-        "  done",
-        "  [[ -e \"$failure_marker\" ]] || return 24",
+        "  local capture_failure",
+        "  IFS= read -r capture_failure <&\"$capture_sync_read\" || return 24",
+        "  [[ \"$capture_failure\" == failed ]] || return 24",
         "  printf '%2097152s\\n' x || return 141",
         `  return ${scenario.migrationStatus ?? 23}`,
         "}",
-        "trap 'printf \"VIRKI_TEST_EXIT_TRAP=1\\n\"; if [[ -n \"$deploy_migrator_log_path\" && \"$deploy_migrator_log_path\" != /dev/full && \"$deploy_migrator_log_path\" != /proc/self/status ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi; rm -f -- \"$failure_marker\" || :' EXIT",
+        "trap 'printf \"VIRKI_TEST_EXIT_TRAP=1\\n\"; if [[ -n \"$deploy_migrator_log_path\" && \"$deploy_migrator_log_path\" != /dev/full && \"$deploy_migrator_log_path\" != /proc/self/status ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi' EXIT",
         serverScript.slice(helpersStart, helpersEnd),
         serverScript.slice(captureStart, captureEnd),
         serverScript.slice(migratorStart, migratorEnd),
