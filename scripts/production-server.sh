@@ -801,10 +801,22 @@ is_valid_dns_hostname() {
   [[ "${#hostname}" -le 253 && "$hostname" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
 }
 
+assert_service_database_roles() {
+  local service_role service role
+  for service_role in hub:hub oidc-issuer:issuer session-cleanup:session-cleanup; do
+    service=${service_role%%:*}
+    role=${service_role#*:}
+    timeout --signal=TERM --kill-after=5s 15s \
+      compose exec -T "$service" node --import tsx packages/database/src/session-role-healthcheck.ts "$role" \
+      >/dev/null 2>&1 || fail "Production database identity is not ready for $service."
+  done
+}
+
 assert_health() {
   local public_response hub_response discovery_response access_response
   local public_status hub_status discovery_status access_status
   local public_binding hub_binding portal_hostname hub_hostname oidc_issuer hub_perimeter_mode
+  assert_service_database_roles
   public_binding=$(compose port public-site 3000)
   hub_binding=$(compose port hub 3001)
   [[ "$public_binding" =~ ^127\.0\.0\.1:[0-9]+$ && "$hub_binding" =~ ^127\.0\.0\.1:[0-9]+$ ]] || fail 'Production application port binding is not loopback-only.'

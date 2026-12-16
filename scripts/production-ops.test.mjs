@@ -1011,6 +1011,107 @@ assert_production_mail_worker_ready
   assert.doesNotMatch(stage, /assert_production_mail_worker_ready/u, "private staging must keep the email worker stopped");
 });
 
+test("production health gate keeps Tunnel closed when a service uses the legacy database role", { skip: process.platform === "win32" && !existsSync("C:\\Program Files\\Git\\bin\\bash.exe") ? "Requires Bash; native Linux CI runs this gate." : false }, () => {
+  const roleGateStart = serverScript.indexOf("assert_service_database_roles() {");
+  const healthStart = serverScript.indexOf("assert_health() {");
+  assert.ok(roleGateStart >= 0 && healthStart > roleGateStart, "production health must include a shared database identity gate");
+  const roleGate = serverScript.slice(roleGateStart, serverScript.indexOf("\n}\n", roleGateStart) + 2);
+  const health = serverScript.slice(healthStart, serverScript.indexOf("\n}\n", healthStart) + 2);
+  const validatorStart = serverScript.indexOf("is_valid_dns_hostname() {");
+  const validator = serverScript.slice(validatorStart, serverScript.indexOf("\n}\n", validatorStart) + 2);
+  const bashExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
+  const fixture = String.raw`set -euo pipefail
+PROBED_SERVICES=
+TIMED_SERVICES=
+TUNNEL_STARTED=0
+report_state() {
+  printf 'PROBES=%s\n' "$PROBED_SERVICES"
+  printf 'TIMED=%s\n' "$TIMED_SERVICES"
+  printf 'TUNNEL_STARTED=%s\n' "$TUNNEL_STARTED"
+}
+trap report_state EXIT
+fail() { printf 'DENIED:%s\n' "$1" >&2; exit 80; }
+timeout() {
+  [[ "$1" == --signal=TERM && "$2" == --kill-after=5s && "$3" == 15s ]] || fail 'Database identity probe is not bounded.'
+  shift 3
+  [[ "$1" == compose && "$2" == exec && "$3" == -T ]] || fail 'Database identity probe did not use non-interactive Compose exec.'
+  local service="$4"
+  TIMED_SERVICES="$TIMED_SERVICES$service,"
+  [[ "$STUB_TIMEOUT_SERVICE" != "$service" ]] || return 124
+  "$@"
+}
+compose() {
+  if [[ "$1" == port ]]; then
+    if [[ "$2" == public-site ]]; then printf '127.0.0.1:13000'; return; fi
+    if [[ "$2" == hub ]]; then printf '127.0.0.1:13001'; return; fi
+  fi
+  if [[ "$1" == exec && "$2" == -T ]]; then
+    if [[ "$*" == *'session-role-healthcheck.ts'* ]]; then
+      [[ "$#" == 8 && "$4" == node && "$5" == --import && "$6" == tsx && "$7" == packages/database/src/session-role-healthcheck.ts ]] || fail 'Identity probe command is malformed.'
+      PROBED_SERVICES="$PROBED_SERVICES$3,"
+      case "$3:$8" in hub:hub|oidc-issuer:issuer|session-cleanup:session-cleanup) ;; *) fail 'Identity probe role does not match its service.' ;; esac
+      [[ "$STUB_LEGACY_SERVICE" != "$3" ]]
+      return
+    fi
+    case "$*" in
+      *VIRKI_PORTAL_HOSTNAME*) printf 'portal.example.test'; return ;;
+      *VIRKI_HUB_HOSTNAME*) printf 'hub.example.test'; return ;;
+      *VIRKI_HUB_PERIMETER_MODE*) printf 'native'; return ;;
+      *VIRKI_OIDC_ISSUER*) printf 'https://portal.example.test'; return ;;
+    esac
+  fi
+  if [[ "$*" == 'up --detach cloudflared' ]]; then TUNNEL_STARTED=1; return 0; fi
+  fail 'Unexpected Compose invocation'
+}
+curl() {
+  local args="$*"
+  if [[ "$args" == *'/admin/accounts'* ]]; then
+    printf 'HTTP/1.1 307 Temporary Redirect\r\nLocation: https://hub.example.test/login?returnTo=%%2Fadmin%%2Faccounts\r\n\r\n\nVIRKI_STATUS:307'
+  elif [[ "$args" == *'/login'* ]]; then
+    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
+  elif [[ "$args" == *'/api/health'* ]]; then
+    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
+  elif [[ "$args" == *'/.well-known/openid-configuration'* ]]; then
+    printf 'HTTP/1.1 200 OK\r\n\r\n{"issuer":"https://portal.example.test","code_challenge_methods_supported":["S256"],"response_types_supported":["code"]}\nVIRKI_STATUS:200'
+  else
+    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
+  fi
+}
+assert_production_response_headers() { :; }
+${validator}
+${roleGate}
+${health}
+assert_health
+compose up --detach cloudflared
+`;
+  const run = (env = {}) => spawnSync(bashExecutable, ["--noprofile", "--norc", "-s"], {
+    input: fixture,
+    encoding: "utf8",
+    timeout: 10_000,
+    windowsHide: true,
+    env: { ...process.env, STUB_LEGACY_SERVICE: "", STUB_TIMEOUT_SERVICE: "", ...env },
+  });
+
+  const healthy = run();
+  assert.equal(healthy.error, undefined, String(healthy.error));
+  assert.equal(healthy.status, 0, healthy.stderr);
+  assert.match(healthy.stdout, /PROBES=hub,oidc-issuer,session-cleanup,/u);
+  assert.match(healthy.stdout, /TIMED=hub,oidc-issuer,session-cleanup,/u);
+  assert.match(healthy.stdout, /TUNNEL_STARTED=1/u);
+
+  for (const service of ["hub", "oidc-issuer", "session-cleanup"]) {
+    const legacy = run({ STUB_LEGACY_SERVICE: service });
+    assert.equal(legacy.error, undefined, String(legacy.error));
+    assert.equal(legacy.status, 80, `legacy role in ${service}: ${legacy.stderr}`);
+    assert.doesNotMatch(legacy.stdout, /TUNNEL_STARTED=1/u, `legacy role in ${service} must keep Tunnel closed`);
+  }
+
+  const timedOut = run({ STUB_TIMEOUT_SERVICE: "oidc-issuer" });
+  assert.equal(timedOut.error, undefined, String(timedOut.error));
+  assert.equal(timedOut.status, 80, timedOut.stderr);
+  assert.doesNotMatch(timedOut.stdout, /TUNNEL_STARTED=1/u, "an identity probe timeout must keep Tunnel closed");
+});
+
 test("production Compose uses the exact loaded runtime and migration image tags", () => {
   assert.match(serverScript, /--project-directory "\$source_dir\/infra"/u);
   const compose = readFileSync(new URL("../infra/docker-compose.prod.yml", import.meta.url), "utf8");
@@ -1039,6 +1140,8 @@ test("routed services start only after app checks, and failure cleanup preserves
   const resumeTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
   const resumeTrapClear = resume.indexOf("trap - EXIT", resumeTunnel);
   assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts && resumeTunnel > resumeHealth && resumeTrapClear > resumeTunnel);
+  assert.equal([...serverScript.matchAll(/compose up --detach cloudflared/g)].length, 4,
+    "every production Tunnel opening site must remain in this reviewed gate inventory");
   assert.match(resume, /trap 'stop_routed_services' EXIT/u);
 
   const startAt = serverScript.indexOf("  start)\n");
@@ -1066,6 +1169,15 @@ test("routed services start only after app checks, and failure cleanup preserves
   const stopAt = serverScript.indexOf("  stop)\n", tunnelAt);
   const tunnelActions = serverScript.slice(tunnelAt, stopAt);
   assert.ok(tunnelActions.indexOf("assert_no_maintenance") >= 0 && tunnelActions.indexOf("assert_no_maintenance") < tunnelActions.indexOf("compose stop cloudflared"));
+  assert.ok(tunnelActions.indexOf("assert_health") >= 0 && tunnelActions.indexOf("compose up --detach cloudflared") > tunnelActions.indexOf("assert_health"),
+    "start-tunnel must pass the shared health gate before opening the route");
+
+  const deployStart = serverScript.indexOf("  deploy)\n");
+  const deployEnd = serverScript.indexOf("  start)\n", deployStart);
+  const deploy = serverScript.slice(deployStart, deployEnd);
+  assert.match(deploy, /apply_production_migrations[\s\S]*?resume_services true/u,
+    "deploy must open the Tunnel only through the health-gated resume path");
+  assert.doesNotMatch(deploy, /compose up --detach cloudflared/u);
 
   const stopServicesAt = serverScript.indexOf("stop_routed_services() {");
   const stopServicesEnd = serverScript.indexOf("\nstop_tunnel_on_failure()", stopServicesAt);
