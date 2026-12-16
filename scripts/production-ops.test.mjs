@@ -780,10 +780,16 @@ test("failed deploy cleanup reports routed-service stop failure separately and p
         `stop result must be reported separately for ${service}`);
     }
     const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "remote_deploy" });
-    const formatted = formatDeployFailure("Remote deployment stopped.",
-      addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true }));
-    assert.match(formatted, /primary status=23/u, "the operator diagnostic must preserve the primary exit status");
-    assert.match(formatted, /cleanup status=0/u, "staging cleanup status must remain separate");
+    const cleanupDiagnostic = addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment stopped.", cleanupDiagnostic);
+    assert.equal(cleanupDiagnostic.remotePrimaryStatus, 23, "the remote diagnostic must preserve the primary exit status");
+    assert.equal(cleanupDiagnostic.cleanupStatus, 0, "staging cleanup status must remain separate");
+    assert.match(formatted, /Deployment result: interrupted\./u);
+    assert.match(formatted, /Primary status: 23\./u, "the operator diagnostic must render the primary exit status");
+    assert.match(formatted, /Remote cleanup: initial staging cleanup confirmed;/u,
+      "the operator diagnostic must report the initial staging cleanup independently");
+    assert.match(formatted, /The client staging-cleanup retry confirmed removal \(cleanup status=0\)\./u,
+      "the operator diagnostic must report the staging cleanup retry status");
     assert.match(formatted,
       /routed service stops=cloudflared:confirmed,public-site:confirmed,hub:failed,email-worker:confirmed/u,
       "the formatted operator diagnostic must include safe per-service stop results");
