@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1011,105 +1011,197 @@ assert_production_mail_worker_ready
   assert.doesNotMatch(stage, /assert_production_mail_worker_ready/u, "private staging must keep the email worker stopped");
 });
 
-test("production health gate keeps Tunnel closed when a service uses the legacy database role", { skip: process.platform === "win32" && !existsSync("C:\\Program Files\\Git\\bin\\bash.exe") ? "Requires Bash; native Linux CI runs this gate." : false }, () => {
-  const roleGateStart = serverScript.indexOf("assert_service_database_roles() {");
-  const healthStart = serverScript.indexOf("assert_health() {");
-  assert.ok(roleGateStart >= 0 && healthStart > roleGateStart, "production health must include a shared database identity gate");
-  const roleGate = serverScript.slice(roleGateStart, serverScript.indexOf("\n}\n", roleGateStart) + 2);
-  const health = serverScript.slice(healthStart, serverScript.indexOf("\n}\n", healthStart) + 2);
-  const validatorStart = serverScript.indexOf("is_valid_dns_hostname() {");
-  const validator = serverScript.slice(validatorStart, serverScript.indexOf("\n}\n", validatorStart) + 2);
-  const bashExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
+test("production health uses GNU timeout across the Docker process boundary and blocks legacy database roles", {
+  skip: process.platform !== "linux" ? "Requires Linux and GNU coreutils timeout." : false,
+}, async (t) => {
+  const timeoutVersion = spawnSync("timeout", ["--version"], { encoding: "utf8" });
+  assert.equal(timeoutVersion.status, 0, timeoutVersion.stderr);
+  assert.match(timeoutVersion.stdout, /GNU coreutils/u, "the regression must exercise the real GNU timeout executable");
+
+  const shellFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    assert.ok(start >= 0, `production-server.sh must define ${name}()`);
+    const end = serverScript.indexOf("\n}\n", start);
+    assert.ok(end > start, `production-server.sh must close ${name}()`);
+    return serverScript.slice(start, end + 2);
+  };
   const fixture = String.raw`set -euo pipefail
-PROBED_SERVICES=
-TIMED_SERVICES=
-TUNNEL_STARTED=0
-report_state() {
-  printf 'PROBES=%s\n' "$PROBED_SERVICES"
-  printf 'TIMED=%s\n' "$TIMED_SERVICES"
-  printf 'TUNNEL_STARTED=%s\n' "$TUNNEL_STARTED"
-}
-trap report_state EXIT
+root="$STUB_ROOT"
+source_dir="$STUB_ROOT"
 fail() { printf 'DENIED:%s\n' "$1" >&2; exit 80; }
-timeout() {
-  [[ "$1" == --signal=TERM && "$2" == --kill-after=5s && "$3" == 15s ]] || fail 'Database identity probe is not bounded.'
-  shift 3
-  [[ "$1" == compose && "$2" == exec && "$3" == -T ]] || fail 'Database identity probe did not use non-interactive Compose exec.'
-  local service="$4"
-  TIMED_SERVICES="$TIMED_SERVICES$service,"
-  [[ "$STUB_TIMEOUT_SERVICE" != "$service" ]] || return 124
-  "$@"
-}
-compose() {
-  if [[ "$1" == port ]]; then
-    if [[ "$2" == public-site ]]; then printf '127.0.0.1:13000'; return; fi
-    if [[ "$2" == hub ]]; then printf '127.0.0.1:13001'; return; fi
-  fi
-  if [[ "$1" == exec && "$2" == -T ]]; then
-    if [[ "$*" == *'session-role-healthcheck.ts'* ]]; then
-      [[ "$#" == 8 && "$4" == node && "$5" == --import && "$6" == tsx && "$7" == packages/database/src/session-role-healthcheck.ts ]] || fail 'Identity probe command is malformed.'
-      PROBED_SERVICES="$PROBED_SERVICES$3,"
-      case "$3:$8" in hub:hub|oidc-issuer:issuer|session-cleanup:session-cleanup) ;; *) fail 'Identity probe role does not match its service.' ;; esac
-      [[ "$STUB_LEGACY_SERVICE" != "$3" ]]
-      return
-    fi
-    case "$*" in
-      *VIRKI_PORTAL_HOSTNAME*) printf 'portal.example.test'; return ;;
-      *VIRKI_HUB_HOSTNAME*) printf 'hub.example.test'; return ;;
-      *VIRKI_HUB_PERIMETER_MODE*) printf 'native'; return ;;
-      *VIRKI_OIDC_ISSUER*) printf 'https://portal.example.test'; return ;;
-    esac
-  fi
-  if [[ "$*" == 'up --detach cloudflared' ]]; then TUNNEL_STARTED=1; return 0; fi
-  fail 'Unexpected Compose invocation'
-}
-curl() {
-  local args="$*"
-  if [[ "$args" == *'/admin/accounts'* ]]; then
-    printf 'HTTP/1.1 307 Temporary Redirect\r\nLocation: https://hub.example.test/login?returnTo=%%2Fadmin%%2Faccounts\r\n\r\n\nVIRKI_STATUS:307'
-  elif [[ "$args" == *'/login'* ]]; then
-    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
-  elif [[ "$args" == *'/api/health'* ]]; then
-    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
-  elif [[ "$args" == *'/.well-known/openid-configuration'* ]]; then
-    printf 'HTTP/1.1 200 OK\r\n\r\n{"issuer":"https://portal.example.test","code_challenge_methods_supported":["S256"],"response_types_supported":["code"]}\nVIRKI_STATUS:200'
-  else
-    printf 'HTTP/1.1 200 OK\r\n\r\n\nVIRKI_STATUS:200'
-  fi
-}
-assert_production_response_headers() { :; }
-${validator}
-${roleGate}
-${health}
+${shellFunction("compose_args")}
+${shellFunction("compose")}
+${shellFunction("is_valid_dns_hostname")}
+${shellFunction("assert_service_database_roles")}
+${shellFunction("assert_production_response_headers")}
+${shellFunction("assert_health")}
 assert_health
 compose up --detach cloudflared
 `;
-  const run = (env = {}) => spawnSync(bashExecutable, ["--noprofile", "--norc", "-s"], {
-    input: fixture,
-    encoding: "utf8",
-    timeout: 10_000,
-    windowsHide: true,
-    env: { ...process.env, STUB_LEGACY_SERVICE: "", STUB_TIMEOUT_SERVICE: "", ...env },
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-health-timeout-"));
+  const binDirectory = path.join(directory, "bin");
+  const dockerLog = path.join(directory, "docker.log");
+  const tunnelLog = path.join(directory, "tunnel.log");
+  const httpLog = path.join(directory, "http.log");
+  mkdirSync(binDirectory);
+
+  const dockerExecutable = path.join(binDirectory, "docker");
+  writeFileSync(dockerExecutable, String.raw`#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_DOCKER_LOG"
+[[ "$1" == compose ]] || exit 90
+shift
+while (($#)); do
+  case "$1" in
+    port)
+      shift
+      [[ "$#" == 2 && ( "$1" == public-site || "$1" == hub ) ]] || exit 91
+      printf '127.0.0.1:%s\n' "$STUB_HTTP_PORT"
+      exit 0
+      ;;
+    exec)
+      shift
+      [[ "$1" == -T ]] || exit 92
+      shift
+      service=$1
+      shift
+      if [[ "$*" == *session-role-healthcheck.ts* ]]; then
+        [[ "$#" == 5 && "$1" == node && "$2" == --import && "$3" == tsx && "$4" == packages/database/src/session-role-healthcheck.ts ]] || exit 93
+        role=$5
+        case "$service:$role" in
+          hub:hub|oidc-issuer:issuer|session-cleanup:session-cleanup) ;;
+          *) exit 94 ;;
+        esac
+        [[ "$STUB_LEGACY_SERVICE" != "$service" ]] || exit 1
+        [[ "$STUB_TIMEOUT_SERVICE" != "$service" ]] || exit 124
+        exit 0
+      fi
+      [[ "$#" == 3 && "$1" == node && "$2" == -e ]] || exit 95
+      case "$3" in
+        *VIRKI_PORTAL_HOSTNAME*) printf 'portal.example.test' ;;
+        *VIRKI_HUB_HOSTNAME*) printf 'hub.example.test' ;;
+        *VIRKI_HUB_PERIMETER_MODE*) printf 'native' ;;
+        *VIRKI_OIDC_ISSUER*) printf 'https://portal.example.test' ;;
+        *) exit 96 ;;
+      esac
+      exit 0
+      ;;
+    up)
+      shift
+      [[ "$#" == 2 && "$1" == --detach && "$2" == cloudflared ]] || exit 97
+      printf 'started\n' >> "$STUB_TUNNEL_LOG"
+      exit 0
+      ;;
+    *) shift ;;
+  esac
+done
+exit 98
+`, { mode: 0o755 });
+  chmodSync(dockerExecutable, 0o755);
+
+  const httpServerSource = String.raw`import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+const server = createServer((request, response) => {
+    const requestPath = new URL(request.url ?? "/", "http://localhost").pathname;
+    appendFileSync(process.env.STUB_HTTP_LOG, request.method + " " + request.headers.host + " " + requestPath + "\\n");
+    const isPortal = requestPath === "/.well-known/openid-configuration";
+    const isPublic = requestPath === "/";
+    const referrerPolicy = isPortal || isPublic ? "no-referrer" : "strict-origin";
+    response.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
+    response.setHeader("Permissions-Policy", "camera=(), geolocation=(), microphone=()");
+    response.setHeader("Referrer-Policy", referrerPolicy);
+    response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("X-Frame-Options", "DENY");
+    if (requestPath === "/admin/accounts") {
+      response.writeHead(307, { Location: "https://hub.example.test/login?returnTo=%2Fadmin%2Faccounts" });
+    } else if (isPortal) {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end('{"issuer":"https://portal.example.test","code_challenge_methods_supported":["S256"],"response_types_supported":["code"]}');
+      return;
+    } else {
+      response.writeHead(200);
+    }
+    response.end();
+  });
+server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
+`;
+  const httpServer = spawn(process.execPath, ["--input-type=module", "-e", httpServerSource], {
+    detached: true,
+    env: { ...process.env, STUB_HTTP_LOG: httpLog },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let httpServerStderr = "";
+  httpServer.stderr.setEncoding("utf8").on("data", (chunk) => { httpServerStderr += chunk; });
+  t.after(async () => {
+    if (httpServer.exitCode === null && httpServer.signalCode === null) {
+      const closed = new Promise((resolve) => httpServer.once("close", resolve));
+      try { process.kill(-httpServer.pid, "SIGTERM"); } catch { httpServer.kill("SIGTERM"); }
+      await closed;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const httpPort = await new Promise((resolve, reject) => {
+    let output = "";
+    httpServer.stdout.setEncoding("utf8").on("data", (chunk) => {
+      output += chunk;
+      const newline = output.indexOf("\\n");
+      if (newline >= 0) {
+        const port = Number(output.slice(0, newline));
+        if (Number.isInteger(port) && port > 0) resolve(port);
+        else reject(new Error(`Local health server returned an invalid port: ${output}`));
+      }
+    });
+    httpServer.once("error", reject);
+    httpServer.once("exit", (code, signal) => reject(new Error(`Local health server exited (${code ?? signal}): ${httpServerStderr}`)));
   });
 
-  const healthy = run();
-  assert.equal(healthy.error, undefined, String(healthy.error));
-  assert.equal(healthy.status, 0, healthy.stderr);
-  assert.match(healthy.stdout, /PROBES=hub,oidc-issuer,session-cleanup,/u);
-  assert.match(healthy.stdout, /TIMED=hub,oidc-issuer,session-cleanup,/u);
-  assert.match(healthy.stdout, /TUNNEL_STARTED=1/u);
+  const run = (env = {}) => spawnSync("/bin/bash", ["--noprofile", "--norc", "-s"], {
+    input: fixture,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      PATH: `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+      STUB_ROOT: directory,
+      STUB_DOCKER_LOG: dockerLog,
+      STUB_TUNNEL_LOG: tunnelLog,
+      STUB_HTTP_PORT: String(httpPort),
+      STUB_LEGACY_SERVICE: "",
+      STUB_TIMEOUT_SERVICE: "",
+      ...env,
+    },
+  });
+  const resetLogs = () => {
+    writeFileSync(dockerLog, "");
+    writeFileSync(tunnelLog, "");
+    writeFileSync(httpLog, "");
+  };
+
+  resetLogs();
+  const healthy = await run();
+  const healthyDiagnostics = `docker=${readFileSync(dockerLog, "utf8")} requests=${readFileSync(httpLog, "utf8")} stdout=${healthy.stdout} stderr=${healthy.stderr}`;
+  assert.equal(healthy.error, undefined, `${String(healthy.error)}\n${healthyDiagnostics}`);
+  assert.equal(healthy.status, 0, `${healthy.stderr}\n${healthyDiagnostics}`);
+  const healthyDockerCalls = readFileSync(dockerLog, "utf8");
+  assert.match(healthyDockerCalls, /exec -T hub node --import tsx packages\/database\/src\/session-role-healthcheck\.ts hub/u);
+  assert.match(healthyDockerCalls, /exec -T oidc-issuer node --import tsx packages\/database\/src\/session-role-healthcheck\.ts issuer/u);
+  assert.match(healthyDockerCalls, /exec -T session-cleanup node --import tsx packages\/database\/src\/session-role-healthcheck\.ts session-cleanup/u);
+  assert.match(readFileSync(tunnelLog, "utf8"), /started/u, "Tunnel may start only after assert_health passes");
 
   for (const service of ["hub", "oidc-issuer", "session-cleanup"]) {
-    const legacy = run({ STUB_LEGACY_SERVICE: service });
+    resetLogs();
+    const legacy = await run({ STUB_LEGACY_SERVICE: service });
     assert.equal(legacy.error, undefined, String(legacy.error));
     assert.equal(legacy.status, 80, `legacy role in ${service}: ${legacy.stderr}`);
-    assert.doesNotMatch(legacy.stdout, /TUNNEL_STARTED=1/u, `legacy role in ${service} must keep Tunnel closed`);
+    assert.equal(readFileSync(tunnelLog, "utf8"), "", `legacy role in ${service} must keep Tunnel closed`);
   }
 
-  const timedOut = run({ STUB_TIMEOUT_SERVICE: "oidc-issuer" });
+  resetLogs();
+  const timedOut = await run({ STUB_TIMEOUT_SERVICE: "oidc-issuer" });
   assert.equal(timedOut.error, undefined, String(timedOut.error));
   assert.equal(timedOut.status, 80, timedOut.stderr);
-  assert.doesNotMatch(timedOut.stdout, /TUNNEL_STARTED=1/u, "an identity probe timeout must keep Tunnel closed");
+  assert.equal(readFileSync(tunnelLog, "utf8"), "", "a failed identity probe must keep Tunnel closed");
 });
 
 test("production Compose uses the exact loaded runtime and migration image tags", () => {

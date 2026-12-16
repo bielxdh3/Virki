@@ -522,7 +522,7 @@ testBash("operator and rollback service-file checks accept CRLF but pin the exac
   }
 });
 
-testBash("OCI CA inspection never executes image binaries and fails shut on bytes, volume, create/copy/cleanup errors", () => {
+testBash("OCI CA inspection uses GNU timeout across an external Docker shim and fails shut on archive and cleanup errors", () => {
   const match = runbook.match(/verify_staging_prisma_image_ca\(\) \(([\s\S]*?)\n\)/u);
   assert.ok(match, "non-executing worker/Hub CA gate must exist");
   assert.ok(runbook.includes('verify_staging_prisma_image_ca "$image"'));
@@ -535,6 +535,8 @@ testBash("OCI CA inspection never executes image binaries and fails shut on byte
 
   const dir = mkdtempSync(path.join(tmpdir(), "virki-ca-archive-mock-"));
   const caDir = path.join(dir, "ca");
+  const binDirectory = path.join(dir, "bin");
+  const dockerExecutable = path.join(binDirectory, "docker");
   const caFile = path.join(caDir, "staging-db-root.pem");
   const archive = path.join(dir, "ca.tar");
   const dockerLog = path.join(dir, "docker.log");
@@ -542,6 +544,65 @@ testBash("OCI CA inspection never executes image binaries and fails shut on byte
   const nonceFile = path.join(dir, "nonce.txt");
   const pollCounter = path.join(dir, "poll-count.txt");
   try {
+    mkdirSync(binDirectory);
+    const mockDockerFunction = `docker() {
+  printf '%s\\n' "$*" >> "$MOCK_DOCKER_LOG"
+  if [[ "$*" == *"image inspect"* ]]; then printf '%s\\n' "$MOCK_VOLUME"; return 0; fi
+  if [[ "$*" == *" ps -aq "* ]]; then
+    counter="$(cat "$MOCK_POLL_COUNTER")"
+    counter=$((counter + 1))
+    printf '%s' "$counter" > "$MOCK_POLL_COUNTER"
+    if [[ "$MOCK_FAIL" == "inventory" && "$counter" -ge "2" ]]; then return 124; fi
+    if [[ "$MOCK_FAIL" == "late" && "$counter" == "2" ]]; then return 0; fi
+    [[ -s "$MOCK_CREATED" ]] && printf '%064d\\n' 0
+    return 0
+  fi
+  if [[ "$*" == *" create "* ]]; then
+    [[ "$MOCK_FAIL" != "create" && "$MOCK_FAIL" != "uncertain" ]] || return 8
+    for value in "$@"; do
+      if [[ "$value" == org.virki.staging.ca-inspection-nonce=* ]]; then
+        printf '%s' "$value" | cut -d= -f2 > "$MOCK_NONCE_FILE"
+      fi
+    done
+    printf '1' > "$MOCK_CREATED"
+    if [[ "$MOCK_FAIL" == "timeout-create" ]]; then return 124; fi
+    [[ "$MOCK_FAIL" != "orphan" && "$MOCK_FAIL" != "late" ]] || return 8
+    if [[ "$MOCK_FAIL" == "id" ]]; then printf '%s\\n' '--help'; return 0; fi
+    printf '%064d\\n' 0
+    return 0
+  fi
+  if [[ "$*" == *" container inspect "* ]]; then
+    nonce="$(cat "$MOCK_NONCE_FILE")"
+    [[ "$MOCK_FAIL" != "label" ]] || nonce="not-the-current-inspection"
+    if [[ "$*" == *"{{.Id}}|"* ]]; then
+      printf '%064d|%s\\n' 0 "$nonce"
+    else
+      printf '%s\\n' "$nonce"
+    fi
+    return 0
+  fi
+  if [[ "$*" == *" cp "* ]]; then
+    [[ "$MOCK_FAIL" != "cp" ]] || return 8
+    cat "$MOCK_TAR"
+    return 0
+  fi
+  if [[ "$*" == *" rm --force "* ]]; then
+    [[ "$MOCK_FAIL" != "rm" ]] || return 8
+    : > "$MOCK_CREATED"
+    return 0
+  fi
+  return 9
+}`;
+    const dockerScript = `#!/usr/bin/env bash
+set -euo pipefail
+${mockDockerFunction}
+docker "$@"
+`;
+    writeFileSync(dockerExecutable, dockerScript, { mode: 0o755 });
+    chmodSync(dockerExecutable, 0o755);
+    const timeoutVersion = spawnSync("timeout", ["--version"], { encoding: "utf8" });
+    assert.equal(timeoutVersion.status, 0, timeoutVersion.stderr);
+    assert.match(timeoutVersion.stdout, /GNU coreutils/u, "the runbook fixture must use the real GNU timeout executable");
     const marker = path.join(dir, "injected");
     // Use an absolute marker in the command-substitution payload because the
     // extracted runbook helper intentionally runs from the repository root.
@@ -586,60 +647,7 @@ testBash("OCI CA inspection never executes image binaries and fails shut on byte
         IFS= read -r -d '' node_bin || exit 97
         VIRKI_STAGING_APPROVED_SOURCE_SHA="${"0".repeat(40)}"
         VIRKI_STAGING_APPROVED_DB_CA_SHA256="$MOCK_CA_DIGEST"
-        timeout() {
-          [[ "$1" == "--kill-after=5s" ]] || return 9
-          shift 2
-          "$@"
-        }
         sleep() { [[ "$1" == "1" ]]; }
-        docker() {
-          printf '%s\\n' "$*" >> "$MOCK_DOCKER_LOG"
-          if [[ "$*" == *"image inspect"* ]]; then printf '%s\\n' "$MOCK_VOLUME"; return 0; fi
-          if [[ "$*" == *" ps -aq "* ]]; then
-            counter="$(cat "$MOCK_POLL_COUNTER")"
-            counter=$((counter + 1))
-            printf '%s' "$counter" > "$MOCK_POLL_COUNTER"
-            if [[ "$MOCK_FAIL" == "inventory" && "$counter" -ge "2" ]]; then return 124; fi
-            if [[ "$MOCK_FAIL" == "late" && "$counter" == "2" ]]; then return 0; fi
-            [[ -s "$MOCK_CREATED" ]] && printf '%064d\\n' 0
-            return 0
-          fi
-          if [[ "$*" == *" create "* ]]; then
-            [[ "$MOCK_FAIL" != "create" && "$MOCK_FAIL" != "uncertain" ]] || return 8
-            for value in "$@"; do
-              if [[ "$value" == org.virki.staging.ca-inspection-nonce=* ]]; then
-                printf '%s' "$value" | cut -d= -f2 > "$MOCK_NONCE_FILE"
-              fi
-            done
-            printf '1' > "$MOCK_CREATED"
-            if [[ "$MOCK_FAIL" == "timeout-create" ]]; then return 124; fi
-            [[ "$MOCK_FAIL" != "orphan" && "$MOCK_FAIL" != "late" ]] || return 8
-            if [[ "$MOCK_FAIL" == "id" ]]; then printf '%s\\n' '--help'; return 0; fi
-            printf '%064d\\n' 0
-            return 0
-          fi
-          if [[ "$*" == *" container inspect "* ]]; then
-            nonce="$(cat "$MOCK_NONCE_FILE")"
-            [[ "$MOCK_FAIL" != "label" ]] || nonce="not-the-current-inspection"
-            if [[ "$*" == *"{{.Id}}|"* ]]; then
-              printf '%064d|%s\\n' 0 "$nonce"
-            else
-              printf '%s\\n' "$nonce"
-            fi
-            return 0
-          fi
-          if [[ "$*" == *" cp "* ]]; then
-            [[ "$MOCK_FAIL" != "cp" ]] || return 8
-            cat "$MOCK_TAR"
-            return 0
-          fi
-          if [[ "$*" == *" rm --force "* ]]; then
-            [[ "$MOCK_FAIL" != "rm" ]] || return 8
-            : > "$MOCK_CREATED"
-            return 0
-          fi
-          return 9
-        }
         verify_staging_prisma_image_ca() (${match[1]}
         )
         if verify_staging_prisma_image_ca "approved@sha256:mock"; then
@@ -648,13 +656,13 @@ testBash("OCI CA inspection never executes image binaries and fails shut on byte
           printf 'BLOCK\\n'
         fi
       `;
-      const mockDockerBody = shell.split("docker() {")[1]?.split("\n        verify_staging_prisma_image_ca()")[0];
-      assert.ok(mockDockerBody, "the disposable Docker mock must remain present");
+      const mockDockerBody = dockerScript.split("docker() {")[1]?.split("\n}")[0];
+      assert.ok(mockDockerBody, "the executable Docker shim must remain present");
       assert.doesNotMatch(mockDockerBody, /\breturn(?=\s*(?:;|\n|\}))/u,
         "successful mock branches require explicit return 0, including during EXIT cleanup");
       const result = spawnSync(bash, ["-c", shell, "_"], {
         input: `${executable}\0`, encoding: "utf8", timeout: 10000,
-        env: { PATH: "/usr/bin:/bin", MOCK_CA_DIGEST: caDigest,
+        env: { PATH: `${binDirectory}:/usr/bin:/bin`, MOCK_CA_DIGEST: caDigest,
           MOCK_VOLUME: volume, MOCK_FAIL: failure, MOCK_TAR: archive,
           MOCK_DOCKER_LOG: dockerLog, MOCK_CREATED: createdFlag,
           MOCK_NONCE_FILE: nonceFile, MOCK_POLL_COUNTER: pollCounter }

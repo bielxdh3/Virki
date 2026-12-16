@@ -803,11 +803,13 @@ is_valid_dns_hostname() {
 
 assert_service_database_roles() {
   local service_role service role
+  local -a compose_arguments=()
+  mapfile -d '' -t compose_arguments < <(compose_args)
   for service_role in hub:hub oidc-issuer:issuer session-cleanup:session-cleanup; do
     service=${service_role%%:*}
     role=${service_role#*:}
     timeout --signal=TERM --kill-after=5s 15s \
-      compose exec -T "$service" node --import tsx packages/database/src/session-role-healthcheck.ts "$role" \
+      docker compose "${compose_arguments[@]}" exec -T "$service" node --import tsx packages/database/src/session-role-healthcheck.ts "$role" \
       >/dev/null 2>&1 || fail "Production database identity is not ready for $service."
   done
 }
