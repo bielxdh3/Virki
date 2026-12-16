@@ -23,7 +23,7 @@ services:
         condition: service_started
     environment:
       NODE_ENV: development
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
+      DATABASE_URL: ${HUB_DATABASE_URL:-${DATABASE_URL:?DATABASE_URL must be set in local .env}}
       VIRKI_HUB_URL: ${VIRKI_HUB_URL:-https://${VIRKI_HUB_HOSTNAME}}
       VIRKI_PORTAL_URL: ${VIRKI_PORTAL_URL:-}
       VIRKI_HUB_HOSTNAME: ${VIRKI_HUB_HOSTNAME:?VIRKI_HUB_HOSTNAME is required in local .env}
@@ -61,7 +61,7 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: development
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in local .env}
+      DATABASE_URL: ${ISSUER_DATABASE_URL:-${DATABASE_URL:?DATABASE_URL must be set in local .env}}
       OIDC_ISSUER_PORT: 3003
       VIRKI_OIDC_ISSUER: ${VIRKI_OIDC_ISSUER:-https://${VIRKI_PORTAL_HOSTNAME}}
       VIRKI_OIDC_SIGNING_JWKS: ${VIRKI_OIDC_SIGNING_JWKS:?VIRKI_OIDC_SIGNING_JWKS must be set in local .env}

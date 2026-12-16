@@ -264,6 +264,16 @@ test("development Hub and issuer receive only explicitly scoped environment vari
   ].sort());
 });
 
+test("development Compose supports separate Hub and issuer database URLs with the shared URL fallback", () => {
+  const hub = serviceBlock(developmentCompose, "hub");
+  const issuer = serviceBlock(developmentCompose, "oidc-issuer");
+
+  assert.match(hub, /DATABASE_URL:\s*\$\{HUB_DATABASE_URL:-\$\{DATABASE_URL:\?DATABASE_URL must be set in local \.env\}\}/u);
+  assert.match(issuer, /DATABASE_URL:\s*\$\{ISSUER_DATABASE_URL:-\$\{DATABASE_URL:\?DATABASE_URL must be set in local \.env\}\}/u);
+  assert.match(environmentTemplate, /^HUB_DATABASE_URL=$/mu);
+  assert.match(environmentTemplate, /^ISSUER_DATABASE_URL=$/mu);
+});
+
 test("production services use preloaded exact-revision images without remote builds or pulls", () => {
   for (const service of ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker", "first-admin-bootstrap"]) {
     const block = serviceBlock(productionCompose, service);
