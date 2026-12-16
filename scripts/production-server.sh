@@ -1725,20 +1725,25 @@ assert_backup_encryption_ready() {
 }
 
 assert_backup_verified() {
-  [[ -f "$verification_path" && ! -L "$verification_path" && "$(stat -c '%a' -- "$verification_path")" == 600 && "$(stat -c '%u' -- "$verification_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
-  local marked_revision backup_name backup_hash verified_at backup_path actual_hash verified_epoch now_epoch
-  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$verification_path")
+  assert_backup_marker_integrity "$verification_path"
+  local verified_at verified_epoch now_epoch
   verified_at=$(awk -F= '$1 == "verified_at" { print substr($0, index($0, "=") + 1) }' "$verification_path")
+  verified_epoch=$(date -u -d "$verified_at" +%s 2>/dev/null) || fail 'Verified backup timestamp is invalid.'
+  now_epoch=$(date -u +%s)
+  ((now_epoch - verified_epoch <= 86400 && verified_epoch <= now_epoch + 300)) || fail 'Verified backup is stale.'
+}
+
+assert_backup_marker_integrity() {
+  local marker_path=$1 marked_revision backup_name backup_hash backup_path actual_hash
+  [[ -f "$marker_path" && ! -L "$marker_path" && "$(stat -c '%a' -- "$marker_path")" == 600 && "$(stat -c '%u' -- "$marker_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
+  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$marker_path")
+  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$marker_path")
+  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$marker_path")
   [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
   backup_path="$backup_dir/$backup_name"
   [[ -f "$backup_path" && ! -L "$backup_path" && "$(stat -c '%a' -- "$backup_path")" == 600 && "$(stat -c '%u' -- "$backup_path")" == "$(id -u)" ]] || fail 'Verified production backup file is missing or unsafe.'
   actual_hash=$(sha256sum -- "$backup_path" | awk '{print $1}')
   [[ "$actual_hash" == "$backup_hash" ]] || fail 'Verified production backup changed after restore validation.'
-  verified_epoch=$(date -u -d "$verified_at" +%s 2>/dev/null) || fail 'Verified backup timestamp is invalid.'
-  now_epoch=$(date -u +%s)
-  ((now_epoch - verified_epoch <= 86400 && verified_epoch <= now_epoch + 300)) || fail 'Verified backup is stale.'
 }
 
 # The checkpoint is durable BEFORE the migration changes DB state. Failure,
@@ -2023,7 +2028,7 @@ assert_prepared_recovery_target() {
     "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
     fail 'PREPARED checkpoint backup identity does not match the pinned original.'
   assert_original_migration_backup
-  assert_backup_verified
+  assert_backup_marker_integrity "$verification_path"
   grep -Fxq "backup_name=$migration_guard_backup_name" "$verification_path" &&
     grep -Fxq "backup_sha256=$migration_guard_backup_hash" "$verification_path" ||
     fail 'Verified backup identity does not match the PREPARED checkpoint.'
@@ -2163,8 +2168,7 @@ recover_prepared_migration() {
   verify_first_install_role_contract
   [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
     fail 'Data invariants changed during recovery: checkpoint stays PREPARED.'
-  # The same backup was restored and compared moments ago, so that proof is
-  # current. It is the only marker field that changes.
+  # Refresh the proof only after the isolated restore and production invariants pass.
   marker_tmp="$verification_path.tmp.$$"
   printf 'revision=%s\nbackup_name=%s\nbackup_sha256=%s\nverified_at=%s\n' "$revision" "$migration_guard_origin_name" "$migration_guard_origin_hash" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker_tmp"
   chmod 600 -- "$marker_tmp"

@@ -167,6 +167,28 @@ test("recovery rehearses on the isolated copy, then promotes the checkpoint with
   }
 });
 
+test("recovery renews an expired backup proof only after the isolated restore succeeds", linuxOnly, () => {
+  const staleAt = "2000-01-01T00:00:00Z";
+  const lab = fixture({ verifiedAt: staleAt });
+  try {
+    const oldMarker = readFileSync(lab.verification(), "utf8");
+    const failedRestore = run(lab, "recover_prepared_migration", { FAIL_AT: "docker-exec" });
+    assert.notEqual(failedRestore.status, 0);
+    assert.match(failedRestore.stderr, /original pre-migration backup could not be restored/u);
+    assert.equal(readFileSync(lab.verification(), "utf8"), oldMarker, "a failed isolated restore must not renew the marker");
+    assert.match(lab.guard(), /^phase=PREPARED$/mu);
+
+    const recovered = run(lab, "recover_prepared_migration");
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.match(lab.guard(), /^phase=VERIFIED$/mu);
+    const renewedMarker = readFileSync(lab.verification(), "utf8");
+    assert.match(renewedMarker, /verified_at=(?!2000-01-01T00:00:00Z)/u);
+    assert.equal(run(lab, "assert_backup_verified").status, 0, "the normal freshness gate must accept the renewed proof");
+  } finally {
+    lab.dispose();
+  }
+});
+
 test("rehearsal alone changes nothing in production", linuxOnly, () => {
   const lab = fixture();
   try {
