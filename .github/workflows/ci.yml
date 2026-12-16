@@ -637,9 +637,9 @@ jobs:
           VIRKI_MIGRATOR_IMAGE: virki-migrator-ci:${{ github.sha }}
           VIRKI_BUILD_ARCH: ${{ matrix.arch }}
           VIRKI_BUILD_REVISION: ${{ github.sha }}
-          VIRKI_PUBLIC_SITE_HOSTNAME: www.example.test
-          VIRKI_PORTAL_HOSTNAME: portal.example.test
-          VIRKI_HUB_HOSTNAME: hub.example.test
+          VIRKI_PUBLIC_SITE_HOSTNAME: ${{ vars.VIRKI_PUBLIC_SITE_HOSTNAME }}
+          VIRKI_PORTAL_HOSTNAME: ${{ vars.VIRKI_PORTAL_HOSTNAME }}
+          VIRKI_HUB_HOSTNAME: ${{ vars.VIRKI_HUB_HOSTNAME }}
         run: node scripts/production-runtime-smoke.mjs
 
       - name: Production migrator image smoke
