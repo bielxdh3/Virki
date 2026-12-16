@@ -462,43 +462,85 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
   }
 });
 
-test("preserves the migrator exit status when sanitized log capture also fails", (t) => {
+test("drains the migrator pipe after log capture errors", (t) => {
   const bashProbe = spawnSync("bash", ["--version"], { encoding: "utf8", timeout: 5_000 });
   if (bashProbe.error || bashProbe.status !== 0) {
     t.skip("Requires Bash.");
     return;
   }
 
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-write-failure-"));
   const helpersStart = serverScript.indexOf("report_deploy_diagnostic() {");
   const helpersEnd = serverScript.indexOf('\n[[ "$root"', helpersStart);
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
   const migratorStart = serverScript.indexOf("run_logged_production_migrator() {");
   const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
-  const runner = [
-    "set -Eeuo pipefail",
-    "deploy_diagnostics_enabled=true",
-    "deploy_diagnostic_phase=migrator",
-    "deploy_migrator_log_path=",
-    "temp_dir=/tmp",
-    "compose() { printf '%s\\n' 'simulated migration failure' >&2; return 23; }",
-    "capture_sanitized_migrator_log() { cat >/dev/null; return 9; }",
-    "trap 'if [[ -n \"$deploy_migrator_log_path\" ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi' EXIT",
-    serverScript.slice(helpersStart, helpersEnd),
-    serverScript.slice(migratorStart, migratorEnd),
-    "run_logged_production_migrator",
-  ].join("\n");
+  const scenarios = [
+    { name: "full disk", mode: "disk-full", path: "/dev/full" },
+    { name: "unwritable diagnostics file", mode: "permission-denied", path: "/proc/self/status", linuxOnly: true },
+    { name: "missing awk", mode: "missing-awk", captureStatus: 127 },
+    { name: "awk terminated by signal", mode: "signaled-awk", captureStatus: 143 },
+  ].filter((scenario) => !scenario.linuxOnly || process.platform === "linux");
 
-  assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && migratorStart >= 0 && migratorEnd > migratorStart);
-  const result = spawnSync("bash", ["-s"], { input: runner, encoding: "utf8", timeout: 10_000 });
-  assert.equal(result.error, undefined, String(result.error));
-  assert.equal(result.status, 23, result.stderr);
-  assert.match(result.stderr, /VIRKI_MIGRATOR_CAPTURE_FAILURE status=9/u);
+  try {
+    assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && captureStart >= 0 && captureEnd > captureStart && migratorStart >= 0 && migratorEnd > migratorStart);
+    for (const scenario of scenarios) {
+      const failureMarker = `/tmp/${path.basename(temporary)}-${scenario.mode}-failed`;
+      const runner = [
+        "set -Eeuo pipefail",
+        "deploy_diagnostics_enabled=true",
+        "deploy_diagnostic_phase=migrator",
+        "deploy_migrator_log_path=",
+        `failure_mode='${scenario.mode}'`,
+        `failure_marker='${failureMarker}'`,
+        "temp_dir=/tmp",
+        "mktemp() { case \"$failure_mode\" in disk-full) printf '%s\\n' '/dev/full' ;; permission-denied) printf '%s\\n' '/proc/self/status' ;; *) command mktemp \"$@\" ;; esac; }",
+        "chmod() { case \"$failure_mode\" in disk-full|permission-denied) : ;; *) command chmod \"$@\" ;; esac; }",
+        "awk() {",
+        "  local status",
+        "  case \"$failure_mode\" in",
+        "    disk-full|permission-denied) command awk \"$@\"; status=$? ;;",
+        "    missing-awk) status=127 ;;",
+        "    signaled-awk) command awk \"$@\" & local awk_pid=$!; sleep 0.01; kill -TERM \"$awk_pid\" 2>/dev/null || :; wait \"$awk_pid\"; status=$? ;;",
+        "  esac",
+        "  if ((status != 0)); then : > \"$failure_marker\"; fi",
+        "  return \"$status\"",
+        "}",
+        "compose() {",
+        "  printf '%s\\n' 'simulated migration output before capture failure'",
+        "  for ((attempt=0; attempt<500; attempt++)); do",
+        "    [[ -e \"$failure_marker\" ]] && break",
+        "    sleep 0.01",
+        "  done",
+        "  [[ -e \"$failure_marker\" ]] || return 24",
+        "  printf '%2097152s\\n' x || return 141",
+        "  return 23",
+        "}",
+        "trap 'printf \"VIRKI_TEST_EXIT_TRAP=1\\n\"; if [[ -n \"$deploy_migrator_log_path\" && \"$deploy_migrator_log_path\" != /dev/full && \"$deploy_migrator_log_path\" != /proc/self/status ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi; rm -f -- \"$failure_marker\" || :' EXIT",
+        serverScript.slice(helpersStart, helpersEnd),
+        serverScript.slice(captureStart, captureEnd),
+        serverScript.slice(migratorStart, migratorEnd),
+        "run_logged_production_migrator",
+      ].join("\n");
 
-  const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
-  const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
-  assert.equal(diagnostic.primaryStatus, 23);
-  assert.equal(diagnostic.migratorCaptureFailureStatus, 9);
-  assert.match(formatted, /primary status=23/u);
-  assert.match(formatted, /migrator log capture failed with status=9/u);
+      const result = spawnSync("bash", ["-s"], { input: runner, encoding: "utf8", timeout: 10_000 });
+      assert.equal(result.error, undefined, `${scenario.name}: ${String(result.error)}`);
+      assert.equal(result.status, 23, `${scenario.name}: ${result.stderr}`);
+      assert.match(result.stderr, /VIRKI_MIGRATOR_CAPTURE_FAILURE status=[1-9][0-9]*/u, scenario.name);
+      assert.match(result.stdout, /VIRKI_TEST_EXIT_TRAP=1/u, `${scenario.name}: action EXIT trap must run`);
+
+      const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
+      const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
+      assert.equal(diagnostic.primaryStatus, 23, scenario.name);
+      assert.ok(diagnostic.migratorCaptureFailureStatus > 0, scenario.name);
+      if (scenario.captureStatus !== undefined) assert.equal(diagnostic.migratorCaptureFailureStatus, scenario.captureStatus, scenario.name);
+      assert.match(formatted, /primary status=23/u, scenario.name);
+      assert.match(formatted, /migrator log capture failed with status=[1-9][0-9]*/u, scenario.name);
+    }
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 });
 
 test("formatted migrator diagnostics redact complete and truncated private-key blocks", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {

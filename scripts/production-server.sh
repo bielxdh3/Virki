@@ -2190,7 +2190,8 @@ run_migration_status() {
 
 capture_sanitized_migrator_log() {
   local output_file=$1
-  LC_ALL=C awk -v output_file="$output_file" -v max_bytes=4096 '
+  local capture_status
+  if LC_ALL=C awk -v output_file="$output_file" -v max_bytes=4096 '
     function is_private_key_begin(line, lower) {
       lower = tolower(line)
       return lower ~ /-----begin .*private key-----/
@@ -2239,7 +2240,13 @@ capture_sanitized_migrator_log() {
         close(output_file)
       }
     }
-  '
+  '; then
+    return 0
+  else
+    capture_status=$?
+    cat >/dev/null || :
+    return "$capture_status"
+  fi
 }
 
 run_logged_production_migrator() {
