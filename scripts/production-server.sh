@@ -2256,11 +2256,16 @@ run_logged_production_migrator() {
   local migration_status=${migration_pipeline_status[0]:-1}
   local capture_status=${migration_pipeline_status[1]:-1}
 
-  if ((capture_status != 0)); then fail 'Sanitized migration diagnostics could not be preserved.' "$capture_status"; fi
+  if ((capture_status != 0)); then
+    printf 'VIRKI_MIGRATOR_CAPTURE_FAILURE status=%s\n' "$capture_status" >&2
+    if ((migration_status == 0)); then fail 'Sanitized migration diagnostics could not be preserved.' "$capture_status"; fi
+  fi
   if ((migration_status != 0)); then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      printf 'VIRKI_MIGRATOR_LOG|%s\n' "$line"
-    done < "$deploy_migrator_log_path"
+    if ((capture_status == 0)); then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        printf 'VIRKI_MIGRATOR_LOG|%s\n' "$line"
+      done < "$deploy_migrator_log_path"
+    fi
     fail 'Committed production migrations could not be applied.' "$migration_status"
   fi
 

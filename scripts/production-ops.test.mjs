@@ -462,6 +462,45 @@ test("migrator diagnostics are sanitized and saved before the runner is disposed
   }
 });
 
+test("preserves the migrator exit status when sanitized log capture also fails", (t) => {
+  const bashProbe = spawnSync("bash", ["--version"], { encoding: "utf8", timeout: 5_000 });
+  if (bashProbe.error || bashProbe.status !== 0) {
+    t.skip("Requires Bash.");
+    return;
+  }
+
+  const helpersStart = serverScript.indexOf("report_deploy_diagnostic() {");
+  const helpersEnd = serverScript.indexOf('\n[[ "$root"', helpersStart);
+  const migratorStart = serverScript.indexOf("run_logged_production_migrator() {");
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const runner = [
+    "set -Eeuo pipefail",
+    "deploy_diagnostics_enabled=true",
+    "deploy_diagnostic_phase=migrator",
+    "deploy_migrator_log_path=",
+    "temp_dir=/tmp",
+    "compose() { printf '%s\\n' 'simulated migration failure' >&2; return 23; }",
+    "capture_sanitized_migrator_log() { cat >/dev/null; return 9; }",
+    "trap 'if [[ -n \"$deploy_migrator_log_path\" ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi' EXIT",
+    serverScript.slice(helpersStart, helpersEnd),
+    serverScript.slice(migratorStart, migratorEnd),
+    "run_logged_production_migrator",
+  ].join("\n");
+
+  assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && migratorStart >= 0 && migratorEnd > migratorStart);
+  const result = spawnSync("bash", ["-s"], { input: runner, encoding: "utf8", timeout: 10_000 });
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 23, result.stderr);
+  assert.match(result.stderr, /VIRKI_MIGRATOR_CAPTURE_FAILURE status=9/u);
+
+  const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
+  const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
+  assert.equal(diagnostic.primaryStatus, 23);
+  assert.equal(diagnostic.migratorCaptureFailureStatus, 9);
+  assert.match(formatted, /primary status=23/u);
+  assert.match(formatted, /migrator log capture failed with status=9/u);
+});
+
 test("formatted migrator diagnostics redact complete and truncated private-key blocks", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
   const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
   const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
