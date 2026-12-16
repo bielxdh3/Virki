@@ -1014,9 +1014,16 @@ assert_production_mail_worker_ready
 test("production health uses GNU timeout across the Docker process boundary and blocks legacy database roles", {
   skip: process.platform !== "linux" ? "Requires Linux and GNU coreutils timeout." : false,
 }, async (t) => {
-  const timeoutVersion = spawnSync("timeout", ["--version"], { encoding: "utf8" });
-  assert.equal(timeoutVersion.status, 0, timeoutVersion.stderr);
-  assert.match(timeoutVersion.stdout, /GNU coreutils/u, "the regression must exercise the real GNU timeout executable");
+  const gnuTimeoutExecutable = ["gnutimeout", "timeout"].find((command) => {
+    const version = spawnSync(command, ["--version"], { encoding: "utf8" });
+    return version.status === 0 && /GNU coreutils/u.test(version.stdout);
+  });
+  assert.ok(gnuTimeoutExecutable, "the regression must exercise the real GNU timeout executable");
+  const gnuTimeoutPath = (process.env.PATH ?? "/usr/bin:/bin")
+    .split(path.delimiter)
+    .map((directory) => path.join(directory, gnuTimeoutExecutable))
+    .find(existsSync);
+  assert.ok(gnuTimeoutPath, `GNU timeout ${gnuTimeoutExecutable} must resolve from PATH`);
 
   const shellFunction = (name) => {
     const start = serverScript.indexOf(`${name}() {`);
@@ -1044,6 +1051,7 @@ compose up --detach cloudflared
   const tunnelLog = path.join(directory, "tunnel.log");
   const httpLog = path.join(directory, "http.log");
   mkdirSync(binDirectory);
+  symlinkSync(gnuTimeoutPath, path.join(binDirectory, "timeout"));
 
   const dockerExecutable = path.join(binDirectory, "docker");
   writeFileSync(dockerExecutable, String.raw`#!/usr/bin/env bash
