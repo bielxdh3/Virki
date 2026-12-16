@@ -371,7 +371,8 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\s*\$\{VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\?/u);
   assert.doesNotMatch(postgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB/u);
   assert.match(developmentPostgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB:\s*"true"/u);
-  assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\) ;;\s+true\)[\s\S]*?ALTER ROLE virki_migrator CREATEDB/u);
+  assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\|true\) ;;[\s\S]*?VIRKI_LOCAL_MIGRATOR_CREATEDB=\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}/u);
+  assert.match(databaseRoleSetup, /SELECT format\(\s*'ALTER ROLE virki_migrator LOGIN NOSUPERUSER %s NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',\s*CASE WHEN :'migrator_createdb' = 'true' THEN 'CREATEDB' ELSE 'NOCREATEDB' END,/u);
   assert.match(postgres, /\.\/postgres-init\/10-virki-database-roles\.sh:[^\n]*:ro/u);
   assert.match(postgres, /pg_isready -h 127\.0\.0\.1/u);
   assert.match(developmentPostgres, /pg_isready -h 127\.0\.0\.1/u);
