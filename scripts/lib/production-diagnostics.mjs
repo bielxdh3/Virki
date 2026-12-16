@@ -247,8 +247,7 @@ export function formatDeployFailure(message, diagnostic) {
     lines.push(`Deployment result: ${resultKind}.`);
     if (diagnostic.remotePhase) lines.push(`Remote phase: ${diagnostic.remotePhase}.`);
     if (validStatus(diagnostic.remotePrimaryStatus)) {
-      const label = diagnostic.remotePhase === "migrator" ? "Migrator status" : "Primary status";
-      lines.push(`${label}: ${diagnosticStatus(diagnostic.remotePrimaryStatus)}.`);
+      lines.push(`Primary status: ${diagnosticStatus(diagnostic.remotePrimaryStatus)}.`);
     }
     if (validStatus(diagnostic.migratorCaptureFailureStatus) && diagnostic.migratorCaptureFailureStatus > 0) {
       lines.push(`Migrator log capture failed with status=${diagnostic.migratorCaptureFailureStatus}.`);

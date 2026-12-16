@@ -480,6 +480,7 @@ test("drains the migrator pipe after log capture errors", (t) => {
     { name: "full disk", mode: "disk-full", path: "/dev/full" },
     { name: "unwritable diagnostics file", mode: "permission-denied", path: "/proc/self/status", linuxOnly: true },
     { name: "missing awk", mode: "missing-awk", captureStatus: 127 },
+    { name: "capture failure after successful migration", mode: "missing-awk", captureStatus: 127, migrationStatus: 0 },
     { name: "awk terminated by signal", mode: "signaled-awk", captureStatus: 143 },
   ].filter((scenario) => !scenario.linuxOnly || process.platform === "linux");
 
@@ -509,13 +510,17 @@ test("drains the migrator pipe after log capture errors", (t) => {
         "}",
         "compose() {",
         "  printf '%s\\n' 'simulated migration output before capture failure'",
+        "  if [[ \"$failure_mode\" == disk-full || \"$failure_mode\" == permission-denied ]]; then",
+        "    printf '%2097152s\\n' x || return 141",
+        "    return 23",
+        "  fi",
         "  for ((attempt=0; attempt<500; attempt++)); do",
         "    [[ -e \"$failure_marker\" ]] && break",
         "    sleep 0.01",
         "  done",
         "  [[ -e \"$failure_marker\" ]] || return 24",
         "  printf '%2097152s\\n' x || return 141",
-        "  return 23",
+        `  return ${scenario.migrationStatus ?? 23}`,
         "}",
         "trap 'printf \"VIRKI_TEST_EXIT_TRAP=1\\n\"; if [[ -n \"$deploy_migrator_log_path\" && \"$deploy_migrator_log_path\" != /dev/full && \"$deploy_migrator_log_path\" != /proc/self/status ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi; rm -f -- \"$failure_marker\" || :' EXIT",
         serverScript.slice(helpersStart, helpersEnd),
@@ -525,18 +530,31 @@ test("drains the migrator pipe after log capture errors", (t) => {
       ].join("\n");
 
       const result = spawnSync("bash", ["-s"], { input: runner, encoding: "utf8", timeout: 10_000 });
+      const expectedPrimaryStatus = scenario.migrationStatus === 0 ? scenario.captureStatus : 23;
       assert.equal(result.error, undefined, `${scenario.name}: ${String(result.error)}`);
-      assert.equal(result.status, 23, `${scenario.name}: ${result.stderr}`);
+      assert.equal(result.status, expectedPrimaryStatus, `${scenario.name}: ${result.stderr}`);
       assert.match(result.stderr, /VIRKI_MIGRATOR_CAPTURE_FAILURE status=[1-9][0-9]*/u, scenario.name);
       assert.match(result.stdout, /VIRKI_TEST_EXIT_TRAP=1/u, `${scenario.name}: action EXIT trap must run`);
 
       const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
       const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
-      assert.equal(diagnostic.primaryStatus, 23, scenario.name);
+      assert.equal(diagnostic.primaryStatus, expectedPrimaryStatus, scenario.name);
       assert.ok(diagnostic.migratorCaptureFailureStatus > 0, scenario.name);
       if (scenario.captureStatus !== undefined) assert.equal(diagnostic.migratorCaptureFailureStatus, scenario.captureStatus, scenario.name);
-      assert.match(formatted, /primary status=23/u, scenario.name);
+      assert.match(formatted, new RegExp(`primary status=${expectedPrimaryStatus}`, "u"), scenario.name);
       assert.match(formatted, /migrator log capture failed with status=[1-9][0-9]*/u, scenario.name);
+      if (scenario.migrationStatus === 0) {
+        const interruptedDiagnostic = createDeployDiagnostic({
+          ...result,
+          stdout: `${result.stdout}\nVIRKI_REMOTE_DEPLOY_STARTED=1`,
+          stderr: `${result.stderr}\nVIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=not_confirmed staging=ok migrator_log=ok primary_status=${expectedPrimaryStatus}`,
+        }, { remote: true, phase: "migrator" });
+        const interrupted = formatDeployFailure("Remote deployment failed.",
+          addCleanupDiagnostic(interruptedDiagnostic, { status: 0 }, { remote: true }));
+        assert.match(interrupted, new RegExp(`Primary status: ${expectedPrimaryStatus}\\.`, "u"), scenario.name);
+        assert.match(interrupted, /Migrator log capture failed with status=127\./u, scenario.name);
+        assert.doesNotMatch(interrupted, /Migrator status:/u, scenario.name);
+      }
     }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
@@ -2076,7 +2094,7 @@ test("interrupted deploy summaries preserve every emitted marker combination", (
       "Remote deployment did not complete.",
       "Deployment result: interrupted.",
       "Remote phase: migrator.",
-      "Migrator status: 23.",
+      "Primary status: 23.",
       ...(combination.payload === "capture_failure" ? ["Migrator log capture failed with status=9."] : []),
       `Remote cleanup: initial staging cleanup ${combination.staging === "failed" ? "failed" : "confirmed"}; initial migrator log cleanup ${combination.migratorLog === "failed" ? "failed" : "confirmed"}.`,
       `Maintenance marker/guard is ${combination.maintenance}.`,
