@@ -1554,6 +1554,10 @@ test("prepared resume verifies the exact checkpoint before any resume side effec
   const run = (revision) => spawnSync(bashExecutable, ["-c", [
     "set -euo pipefail",
     "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "tmp=$(mktemp -d)",
+    "trap 'rm -rf -- \"$tmp\"' EXIT",
+    "maintenance_path=\"$tmp/.virki-maintenance\"",
+    ": > \"$maintenance_path\"",
     serverScript.slice(resumeStart, resumeEnd),
     "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
     `revision=${revision}`,
@@ -1590,6 +1594,37 @@ test("prepared resume verifies the exact checkpoint before any resume side effec
   assert.equal(dispatched.error, undefined, String(dispatched.error));
   assert.equal(dispatched.status, 0, dispatched.stderr);
   assert.equal(dispatched.stdout, "prepared-resume-dispatched\n");
+});
+
+test("prepared resume restores the pinned VERIFIED orphan before checkpoint confirmation", () => {
+  const resumeStart = serverScript.indexOf("resume_prepared_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart, "the pinned prepared resume entry point is missing");
+
+  const result = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "tmp=$(mktemp -d)",
+    "trap 'rm -rf -- \"$tmp\"' EXIT",
+    "maintenance_path=\"$tmp/.virki-maintenance\"",
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "migration_guard_phase=VERIFIED",
+    "migration_guard_revision=\"$revision\"",
+    serverScript.slice(resumeStart, resumeEnd),
+    "recover_interrupted_verified_resume() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$prepared_recovery_revision\" ]] || fail 'Orphaned unverified migration guard requires independent recovery.'; printf 'revision=%s\\n' \"$revision\" > \"$maintenance_path\"; printf 'maintenance-restored\\n'; }",
+    "assert_prepared_recovery_verified() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$prepared_recovery_revision\" && -f \"$maintenance_path\" && ! -L \"$maintenance_path\" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'; printf 'checkpoint-verified\\n'; }",
+    "resume_services() { printf 'services-resumed\\n'; }",
+    "resume_prepared_services",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /maintenance-restored[\s\S]*checkpoint-verified[\s\S]*services-resumed/u,
+    "a pinned VERIFIED orphan must restore maintenance before ordinary resume checks");
 });
 
 test("routed services start only after app checks, and failure cleanup preserves PostgreSQL", () => {

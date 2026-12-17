@@ -73,7 +73,7 @@
     "status:ports": "node scripts/production-remote.mjs ports",
     "logs:prod": "node scripts/production-remote.mjs logs",
     "backup:prod": "node scripts/production-remote.mjs backup-verify",
-    "health:prod": "node scripts/production-remote.mjs health",
+    "health:prod": "node scripts/production-remote.mjs health --expected",
     "health:local": "node scripts/health-local.mjs",
     "audit:recent": "node scripts/production-remote.mjs audit-recent",
     "audit:cleanup": "node scripts/production-remote.mjs audit-cleanup",

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   buildInteractiveRemoteSshArgs,
   buildRemoteSshArgs,
@@ -15,6 +17,7 @@ import { runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
 const preparedRecoveryRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const operatorConfig = {
   sshAlias: "test-production",
   host: "production.example.invalid",
@@ -61,6 +64,35 @@ test("health without its expected SHA fails before source inspection or prefligh
     preflight() { calls += 1; },
   }), (error) => error instanceof ProductionRevisionError && error.code === "ARGUMENT_INVALID");
   assert.equal(calls, 0, "health must not inspect production state or run SSH preflight without its approved revision");
+});
+
+test("health:prod forwards an explicit approved SHA before validating operator configuration", () => {
+  const npmExecutable = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "npm";
+  const npmArgs = process.platform === "win32"
+    ? ["/d", "/s", "/c", "npm.cmd run health:prod -- " + revision]
+    : ["run", "health:prod", "--", revision];
+  const result = spawnSync(
+    npmExecutable,
+    npmArgs,
+    {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        VIRKI_PRODUCTION_SSH_ALIAS: "",
+        VIRKI_PRODUCTION_HOST: "",
+        VIRKI_PRODUCTION_PORT: "",
+        VIRKI_PRODUCTION_ROOT: "",
+      },
+      timeout: 15_000,
+    },
+  );
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Private production operator configuration is missing or invalid\./u);
+  assert.doesNotMatch(result.stderr, /Production command arguments are invalid\./u,
+    "the npm entry point must pass the approved SHA into the guarded health command");
 });
 
 test("missing SSH status stays null diagnostically but exits unsuccessfully", () => {

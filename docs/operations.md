@@ -59,6 +59,8 @@ The deploy command creates a `git archive` from that exact commit with Git repla
 
 ## Useful commands
 
+`health:prod` requires the full 40-character SHA of the approved deployment. Set `APPROVED_REVISION` to that SHA before using the command.
+
 | Command | Purpose |
 |---|---|
 | `npm run preflight:prod` | Verify the native Linux target, stable SSH identity, pre-provisioned marker, remote private-file metadata, Docker/Compose, disk, `flock`, and report the deManage container-name count. |
@@ -75,7 +77,7 @@ The deploy command creates a `git archive` from that exact commit with Git repla
 | `npm run status:prod` | Show container status. |
 | `npm run revision:prod` | Verify application image revision labels. |
 | `npm run status:ports` | Verify application ports bind only to loopback. |
-| `npm run health:prod` | Check public and Hub health, portal OIDC discovery, and mode-specific ADMIN boundary: `access` rejects invalid Access JWT; `native` serves login but redirects anonymous ADMIN to Virki login. |
+| `npm run health:prod -- "$APPROVED_REVISION"` | Check public and Hub health, portal OIDC discovery, and mode-specific ADMIN boundary at the full approved revision SHA: `access` rejects invalid Access JWT; `native` serves login but redirects anonymous ADMIN to Virki login. |
 | `npm run logs:prod` | Return only sanitized log-line availability; log contents are withheld. |
 | `node scripts/production-remote.mjs start-tunnel` | Start the Cloudflare Tunnel connector after the routed applications are healthy. |
 | `node scripts/production-remote.mjs maintenance-on` | Stop public, Hub, OIDC, worker, and Tunnel services while leaving PostgreSQL and its persistent volume available. |
@@ -120,10 +122,10 @@ This repeats the rehearsal, reconciles the database roles, verifies account and 
 Service resume is a separate owner-authorized action after recovery has returned `VERIFIED`:
 
 ```sh
-node scripts/production-remote.mjs maintenance-off --revision "$RECOVERY_RELEASE_SHA"
+node scripts/production-remote.mjs maintenance-off-prepared --revision "$RECOVERY_RELEASE_SHA"
 ```
 
-This runs the normal verified-resume checks against that accepted staged release. It starts the application services for health checks while keeping the public Tunnel stopped; it clears the maintenance and `VERIFIED` guards and opens the Tunnel only after those checks pass. If recovery remains `PREPARED` or any state is uncertain, stop and keep maintenance active. Recovery regression coverage is run with `node --test scripts/production-prepared-recovery.test.mjs scripts/production-remote.test.mjs`.
+This runs the verified-resume checks through the incident-pinned action for that accepted staged release. It starts the application services for health checks while keeping the public Tunnel stopped; it clears the maintenance and `VERIFIED` guards and opens the Tunnel only after those checks pass. If recovery remains `PREPARED` or any state is uncertain, stop and keep maintenance active. Recovery regression coverage is run with `node --test scripts/production-prepared-recovery.test.mjs scripts/production-remote.test.mjs`.
 
 For a **local, opt-in PostgreSQL 18** adversarial migration-guard regression (not a production recovery tool), run on Linux or WSL with an owned, non-root PostgreSQL 18 user-space binary installation: `VIRKI_V01_PG_BIN_DIR=/absolute/path/to/postgresql/18/bin LD_LIBRARY_PATH=/absolute/path/to/required/pg/libs npm run test:production:migration:pg18`. The test creates its own mode-0700 cluster and private Unix socket, applies all ten committed migrations, executes the real `apply_production_migrations` and `resume_services` functions against four independently corrupted database fields, validates an independent `pg_dump`/`pg_restore`, and removes its own resources. Only Docker orchestration and remote health calls are simulated: no production host, Docker daemon, network listener, or external database is touched. The opt-in command **fails** if PostgreSQL 18 is unavailable. Ordinary unit tests report a **named skip** when the required physical lab is missing; hosted CI cannot claim this physical coverage without provisioning PostgreSQL 18 and explicitly running the opt-in command.
 

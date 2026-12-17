@@ -2451,6 +2451,9 @@ resume_services() {
 
 resume_prepared_services() {
   [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared resume revision does not match the pinned accepted release.'
+  if [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]]; then
+    recover_interrupted_verified_resume
+  fi
   assert_prepared_recovery_verified
   resume_services
 }
