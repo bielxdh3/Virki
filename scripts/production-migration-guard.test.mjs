@@ -189,7 +189,7 @@ test("migration prepares durability checkpoint before the first live database mu
   assert.ok(resume.indexOf('rm -- "$maintenance_path"') >= 0 && resume.indexOf('rm -- "$migration_guard_path"') > resume.indexOf('rm -- "$maintenance_path"'), "crashes during marker removal must leave the stronger integrity guard, not an unguarded maintenance flag");
   assert.ok(resume.indexOf("write_prepared_resume_pending") > 0 && resume.indexOf("write_prepared_resume_pending") < resume.indexOf('rm -- "$maintenance_path"'),
     "the pinned Tunnel retry marker must be durable before clearing maintenance");
-  const pinnedTunnelStart = resume.indexOf("compose up --detach cloudflared");
+  const pinnedTunnelStart = resume.indexOf("start_prepared_tunnel >/dev/null");
   const verifiedGuardRemoval = resume.indexOf('rm -- "$migration_guard_path"');
   assert.ok(pinnedTunnelStart > resume.indexOf('rm -- "$maintenance_path"') && pinnedTunnelStart < verifiedGuardRemoval,
     "the pinned path retains the VERIFIED guard until the Tunnel is confirmed");

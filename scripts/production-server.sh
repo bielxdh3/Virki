@@ -315,6 +315,25 @@ compose_with_override() {
   docker compose "${args[@]}" "$@"
 }
 
+prepared_tunnel_compose_override() {
+  printf '%s\n' \
+    'services:' \
+    '  cloudflared:' \
+    '    command: ["tunnel", "--metrics", "127.0.0.1:20241", "--no-autoupdate", "run"]'
+}
+
+start_prepared_tunnel() (
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" &&
+    "$source_dir" == "$release_dir/$prepared_recovery_revision" ]] ||
+    fail 'Prepared Tunnel start is restricted to the pinned accepted release.'
+  local override
+  override=$(mktemp "$temp_dir/.prepared-tunnel-compose.XXXXXXXX") || fail 'Prepared Tunnel Compose override could not be created.'
+  trap 'rm -f -- "$override"' EXIT
+  chmod 600 -- "$override" || fail 'Prepared Tunnel Compose override permissions could not be set.'
+  prepared_tunnel_compose_override > "$override" || fail 'Prepared Tunnel Compose override could not be written.'
+  compose_with_override "$override" up --detach cloudflared
+)
+
 assert_revisions() {
   local service container observed
   local -a services=("${application_services[@]}")
@@ -2264,7 +2283,7 @@ resume_prepared_tunnel_after_interruption() {
   assert_loopback_ports
   assert_production_mail_worker_ready
   assert_health
-  compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
+  start_prepared_tunnel >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
   assert_tunnel_connected
   if [[ "$guard_present" == true ]]; then
     rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
@@ -2673,7 +2692,7 @@ resume_services() {
     read_migration_guard
     [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
       "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
-    compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel start failed.'
+    start_prepared_tunnel >/dev/null || fail 'Pinned Cloudflare Tunnel start failed.'
     assert_tunnel_connected
     rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
     sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'

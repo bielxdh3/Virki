@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1919,6 +1919,12 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     sourceFunction("install_action_exit_trap"),
     sourceFunction("assert_tunnel_running"),
     ...(serverScript.includes("assert_tunnel_connected() {") ? [sourceFunction("assert_tunnel_connected")] : []),
+    sourceFunction("prepared_tunnel_compose_override"),
+    (() => {
+      const start = serverScript.indexOf("start_prepared_tunnel() (");
+      const end = start >= 0 ? serverScript.indexOf("\n)\n", start) : -1;
+      return start >= 0 && end > start ? serverScript.slice(start, end + 2) : "";
+    })(),
     sourceFunction("resume_prepared_tunnel_after_interruption"),
     sourceFunction("resume_prepared_services"),
   ].join("\n");
@@ -1933,12 +1939,14 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
   const backupHash = createHash("sha256").update(backupContents).digest("hex");
   const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
   const pendingPath = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
+  const tempDirectory = path.join(temporaryDirectory, ".deploy-tmp");
   const composePath = path.join(temporaryDirectory, "compose-events");
   const failureTracePath = path.join(temporaryDirectory, "failure-trace");
   const disconnectedTracePath = path.join(temporaryDirectory, "disconnected-trace");
   const retryTracePath = path.join(temporaryDirectory, "retry-trace");
   const applicationServices = ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker"];
   mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
+  mkdirSync(tempDirectory, { mode: 0o700 });
   writeFileSync(backupPath, backupContents, { mode: 0o600 });
   writeFileSync(guardPath, [
     "phase=VERIFIED", `revision=${targetRevision}`, `backup_name=${backupName}`, `backup_sha256=${backupHash}`,
@@ -1958,6 +1966,9 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
     "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
     "action=maintenance-off-prepared",
+    "release_dir=\"$root/releases\"",
+    "source_dir=\"$release_dir/$prepared_recovery_revision\"",
+    "temp_dir=\"$root/.deploy-tmp\"",
     "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
     "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
     "maintenance_path=\"$root/.virki-maintenance\"",
@@ -1975,6 +1986,14 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "    'up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker') for service in public-site hub oidc-issuer session-cleanup audit-maintenance email-worker; do printf 'running\\n' > \"$TEST_ROOT/$service.state\"; done ;;",
     "    'up --detach cloudflared') [[ \"$FAIL_TUNNEL_START\" != 1 ]] || return 1; printf 'running\\n' > \"$TEST_ROOT/cloudflared.state\" ;;",
     "  esac",
+    "}",
+    "compose_with_override() {",
+    "  local override=$1",
+    "  shift",
+    "  [[ \"$*\" == 'up --detach cloudflared' ]] || fail 'Prepared Compose override was used for the wrong action.'",
+    "  [[ \"$(cat -- \"$override\")\" == $'services:\\n  cloudflared:\\n    command: [\"tunnel\", \"--metrics\", \"127.0.0.1:20241\", \"--no-autoupdate\", \"run\"]' ]] || fail 'Prepared Tunnel Compose override did not pin loopback readiness.'",
+    "  printf 'compose-override-verified\\n' >> \"$TEST_TRACE\"",
+    "  compose \"$@\"",
     "}",
     "docker() {",
     "  case \"$1\" in",
@@ -2029,6 +2048,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains after Tunnel start failure");
     assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after Tunnel start failure");
     assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after Tunnel start failure");
 
     const disconnected = attempt(false, false, disconnectedTracePath);
     assert.equal(disconnected.error, undefined, String(disconnected.error));
@@ -2045,6 +2065,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains when Tunnel connection cannot be confirmed");
     assert.equal(existsSync(pendingPath), true, "the retry marker remains when Tunnel connection cannot be confirmed");
     assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after readiness failure");
     assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available for another retry");
 
     const retried = attempt(false, true, retryTracePath);
@@ -2058,6 +2079,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     const tunnelReadyCheck = retryTrace.indexOf("docker exec test-cloudflared cloudflared tunnel --metrics 127.0.0.1:20241 ready");
     assert.ok(appStart >= 0 && appStart < revisionsCheck && revisionsCheck < healthCheck && healthCheck < tunnelStart && tunnelStart < tunnelReadyCheck,
       retryTrace.join("\n"));
+    assert.ok(retryTrace.indexOf("compose-override-verified") < tunnelStart, retryTrace.join("\n"));
     assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "running\n");
     for (const service of applicationServices) {
       assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "running\n");
@@ -2065,6 +2087,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
     assert.equal(existsSync(guardPath), false, "the VERIFIED guard is removed only after Tunnel confirmation");
     assert.equal(existsSync(pendingPath), false, "the validated handoff marker remains until recovery completes");
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary prepared Compose override is removed after the Tunnel starts");
     assert.equal(readFileSync(backupPath, "utf8"), backupContents, "legitimate writes do not consume the original backup");
     assert.match(retried.stdout, /health-ok/u);
   } finally {
@@ -2078,11 +2101,19 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
     const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
     return start >= 0 && end > start ? serverScript.slice(start, end + 2) : "";
   };
+  const startPreparedTunnelStart = serverScript.indexOf("start_prepared_tunnel() (");
+  const startPreparedTunnelEnd = startPreparedTunnelStart >= 0
+    ? serverScript.indexOf("\n)\n", startPreparedTunnelStart)
+    : -1;
   const resume = sourceFunction("resume_prepared_services");
   const support = [
     sourceFunction("assert_prepared_resume_pending"),
     sourceFunction("write_prepared_resume_pending"),
     sourceFunction("clear_prepared_resume_pending"),
+    sourceFunction("prepared_tunnel_compose_override"),
+    startPreparedTunnelStart >= 0 && startPreparedTunnelEnd > startPreparedTunnelStart
+      ? serverScript.slice(startPreparedTunnelStart, startPreparedTunnelEnd + 2)
+      : "",
     sourceFunction("resume_prepared_tunnel_after_interruption"),
   ].filter(Boolean).join("\n");
   const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
@@ -2093,6 +2124,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
   const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-tunnel-retry-"));
   const pendingMarker = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
   const composeEvents = path.join(temporaryDirectory, "compose-events");
+  mkdirSync(path.join(temporaryDirectory, ".deploy-tmp"), { mode: 0o700 });
   try {
     const result = spawnSync(bashExecutable, ["-s"], {
       encoding: "utf8",
@@ -2100,10 +2132,13 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       input: [
       "set -euo pipefail",
       "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
-      "root=\"$TEST_ROOT\"",
+      "root=$(cd \"$TEST_ROOT\" && pwd -P)",
       "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
       "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
       "action=maintenance-off-prepared",
+      "release_dir=\"$root/releases\"",
+      "source_dir=\"$release_dir/$prepared_recovery_revision\"",
+      "temp_dir=\"$root/.deploy-tmp\"",
       "prepared_resume_pending_path=\"$TEST_PENDING_MARKER\"",
       "maintenance_path=\"$root/.virki-maintenance\"",
       "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
@@ -2114,6 +2149,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "sync() { :; }",
       "install_action_exit_trap() { printf 'cleanup-trap-installed\\n'; }",
       "compose() { printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"; }",
+      "compose_with_override() { local override=$1; shift; [[ \"$*\" == 'up --detach cloudflared' ]] || fail 'Prepared Compose override was used for the wrong action.'; [[ \"$(cat -- \"$override\")\" == $'services:\\n  cloudflared:\\n    command: [\"tunnel\", \"--metrics\", \"127.0.0.1:20241\", \"--no-autoupdate\", \"run\"]' ]] || fail 'Prepared Tunnel Compose override did not pin loopback readiness.'; compose \"$@\"; }",
       "assert_tunnel_stopped() { printf 'tunnel-stopped\\n'; }",
       "run_migration_status() { printf 'migration-status-ok\\n'; }",
       "verify_migration_schema() { printf 'schema-ok\\n'; }",
@@ -2151,6 +2187,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
     assert.ok(result.stdout.indexOf("tunnel-connected") < result.stdout.indexOf("resume-markers-cleared"), result.stdout);
     assert.match(result.stdout, /resume-markers-cleared/u);
     assert.equal(existsSync(pendingMarker), false, "the pending marker is removed only after Tunnel confirmation");
+    assert.deepEqual(readdirSync(path.join(temporaryDirectory, ".deploy-tmp")), [], "the temporary Compose override is removed after retry");
     assert.doesNotMatch(result.stdout, /orphan-recovery-called|ordinary resume path/u);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
@@ -2386,11 +2423,16 @@ test("routed services start only after app checks, and failure cleanup preserves
   const resumeRevision = resume.indexOf("assert_revisions", resumeAppStart);
   const resumePorts = resume.indexOf("assert_loopback_ports", resumeRevision);
   const resumeHealth = resume.indexOf("assert_health", resumePorts);
-  const resumeTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
-  const resumeTrapClear = resume.indexOf("trap - EXIT", resumeTunnel);
-  assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts && resumeTunnel > resumeHealth && resumeTrapClear > resumeTunnel);
-  assert.equal([...serverScript.matchAll(/compose up --detach cloudflared/g)].length, 6,
-    "every production Tunnel opening site must remain in this reviewed gate inventory");
+  const resumePreparedTunnel = resume.indexOf("start_prepared_tunnel >/dev/null", resumeHealth);
+  const resumeNormalTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
+  const resumeTrapClear = resume.indexOf("trap - EXIT", resumePreparedTunnel);
+  assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts &&
+    resumePreparedTunnel > resumeHealth && resumeTrapClear > resumePreparedTunnel && resumeNormalTunnel > resumeHealth,
+  "prepared and ordinary resumes must open the Tunnel only after their health checks");
+  assert.equal([...serverScript.matchAll(/compose up --detach cloudflared/g)].length, 4,
+    "ordinary Tunnel opening sites must remain in this reviewed gate inventory");
+  assert.equal([...serverScript.matchAll(/start_prepared_tunnel >\/dev\/null/g)].length, 2,
+    "both initial prepared resume and prepared retry must use the pinned Compose override");
   assert.match(resume, /install_action_exit_trap/u);
   const actionExitTrapStart = serverScript.indexOf("install_action_exit_trap() {");
   const actionExitTrapEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", actionExitTrapStart);
