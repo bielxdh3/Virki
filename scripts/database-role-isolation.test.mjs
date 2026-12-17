@@ -888,8 +888,8 @@ function runDedicatedIssuerOidcTest(runner, network, fixtureName, testRunId, fix
     "--label", "virki.role-test.kind=migration-runner",
     "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
     "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
-    "--env", "NODE_ENV", "--entrypoint", "npm", runner.image,
-    "run", "--silent", "test:issuer:dedicated-role-oidc"
+    "--env", "NODE_ENV", "--entrypoint", "node", runner.image,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs"
   ], "exercise Interaction and authorization-code writes with virki_issuer", {
     allowFailure: true,
     env: {
