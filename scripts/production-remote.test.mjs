@@ -408,6 +408,37 @@ test("only the pinned prepared mode can target the incident release", () => {
   assert.equal(calls, 0, "an ordinary resume override must fail before source checks or SSH");
 });
 
+test("the runbook prepared resume command is accepted by the CLI before operator configuration checks", () => {
+  const operations = readFileSync(new URL("../docs/operations.md", import.meta.url), "utf8");
+  const documentedCommand = operations.match(
+    /node scripts\/production-remote\.mjs (maintenance-off(?:-prepared)?) --revision "\$RECOVERY_RELEASE_SHA"/u,
+  );
+  assert.ok(documentedCommand, "the recovery runbook must show its revision target command");
+
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./production-remote.mjs", import.meta.url)), documentedCommand[1], "--revision", preparedRecoveryRevision],
+    {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        VIRKI_PRODUCTION_SSH_ALIAS: "",
+        VIRKI_PRODUCTION_HOST: "",
+        VIRKI_PRODUCTION_PORT: "",
+        VIRKI_PRODUCTION_ROOT: "",
+      },
+      timeout: 5_000,
+    },
+  );
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Private production operator configuration is missing or invalid\./u);
+  assert.doesNotMatch(result.stderr, /Production command arguments are invalid\./u,
+    "the documented command must pass CLI parsing before any production preflight");
+});
+
 test("an unverified CI result fails before contacting the production host", async () => {
   let preflightCalls = 0;
   const result = await runRemoteProductionCommand(["restart"], {
