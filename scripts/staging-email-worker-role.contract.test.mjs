@@ -141,6 +141,8 @@ test("postmigration SQL is atomic and limits worker to mail data instead of iden
 });
 
 test("isolated recovery provisions the worker while disabled service-role credentials stay optional", () => {
+  const normalizedRunbook = runbook.replace(/\s+/gu, " ");
+  const normalizedInventory = inventory.replace(/\s+/gu, " ");
   assert.ok(role.includes("service_role_password_count"),
     "the worker initializer must distinguish an omitted disabled trio from partial configuration");
   assert.ok(role.includes("${VIRKI_HUB_DB_PASSWORD:-}"));
@@ -166,15 +168,15 @@ test("isolated recovery provisions the worker while disabled service-role creden
   assert.equal(override.includes("$" + "{DATABASE_URL"), false,
     "staging worker provisioning cannot fall back to the Hub runtime or bootstrap URL");
   assert.ok(docs.includes("optional only as one complete trio"));
-  assert.ok(runbook.includes("checks their login state before provisioning"));
-  assert.ok(runbook.includes("Worker provisioning always requires its own password, verifier, and"));
+  assert.ok(normalizedRunbook.includes("checks the service-role state before provisioning"));
+  assert.ok(normalizedRunbook.includes("Worker provisioning always requires its own password, verifier, and"));
   assert.ok(runbook.includes("VIRKI_HUB_DB_PASSWORD=${VIRKI_HUB_DB_PASSWORD:-}"));
   assert.ok(runbook.includes("VIRKI_ISSUER_DB_PASSWORD=${VIRKI_ISSUER_DB_PASSWORD:-}"));
   assert.ok(runbook.includes("VIRKI_SESSION_CLEANUP_DB_PASSWORD=${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}"));
   assert.ok(runbook.includes("export VIRKI_HUB_DB_PASSWORD VIRKI_ISSUER_DB_PASSWORD VIRKI_SESSION_CLEANUP_DB_PASSWORD"));
   assert.ok(runbook.includes("sh infra/postgres-init/10-virki-database-roles.sh"));
   assert.ok(runbook.includes("sh infra/postgres-init/11-virki-email-worker-role.sh"));
-  assert.ok(inventory.includes("script 11 verifies none can log in before provisioning `virki_email_worker`"));
+  assert.ok(normalizedInventory.includes("Script 11 verifies the service logins remain disabled before provisioning `virki_email_worker`"));
 });
 
 test("disposable SQL proof is opt-in, network-none and cleans verified owned Docker identity", () => {

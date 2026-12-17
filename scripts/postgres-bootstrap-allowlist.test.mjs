@@ -45,6 +45,35 @@ test("PostgreSQL role bootstrap never waits for an interactive password prompt",
   }
 });
 
+test("omitted service passwords are rejected before changing any active source login", () => {
+  const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
+  const inventory = readFileSync(path.join(root, "docs/database-privilege-transition.md"), "utf8");
+  const runbook = readFileSync(path.join(root, "docs/security/pr118-staging-operator-runbook-20261114.md"), "utf8");
+  const preflight = bootstrap.indexOf("WHEN :'dedicated_roles_configured' = 'false'");
+  const firstRoleCreation = bootstrap.indexOf("SELECT format('CREATE ROLE");
+  const firstRoleAlter = bootstrap.indexOf("SELECT format('ALTER ROLE");
+  assert.ok(preflight >= 0, "the role bootstrap must check the source service-login state when the password trio is omitted");
+  assert.ok(firstRoleCreation > preflight && firstRoleAlter > preflight,
+    "the source service-login check must run before creating or altering any cluster role");
+  assert.match(bootstrap, /\\getenv dedicated_roles_configured VIRKI_DEDICATED_DB_ROLES/u);
+  const check = bootstrap.slice(preflight, firstRoleCreation);
+  assert.match(check, /dedicated_roles_configured/u);
+  assert.match(check, /rolcanlogin/u, "an enabled source login must block omission of its credentials");
+  for (const role of ["virki_hub", "virki_issuer", "virki_session_cleanup"]) {
+    assert.ok(check.includes(role), `the preflight must check the cluster-wide ${role} login`);
+  }
+  assert.match(check,
+    /Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN/u,
+    "the refusal must identify the required disabled-role precondition");
+  for (const [name, document] of [["operator inventory", inventory], ["staging runbook", runbook]]) {
+    const normalized = document.replace(/\s+/gu, " ");
+    assert.ok(normalized.includes("all three cluster logins are already `NOLOGIN`"),
+      `${name} must require all three source logins to be disabled before omitting credentials`);
+    assert.ok(normalized.includes("before creating or altering any role"),
+      `${name} must describe the fail-closed check before cluster role changes`);
+  }
+});
+
 test("PostgreSQL role bootstrap clears ambient libpq overrides and selects a fixed local transport", () => {
   const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
   const workerBootstrap = readFileSync(path.join(root, "infra/postgres-init/11-virki-email-worker-role.sh"), "utf8");

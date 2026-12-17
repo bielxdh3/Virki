@@ -138,13 +138,16 @@ the audit-maintenance credential and worker verifier before local provisioning.
 
 The isolated recovery may omit `VIRKI_HUB_DB_PASSWORD`,
 `VIRKI_ISSUER_DB_PASSWORD`, and `VIRKI_SESSION_CLEANUP_DB_PASSWORD` only as a
-complete trio when those database logins remain disabled. The role initializer
-sets those roles to `NOLOGIN` without the trio, and the worker initializer
-checks their login state before provisioning. If the staging inventory enables
-any of them, supply all three distinct credentials through the same protected
-secret manager; a partial set or an active login without the credentials is a
-block. Worker provisioning always requires its own password, verifier, and
-database URL and never falls back to `virki_runtime` or `virki_bootstrap`.
+complete trio when all three cluster logins are already `NOLOGIN`.
+Role names are cluster-wide, so script 10 checks the live login state before
+creating or altering any role and refuses without changing roles if any of
+these source logins is active. Do not rely on the initializer to disable an
+active source login. If the staging inventory enables any of them, supply all
+three distinct credentials through the same protected secret manager; a
+partial set or an active login without the credentials is a block. The worker
+initializer checks the service-role state before provisioning. Worker
+provisioning always requires its own password, verifier, and database URL and
+never falls back to `virki_runtime` or `virki_bootstrap`.
 
 The operator must also provide the signed inventory's exact database server
 hostname, resolved server address, port and database name as

@@ -157,6 +157,7 @@ psql --no-psqlrc --no-password --host="$PGHOST" --port="$PGPORT" \
 \getenv audit_pwd VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
 \getenv audit_retention_days AUDIT_LOG_RETENTION_DAYS
 \getenv migrator_createdb VIRKI_LOCAL_MIGRATOR_CREATEDB
+\getenv dedicated_roles_configured VIRKI_DEDICATED_DB_ROLES
 
 SELECT CASE
   WHEN :'role_init_transport' = 'local' THEN
@@ -169,6 +170,23 @@ END AS role_init_connection_valid
 \if :role_init_connection_valid
 \else
   \echo 'Database role provisioning connection transport is invalid.'
+  \quit 1
+\endif
+
+-- Role names are cluster-wide. Do not disable a source service login just
+-- because the dedicated password trio was omitted for an isolated restore.
+SELECT CASE
+  WHEN :'dedicated_roles_configured' = 'false' AND EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+      AND rolcanlogin
+  ) THEN 'true'
+  ELSE 'false'
+END AS omitted_service_passwords_with_active_roles
+\gset
+\if :omitted_service_passwords_with_active_roles
+  \echo 'Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN.'
   \quit 1
 \endif
 

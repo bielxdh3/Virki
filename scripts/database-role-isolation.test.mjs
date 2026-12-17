@@ -31,6 +31,7 @@ const guardedDocker = new OwnedRoleDocker({ runId: testRunId, cwd: repositoryRoo
 
 let migrationRunner;
 let failure;
+let omittedServiceRolePreconditionResult;
 try {
   guardedDocker.ensurePostgresImage();
   migrationRunner = buildMigrationRunner(testRunId);
@@ -56,6 +57,20 @@ try {
 } catch (cleanupError) {
   failure = failure ? new AggregateError([failure, cleanupError],
     "Role fixture failure; immutable owner reconciliation evidence retained.") : cleanupError;
+}
+if (!failure) {
+  assert.ok(omittedServiceRolePreconditionResult, "The populated-volume regression must exercise the omitted service-role password case.");
+  assert.notEqual(omittedServiceRolePreconditionResult.status, 0,
+    "The role initializer must reject omitted service passwords while the source logins are enabled.");
+  assert.match(omittedServiceRolePreconditionResult.output,
+    /Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN/u,
+    "The rejected configuration must explain that all source service logins must already be disabled.");
+  assert.equal(omittedServiceRolePreconditionResult.rolesRemainActive, true,
+    "Rejecting omitted passwords must leave every existing service login and password configured.");
+  assert.deepEqual(omittedServiceRolePreconditionResult.credentialsAuthenticate, [true, true, true],
+    "Each original service credential must continue authenticating after the precondition failure.");
+  assert.equal(omittedServiceRolePreconditionResult.fixtureRestored, true,
+    "The disposable fixture must be restored before the remaining role assertions run.");
 }
 if (failure) throw failure;
 console.log("PASS: fresh, interrupted-init, populated-volume, and local Compose PostgreSQL role separation");
@@ -372,6 +387,45 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     ]) {
       assert.equal(runPsql(name, role, password, "SELECT current_user;", `verify ${role} password authentication`).trim(), role,
         `The ${role} credential must authenticate only as its dedicated PostgreSQL role.`);
+    }
+    if (kind === "populated") {
+      const omittedServicePasswords = docker([
+        "exec", ...serviceRoleEnvArgs,
+        name,
+        "sh", roleSetupContainerPath
+      ], "reject omitted service passwords while source logins are enabled", {
+        allowFailure: true,
+        env: {
+          ...fixtureSecrets,
+          VIRKI_HUB_DB_PASSWORD: "",
+          VIRKI_ISSUER_DB_PASSWORD: "",
+          VIRKI_SESSION_CLEANUP_DB_PASSWORD: ""
+        }
+      });
+      const activeServiceRoles = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 3 AND bool_and(rolcanlogin AND rolpassword IS NOT NULL)
+        FROM pg_authid
+        WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup');`,
+      "inspect source service logins after omitted-password preflight").trim() === "t";
+      const serviceCredentialResults = [];
+      for (const [role, password] of [
+        ["virki_hub", hubPassword], ["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]
+      ]) {
+        const authentication = runPsql(name, role, password, "SELECT current_user;",
+          `verify ${role} credential after omitted-password preflight`, { allowFailure: true });
+        serviceCredentialResults.push(authentication.status === 0 && authentication.stdout.trim() === role);
+      }
+      const restoreFixture = docker([
+        "exec", ...serviceRoleEnvArgs,
+        name,
+        "sh", roleSetupContainerPath
+      ], "restore populated role fixture after omitted-password check", { env: fixtureSecrets });
+      omittedServiceRolePreconditionResult = {
+        status: omittedServicePasswords.status,
+        output: `${omittedServicePasswords.stdout ?? ""}\n${omittedServicePasswords.stderr ?? ""}`,
+        rolesRemainActive: activeServiceRoles,
+        credentialsAuthenticate: serviceCredentialResults,
+        fixtureRestored: restoreFixture.status === 0
+      };
     }
     for (const [service, role, password] of [
       ["hub", "virki_hub", hubPassword],
