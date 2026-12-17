@@ -28,8 +28,18 @@ function snapshotSql(phase) {
   return child.stdout;
 }
 
-function sql(statement) {
-  const child = docker(["exec", "-i", container, "psql", "--no-psqlrc", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "postgres"], statement);
+function firstInstallRecoverySql() {
+  const start = script.indexOf("verify_empty_first_install_recovery_database() {");
+  const end = script.indexOf("\nverify_first_install_recovery_has_no_application_rows() {", start);
+  assert.ok(start >= 0 && end > start, "production first-install recovery verifier must exist");
+  const recovery = script.slice(start, end);
+  const match = recovery.match(/sql=\$\(cat <<'SQL'\n([\s\S]*?)\nSQL\n {2}\)/u);
+  assert.ok(match, "production first-install recovery SQL must exist");
+  return match[1];
+}
+
+function sql(statement, database = "postgres") {
+  const child = docker(["exec", "-i", container, "psql", "--no-psqlrc", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "postgres", "-d", database], statement);
   assert.equal(child.status, 0, child.stderr);
   return child.stdout.trim();
 }
@@ -43,6 +53,31 @@ const prefixes = [
   "recovery-new-mail:",
 ];
 
+test("partial first-install recovery accepts bootstrap roles without AuditLog and rejects unknown roles", { timeout: 600_000 }, async (context) => {
+  const recoverySql = firstInstallRecoverySql();
+  if (!dockerAvailable) {
+    context.skip("needs a Linux Docker engine");
+    return;
+  }
+  context.after(() => docker(["rm", "--force", "--volumes", container]));
+  const started = docker(["run", "--detach", "--name", container, "--network", "none", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", image]);
+  assert.equal(started.status, 0, started.stderr);
+  const deadline = Date.now() + 240_000;
+  while (docker(["exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]).status !== 0) {
+    assert.ok(Date.now() < deadline, "PostgreSQL did not become ready");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+
+  sql("CREATE ROLE virki_bootstrap WITH SUPERUSER CREATEDB CREATEROLE; CREATE ROLE virki_runtime; CREATE ROLE virki_migrator; CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_hub; CREATE ROLE virki_issuer; CREATE ROLE virki_session_cleanup;");
+  sql("CREATE DATABASE virki;");
+  assert.equal(sql("SELECT to_regclass('public.\"AuditLog\"') IS NULL;", "virki"), "t");
+  assert.equal(sql("SELECT to_regprocedure('virki_security.enforce_audit_log_timestamp()') IS NULL;", "virki"), "t");
+  assert.equal(sql(recoverySql, "virki"), "empty-partial");
+
+  sql("CREATE ROLE virki_unexpected;");
+  assert.equal(sql(recoverySql, "virki"), "unexpected-state");
+});
+
 test("outbox fingerprint survives the committed key rewrites and still detects tampering", {
   skip: dockerAvailable ? false : "needs a Linux Docker engine",
   timeout: 600_000,
@@ -55,7 +90,7 @@ test("outbox fingerprint survives the committed key rewrites and still detects t
     assert.ok(Date.now() < deadline, "PostgreSQL did not become ready");
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  sql("CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_migrator; CREATE ROLE virki_runtime;");
+  sql("CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_migrator; CREATE ROLE virki_runtime; CREATE ROLE virki_hub NOLOGIN; CREATE ROLE virki_issuer NOLOGIN; CREATE ROLE virki_session_cleanup NOLOGIN;");
 
   const migrations = readdirSync(migrationsRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
   const apply = (names) => names.forEach((name) => sql(readFileSync(`${migrationsRoot}${name}/migration.sql`, "utf8")));

@@ -24,6 +24,7 @@ const linuxCI = {
 
 function mockGuard({ late = false, foreign = false, renamed = false, linux = false } = {}) {
   const calls = [];
+  const invocations = [];
   const evidence = [];
   const invoke = (cli, argv, options) => {
     assert.equal(cli, linux ? LINUX_CI_DOCKER : "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe");
@@ -32,6 +33,7 @@ function mockGuard({ late = false, foreign = false, renamed = false, linux = fal
     assert.equal(Object.hasOwn(options.env, "DOCKER_HOST"), false);
     const args = argv.slice(2);
     calls.push(args);
+    invocations.push({ args, env: options.env });
     if (args[0] === "info") return { status: 0, stdout: JSON.stringify({
       OSType: "linux", OperatingSystem: linux ? "Ubuntu" : "Docker Desktop",
       Name: linux ? "ci-host" : "desktop", ID: "LOCALENGINE1234",
@@ -69,7 +71,7 @@ function mockGuard({ late = false, foreign = false, renamed = false, linux = fal
     linuxProbe: () => ({ dev: 1, ino: 2, hostname: "ci-host" }),
     invoke, journal: (operation, request) => evidence.push({ operation, request }),
   });
-  return { guard, calls, evidence };
+  return { guard, calls, invocations, evidence };
 }
 
 function networkCreate() {
@@ -93,6 +95,9 @@ function postgresCreate() {
     "--env", "POSTGRES_USER=virki_bootstrap",
     "--env=POSTGRES_PASSWORD",
     "--env=VIRKI_RUNTIME_DB_PASSWORD",
+    "--env=VIRKI_HUB_DB_PASSWORD",
+    "--env=VIRKI_ISSUER_DB_PASSWORD",
+    "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD",
     "--env=VIRKI_MIGRATOR_DB_PASSWORD",
     "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
     "--env=AUDIT_LOG_RETENTION_DAYS",
@@ -182,6 +187,15 @@ test("controlled runtime DDL denial uses exactly the reviewed psql invocation", 
   const fake = mockGuard();
   fake.guard.call(networkCreate());
   fake.guard.call(postgresCreate());
+  for (const role of ["virki_hub", "virki_issuer", "virki_session_cleanup"]) {
+    const connectionProbe = ["exec", "--env=PGPASSWORD", name, "psql", "--no-psqlrc",
+      "--host", "127.0.0.1", "--username", role, "--dbname", "virki_roles_test",
+      "--set", "ON_ERROR_STOP=1", "--tuples-only", "--no-align", "--command", "SELECT current_user;"];
+    const execCallsBefore = fake.calls.filter(([operation]) => operation === "exec").length;
+    assert.equal(fake.guard.call(connectionProbe).status, 1);
+    assert.equal(fake.calls.filter(([operation]) => operation === "exec").length, execCallsBefore + 1,
+      `the reviewed fixture must allow a credential probe for ${role}`);
+  }
   const probe = ["exec", "--env=PGPASSWORD", name, "psql", "--no-psqlrc",
     "--host", "127.0.0.1", "--username", "virki_runtime", "--dbname",
     "virki_roles_test", "--set", "ON_ERROR_STOP=1", "--command",
@@ -590,5 +604,65 @@ test("pins allowed migrator command to the verified image digest rather than mut
   assert.ok(sent.includes(digest));
   assert.equal(sent.includes(tag), false);
   assert.equal(fake.guard.ownedContainersForFixture(fixture).length, 1);
+
+  const healthcheckName = `${fixture}-migrate-${"2".repeat(12)}`;
+  const healthcheckArgs = [
+    "run", "--name", healthcheckName, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${runId}`,
+    "--label", `virki.role-test.fixture=${fixture}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--entrypoint", "node", tag,
+    "--import", "tsx", "/app/packages/database/src/session-role-healthcheck.ts", "hub",
+  ];
+  assert.equal(fake.guard.call(healthcheckArgs, { env: { DATABASE_URL: "opaque" } }).status, 0);
+  assert.throws(() => fake.guard.call([...healthcheckArgs.slice(0, -1), "audit-maintenance"],
+    { env: { DATABASE_URL: "opaque" } }), /unreviewed Docker arguments/u);
   assert.throws(() => fake.guard.call([...args, "--privileged"]), /unreviewed Docker arguments/u);
+});
+
+test("RED→GREEN: permits only the dedicated issuer OIDC regression in the owned role fixture", () => {
+  const fake = mockGuard();
+  fake.guard.call(networkCreate());
+  const tag = `virki-role-test-migrator:${runId}`;
+  fake.guard.image = { id: `sha256:${"c".repeat(64)}` };
+  fake.guard.imageTag = tag;
+  const name = `${fixture}-migrate-${"3".repeat(12)}`;
+  const args = [
+    "run", "--name", name, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${runId}`,
+    "--label", `virki.role-test.fixture=${fixture}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
+    "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
+    "--env", "NODE_ENV", "--entrypoint", "node", tag,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs"
+  ];
+  const env = {
+    DATABASE_URL: "disposable-runtime-url",
+    VIRKI_ISSUER_TEST_DATABASE_URL: "disposable-issuer-url",
+    VIRKI_CORE_TEST_DATABASE_CONFIRM: "disposable",
+    VIRKI_OIDC_ADAPTER_KEY: "synthetic-adapter-key",
+    NODE_ENV: "test"
+  };
+
+  const result = fake.guard.call(args, { env });
+  assert.equal(result.status, 0, "the reviewed environment must reach a successful Docker subprocess");
+  const invocation = fake.invocations.find(({ args: actual }) => actual[0] === "run");
+  assert.ok(invocation, "the dedicated regression must invoke Docker run");
+  for (const [key, value] of Object.entries(env)) {
+    assert.equal(invocation.env[key], value, `${key} must reach the isolated runner`);
+  }
+  assert.equal(fake.guard.ownedContainersForFixture(fixture).length, 1,
+    "the dedicated issuer regression must register its owned fixture runner");
+  assert.ok(fake.calls.some((entry) => entry[0] === "inspect" && entry.at(-1) === name),
+    "the dedicated issuer runner identity must be inspected after creation");
+
+  const before = fake.calls.length;
+  assert.throws(() => fake.guard.call([...args, "--privileged"], { env }), /unreviewed Docker arguments/u);
+  const wrongTest = [...args];
+  wrongTest[wrongTest.length - 1] = "/app/scripts/other.test.mjs";
+  assert.throws(() => fake.guard.call(wrongTest, { env }), /unreviewed Docker arguments/u);
+  assert.equal(fake.calls.length, before, "unsafe variants must be refused before daemon contact");
 });

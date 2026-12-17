@@ -96,8 +96,9 @@ for (const model of ["Interaction", "AccessToken"] as const) {
         assert.fail(`The ${model} writer finished before entering its transaction; expected it to wait for the deletion lock. ${describeWriteOutcome(started.outcome)}`);
       }
 
+      const queryFragment = model === "Interaction" ? "lock_oidc_interaction_connection" : "lock_oidc_authorization";
       const waitResult = await Promise.race([
-        waitForBlockedPostgresQuery(started.pid, deletionPid, '"ProjectConnection"').then(() => ({ kind: "blocked" as const })),
+        waitForBlockedPostgresQuery(started.pid, deletionPid, queryFragment).then(() => ({ kind: "blocked" as const })),
         write.then((outcome) => ({ kind: "finished" as const, outcome }))
       ]);
       if (waitResult.kind !== "blocked") {

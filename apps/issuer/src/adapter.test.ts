@@ -51,7 +51,7 @@ test("pending Interaction indexes nested client and authenticated session withou
       [hashOidcIdentifier("client"), hashOidcIdentifier("result-user")]
     ]);
     assert.deepEqual(calls.map(({ kind }) => kind), ["connection-lock", "upsert", "connection-lock", "upsert", "connection-lock", "upsert"]);
-    assert.match(calls[0].sql ?? "", /FROM "ProjectConnection"[\s\S]*"clientId" = \?[\s\S]*"enabled" = TRUE[\s\S]*FOR UPDATE/u);
+    assert.match(calls[0].sql ?? "", /FROM virki_security\.lock_oidc_interaction_connection\(\?\)/u);
     assert.deepEqual(calls[0].values, ["client"]);
   } finally {
     if (previous === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
@@ -223,10 +223,7 @@ test("grant-bound OIDC artifacts lock and recheck active account, connection, an
 
     assert.deepEqual(calls.map(({ kind }) => kind), ["lock", "lock", "upsert"]);
     const authorizationSql = calls[0].sql ?? "";
-    assert.match(authorizationSql, /WITH connection_record AS MATERIALIZED \([\s\S]*FROM "ProjectConnection"[\s\S]*"enabled" = TRUE[\s\S]*FOR UPDATE\s*\)/u);
-    assert.match(authorizationSql, /grant_record\."revokedAt" IS NULL[\s\S]*account_record\."role" = 'USER'[\s\S]*account_record\."isActive" = TRUE[\s\S]*account_record\."accountStatus" = 'ACTIVE'[\s\S]*FOR UPDATE OF grant_record, account_record/u);
-    assert.ok(authorizationSql.indexOf("FOR UPDATE") < authorizationSql.indexOf("FOR UPDATE OF grant_record, account_record"), "the connection row lock must be acquired before grant and account locks");
-    assert.match(authorizationSql, /connection_record\."redirectUris" AS "redirectUris"/u);
+    assert.match(authorizationSql, /SELECT grant_id AS id, redirect_uris AS "redirectUris"[\s\S]*FROM virki_security\.lock_oidc_authorization\(\?, \?\)/u);
     assert.deepEqual(calls[0].values, ["client-id", "user-id"]);
     assert.match(calls[1].sql ?? "", /FROM "OidcArtifact"[\s\S]*"model" = 'Grant'[\s\S]*FOR UPDATE/u);
   } finally {
@@ -340,9 +337,7 @@ test("OIDC provider Grant records recheck active project access before persisten
     await new PrismaOidcAdapter("Grant", database as never).upsert("provider-grant-id", { accountId: "user-id", clientId: "client-id" } as never, 300);
     assert.deepEqual(calls.map(({ kind }) => kind), ["lock", "upsert"]);
     const authorizationSql = calls[0].sql ?? "";
-    assert.match(authorizationSql, /WITH connection_record AS MATERIALIZED \([\s\S]*FROM "ProjectConnection"[\s\S]*"enabled" = TRUE[\s\S]*FOR UPDATE\s*\)/u);
-    assert.match(authorizationSql, /grant_record\."revokedAt" IS NULL[\s\S]*account_record\."role" = 'USER'[\s\S]*account_record\."isActive" = TRUE[\s\S]*account_record\."accountStatus" = 'ACTIVE'[\s\S]*FOR UPDATE OF grant_record, account_record/u);
-    assert.ok(authorizationSql.indexOf("FOR UPDATE") < authorizationSql.indexOf("FOR UPDATE OF grant_record, account_record"), "the connection row lock must be acquired before grant and account locks");
+    assert.match(authorizationSql, /FROM virki_security\.lock_oidc_authorization\(\?, \?\)/u);
     assert.deepEqual(calls[0].values, ["client-id", "user-id"]);
     assert.equal((calls[1].args as { create: { grantHash: string | null } }).create.grantHash, null);
   } finally {

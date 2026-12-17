@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -411,6 +411,25 @@ test("first-install recovery recognizes the extension provisioned before Prisma 
   assert.match(recovery, /WHEN NOT EXISTS \([\s\S]*?namespace\.nspname = 'public'[\s\S]*?THEN 'empty-partial'/u);
 });
 
+test("first-install recovery allowlists every role created by the initial bootstrap", () => {
+  const roleInitializer = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
+  const rolesStart = roleInitializer.indexOf("-- Disable every application login before schema preflight");
+  const rolesEnd = roleInitializer.indexOf("\\gexec", rolesStart);
+  const bootstrapRolesBlock = roleInitializer.slice(rolesStart, rolesEnd);
+  const bootstrapRoleNames = [...bootstrapRolesBlock.matchAll(/^\s+\('([^']+)'\)/gmu)].map((match) => match[1]);
+  const recoveryStart = serverScript.indexOf("verify_empty_first_install_recovery_database() {");
+  const recoveryEnd = serverScript.indexOf("\nverify_first_install_recovery_has_no_application_rows() {", recoveryStart);
+  const recovery = serverScript.slice(recoveryStart, recoveryEnd);
+  const allowlist = recovery.match(/rolname NOT IN \(([^)]*)\)/u)?.[1];
+
+  assert.ok(bootstrapRolesBlock.length > 0, "the initial application-role block must exist");
+  assert.ok(bootstrapRoleNames.length > 0, "the initial application-role block must create roles");
+  assert.ok(allowlist, "first-install recovery must keep an explicit role allowlist");
+  for (const roleName of bootstrapRoleNames) {
+    assert.ok(allowlist.includes(`'${roleName}'`), `first-install recovery must allow the bootstrap role ${roleName}`);
+  }
+});
+
 test("audit maintenance is restricted to the protected cleanup function and configured policy", () => {
   const roleInitializer = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
   const migration = readFileSync(new URL("../packages/database/prisma/migrations/20261019120000_runtime_audit_write_boundary/migration.sql", import.meta.url), "utf8");
@@ -510,8 +529,9 @@ test("partial first-install recovery is typed, exact-resource-only, and checkpoi
   assert.match(databaseGuard, /current_database\(\) <> 'virki'[\s\S]*?datname NOT IN[\s\S]*?migrated-candidate/u);
   assert.match(serverScript, /has_column_privilege[\s\S]*?createdAt[\s\S]*?virki_audit_log_created_at_guard[\s\S]*?timestamp_policy/u);
   assert.match(serverScript, /runtime_test\.rolname = 'virki_runtime_test'[\s\S]*?has_function_privilege\(runtime_test\.oid/u);
-  assert.match(databaseGuard, /routine\.proname NOT IN \('delete_expired_audit_logs', 'enforce_audit_log_timestamp'\)[\s\S]*?routine\.prosecdef OR pg_get_function_result\(routine\.oid\) IS DISTINCT FROM 'trigger'[\s\S]*?CASE WHEN to_regclass\('public\."AuditLog"'\) IS NULL THEN 0 ELSE 2 END/u);
-  assert.match(databaseGuard, /virki_audit_log_created_at_guard[\s\S]*?tgfoid = 'virki_security\.enforce_audit_log_timestamp\(\)'::regprocedure/u);
+  assert.match(databaseGuard, /routine\.proname NOT IN \('delete_expired_audit_logs', 'enforce_audit_log_timestamp', 'lock_oidc_interaction_connection', 'lock_oidc_authorization'\)[\s\S]*?routine\.prosecdef OR pg_get_function_result\(routine\.oid\) IS DISTINCT FROM 'trigger'[\s\S]*?CASE WHEN to_regclass\('public\."AuditLog"'\) IS NULL THEN 0 ELSE 4 END/u);
+  assert.match(serverScript, /oidc_lock_policy[\s\S]*?lock_oidc_interaction_connection[\s\S]*?lock_oidc_authorization[\s\S]*?has_any_column_privilege\('virki_issuer'/u);
+  assert.match(databaseGuard, /virki_audit_log_created_at_guard[\s\S]*?tgfoid = to_regprocedure\('virki_security\.enforce_audit_log_timestamp\(\)'\)/u);
   assert.match(recovery, /elif \[\[ "\$recovery_database_state" == migrated-candidate \]\]; then[\s\S]*?assert_backup_verified[\s\S]*?Recovery found migrations applied before the prior checkpoint/u);
   assert.match(recovery, /apply_first_install_database_roles[\s\S]*?verify_migrator_tcp_authentication[\s\S]*?if \[\[ "\$recovery_database_state" == empty-partial \]\]; then[\s\S]*?compose --profile migration run/u);
   assert.match(recovery, /verify_empty_first_install_recovery_database[\s\S]*?report_first_install_migrator_pre_reconcile_state[\s\S]*?apply_first_install_database_roles/u);
@@ -1011,6 +1031,207 @@ assert_production_mail_worker_ready
   assert.doesNotMatch(stage, /assert_production_mail_worker_ready/u, "private staging must keep the email worker stopped");
 });
 
+test("production health uses GNU timeout across the Docker process boundary and blocks legacy database roles", {
+  skip: process.platform !== "linux" ? "Requires Linux and GNU coreutils timeout." : false,
+}, async (t) => {
+  const gnuTimeoutExecutable = ["gnutimeout", "timeout"].find((command) => {
+    const version = spawnSync(command, ["--version"], { encoding: "utf8" });
+    return version.status === 0 && /GNU coreutils/u.test(version.stdout);
+  });
+  assert.ok(gnuTimeoutExecutable, "the regression must exercise the real GNU timeout executable");
+  const gnuTimeoutPath = (process.env.PATH ?? "/usr/bin:/bin")
+    .split(path.delimiter)
+    .map((directory) => path.join(directory, gnuTimeoutExecutable))
+    .find(existsSync);
+  assert.ok(gnuTimeoutPath, `GNU timeout ${gnuTimeoutExecutable} must resolve from PATH`);
+
+  const shellFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    assert.ok(start >= 0, `production-server.sh must define ${name}()`);
+    const end = serverScript.indexOf("\n}\n", start);
+    assert.ok(end > start, `production-server.sh must close ${name}()`);
+    return serverScript.slice(start, end + 2);
+  };
+  const fixture = String.raw`set -euo pipefail
+root="$STUB_ROOT"
+source_dir="$STUB_ROOT"
+fail() { printf 'DENIED:%s\n' "$1" >&2; exit 80; }
+${shellFunction("compose_args")}
+${shellFunction("compose")}
+${shellFunction("is_valid_dns_hostname")}
+${shellFunction("assert_service_database_roles")}
+${shellFunction("assert_production_response_headers")}
+${shellFunction("assert_health")}
+assert_health
+compose up --detach cloudflared
+`;
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-health-timeout-"));
+  const binDirectory = path.join(directory, "bin");
+  const dockerLog = path.join(directory, "docker.log");
+  const tunnelLog = path.join(directory, "tunnel.log");
+  const httpLog = path.join(directory, "http.log");
+  mkdirSync(binDirectory);
+  symlinkSync(gnuTimeoutPath, path.join(binDirectory, "timeout"));
+
+  const dockerExecutable = path.join(binDirectory, "docker");
+  writeFileSync(dockerExecutable, String.raw`#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_DOCKER_LOG"
+[[ "$1" == compose ]] || exit 90
+shift
+while (($#)); do
+  case "$1" in
+    port)
+      shift
+      [[ "$#" == 2 && ( "$1" == public-site || "$1" == hub ) ]] || exit 91
+      printf '127.0.0.1:%s\n' "$STUB_HTTP_PORT"
+      exit 0
+      ;;
+    exec)
+      shift
+      [[ "$1" == -T ]] || exit 92
+      shift
+      service=$1
+      shift
+      if [[ "$*" == *session-role-healthcheck.ts* ]]; then
+        [[ "$#" == 5 && "$1" == node && "$2" == --import && "$3" == tsx && "$4" == packages/database/src/session-role-healthcheck.ts ]] || exit 93
+        role=$5
+        case "$service:$role" in
+          hub:hub|oidc-issuer:issuer|session-cleanup:session-cleanup) ;;
+          *) exit 94 ;;
+        esac
+        [[ "$STUB_LEGACY_SERVICE" != "$service" ]] || exit 1
+        [[ "$STUB_TIMEOUT_SERVICE" != "$service" ]] || exit 124
+        exit 0
+      fi
+      [[ "$#" == 3 && "$1" == node && "$2" == -e ]] || exit 95
+      case "$3" in
+        *VIRKI_PORTAL_HOSTNAME*) printf 'portal.example.test' ;;
+        *VIRKI_HUB_HOSTNAME*) printf 'hub.example.test' ;;
+        *VIRKI_HUB_PERIMETER_MODE*) printf 'native' ;;
+        *VIRKI_OIDC_ISSUER*) printf 'https://portal.example.test' ;;
+        *) exit 96 ;;
+      esac
+      exit 0
+      ;;
+    up)
+      shift
+      [[ "$#" == 2 && "$1" == --detach && "$2" == cloudflared ]] || exit 97
+      printf 'started\n' >> "$STUB_TUNNEL_LOG"
+      exit 0
+      ;;
+    *) shift ;;
+  esac
+done
+exit 98
+`, { mode: 0o755 });
+  chmodSync(dockerExecutable, 0o755);
+
+  const httpServerSource = String.raw`import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+const server = createServer((request, response) => {
+    const requestPath = new URL(request.url ?? "/", "http://localhost").pathname;
+    appendFileSync(process.env.STUB_HTTP_LOG, request.method + " " + request.headers.host + " " + requestPath + "\\n");
+    const isPortal = requestPath === "/.well-known/openid-configuration";
+    const isPublic = requestPath === "/";
+    const referrerPolicy = isPortal || isPublic ? "no-referrer" : "strict-origin";
+    response.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
+    response.setHeader("Permissions-Policy", "camera=(), geolocation=(), microphone=()");
+    response.setHeader("Referrer-Policy", referrerPolicy);
+    response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("X-Frame-Options", "DENY");
+    if (requestPath === "/admin/accounts") {
+      response.writeHead(307, { Location: "https://hub.example.test/login?returnTo=%2Fadmin%2Faccounts" });
+    } else if (isPortal) {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end('{"issuer":"https://portal.example.test","code_challenge_methods_supported":["S256"],"response_types_supported":["code"]}');
+      return;
+    } else {
+      response.writeHead(200);
+    }
+    response.end();
+  });
+server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
+`;
+  const httpServer = spawn(process.execPath, ["--input-type=module", "-e", httpServerSource], {
+    detached: true,
+    env: { ...process.env, STUB_HTTP_LOG: httpLog },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let httpServerStderr = "";
+  httpServer.stderr.setEncoding("utf8").on("data", (chunk) => { httpServerStderr += chunk; });
+  t.after(async () => {
+    if (httpServer.exitCode === null && httpServer.signalCode === null) {
+      const closed = new Promise((resolve) => httpServer.once("close", resolve));
+      try { process.kill(-httpServer.pid, "SIGTERM"); } catch { httpServer.kill("SIGTERM"); }
+      await closed;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const httpPort = await new Promise((resolve, reject) => {
+    let output = "";
+    httpServer.stdout.setEncoding("utf8").on("data", (chunk) => {
+      output += chunk;
+      const newline = output.indexOf("\\n");
+      if (newline >= 0) {
+        const port = Number(output.slice(0, newline));
+        if (Number.isInteger(port) && port > 0) resolve(port);
+        else reject(new Error(`Local health server returned an invalid port: ${output}`));
+      }
+    });
+    httpServer.once("error", reject);
+    httpServer.once("exit", (code, signal) => reject(new Error(`Local health server exited (${code ?? signal}): ${httpServerStderr}`)));
+  });
+
+  const run = (env = {}) => spawnSync("/bin/bash", ["--noprofile", "--norc", "-s"], {
+    input: fixture,
+    encoding: "utf8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      PATH: `${binDirectory}${path.delimiter}${process.env.PATH ?? ""}`,
+      STUB_ROOT: directory,
+      STUB_DOCKER_LOG: dockerLog,
+      STUB_TUNNEL_LOG: tunnelLog,
+      STUB_HTTP_PORT: String(httpPort),
+      STUB_LEGACY_SERVICE: "",
+      STUB_TIMEOUT_SERVICE: "",
+      ...env,
+    },
+  });
+  const resetLogs = () => {
+    writeFileSync(dockerLog, "");
+    writeFileSync(tunnelLog, "");
+    writeFileSync(httpLog, "");
+  };
+
+  resetLogs();
+  const healthy = await run();
+  const healthyDiagnostics = `docker=${readFileSync(dockerLog, "utf8")} requests=${readFileSync(httpLog, "utf8")} stdout=${healthy.stdout} stderr=${healthy.stderr}`;
+  assert.equal(healthy.error, undefined, `${String(healthy.error)}\n${healthyDiagnostics}`);
+  assert.equal(healthy.status, 0, `${healthy.stderr}\n${healthyDiagnostics}`);
+  const healthyDockerCalls = readFileSync(dockerLog, "utf8");
+  assert.match(healthyDockerCalls, /exec -T hub node --import tsx packages\/database\/src\/session-role-healthcheck\.ts hub/u);
+  assert.match(healthyDockerCalls, /exec -T oidc-issuer node --import tsx packages\/database\/src\/session-role-healthcheck\.ts issuer/u);
+  assert.match(healthyDockerCalls, /exec -T session-cleanup node --import tsx packages\/database\/src\/session-role-healthcheck\.ts session-cleanup/u);
+  assert.match(readFileSync(tunnelLog, "utf8"), /started/u, "Tunnel may start only after assert_health passes");
+
+  for (const service of ["hub", "oidc-issuer", "session-cleanup"]) {
+    resetLogs();
+    const legacy = await run({ STUB_LEGACY_SERVICE: service });
+    assert.equal(legacy.error, undefined, String(legacy.error));
+    assert.equal(legacy.status, 80, `legacy role in ${service}: ${legacy.stderr}`);
+    assert.equal(readFileSync(tunnelLog, "utf8"), "", `legacy role in ${service} must keep Tunnel closed`);
+  }
+
+  resetLogs();
+  const timedOut = await run({ STUB_TIMEOUT_SERVICE: "oidc-issuer" });
+  assert.equal(timedOut.error, undefined, String(timedOut.error));
+  assert.equal(timedOut.status, 80, timedOut.stderr);
+  assert.equal(readFileSync(tunnelLog, "utf8"), "", "a failed identity probe must keep Tunnel closed");
+});
+
 test("production Compose uses the exact loaded runtime and migration image tags", () => {
   assert.match(serverScript, /--project-directory "\$source_dir\/infra"/u);
   const compose = readFileSync(new URL("../infra/docker-compose.prod.yml", import.meta.url), "utf8");
@@ -1039,6 +1260,8 @@ test("routed services start only after app checks, and failure cleanup preserves
   const resumeTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
   const resumeTrapClear = resume.indexOf("trap - EXIT", resumeTunnel);
   assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts && resumeTunnel > resumeHealth && resumeTrapClear > resumeTunnel);
+  assert.equal([...serverScript.matchAll(/compose up --detach cloudflared/g)].length, 4,
+    "every production Tunnel opening site must remain in this reviewed gate inventory");
   assert.match(resume, /trap 'stop_routed_services' EXIT/u);
 
   const startAt = serverScript.indexOf("  start)\n");
@@ -1066,6 +1289,15 @@ test("routed services start only after app checks, and failure cleanup preserves
   const stopAt = serverScript.indexOf("  stop)\n", tunnelAt);
   const tunnelActions = serverScript.slice(tunnelAt, stopAt);
   assert.ok(tunnelActions.indexOf("assert_no_maintenance") >= 0 && tunnelActions.indexOf("assert_no_maintenance") < tunnelActions.indexOf("compose stop cloudflared"));
+  assert.ok(tunnelActions.indexOf("assert_health") >= 0 && tunnelActions.indexOf("compose up --detach cloudflared") > tunnelActions.indexOf("assert_health"),
+    "start-tunnel must pass the shared health gate before opening the route");
+
+  const deployStart = serverScript.indexOf("  deploy)\n");
+  const deployEnd = serverScript.indexOf("  start)\n", deployStart);
+  const deploy = serverScript.slice(deployStart, deployEnd);
+  assert.match(deploy, /apply_production_migrations[\s\S]*?resume_services true/u,
+    "deploy must open the Tunnel only through the health-gated resume path");
+  assert.doesNotMatch(deploy, /compose up --detach cloudflared/u);
 
   const stopServicesAt = serverScript.indexOf("stop_routed_services() {");
   const stopServicesEnd = serverScript.indexOf("\nstop_tunnel_on_failure()", stopServicesAt);
@@ -1083,7 +1315,7 @@ test("sessions cleanup runs as a configured one-shot service during maintenance"
   const worker = compose.slice(compose.indexOf("  session-cleanup:"), compose.indexOf("\n  audit-maintenance:", compose.indexOf("  session-cleanup:")));
   assert.match(action, /compose run --rm --no-deps session-cleanup npm run sessions:cleanup --workspace @virki\/auth/u);
   assert.doesNotMatch(action, /compose exec[^\n]*\bhub\b/u);
-  assert.match(worker, /DATABASE_URL: \$\{DATABASE_URL/u);
+  assert.match(worker, /DATABASE_URL: \$\{SESSION_CLEANUP_DATABASE_URL/u);
   assert.match(worker, /SESSION_CLEANUP_INTERVAL_SECONDS: \$\{SESSION_CLEANUP_INTERVAL_SECONDS/u);
   assert.match(worker, /AUDIT_LOG_RETENTION_DAYS: \$\{AUDIT_LOG_RETENTION_DAYS/u);
 });
@@ -1883,12 +2115,13 @@ test("production health checks use validated configured hosts and the configured
   assert.doesNotMatch(health, /portal\.biel\.dev\.br|hub\.biel\.dev\.br/u);
 });
 
-test("ADMIN health probes fail closed for the effective native or Access perimeter", { skip: process.platform === "win32" ? "Requires a Bash operator fixture; Linux CI runs it." : false }, () => {
+test("ADMIN health probes fail closed for the effective native or Access perimeter", { skip: process.platform === "win32" && !existsSync("C:\\Program Files\\Git\\bin\\bash.exe") ? "Requires Bash; native Linux CI runs it." : false }, () => {
   const validatorStart = serverScript.indexOf("is_valid_dns_hostname() {");
   const healthStart = serverScript.indexOf("assert_health() {");
   assert.ok(validatorStart >= 0 && healthStart >= 0);
   const validator = serverScript.slice(validatorStart, serverScript.indexOf("\n}\n", validatorStart) + 2);
   const health = serverScript.slice(healthStart, serverScript.indexOf("\n}\n", healthStart) + 2);
+  const bashExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "bash";
   const bashFixture = String.raw`
 set -euo pipefail
 fail() { printf 'DENIED:%s\n' "$1" >&2; exit 80; }
@@ -1925,6 +2158,7 @@ curl() {
   fi
 }
 assert_production_response_headers() { :; }
+assert_service_database_roles() { :; }
 ${validator}
 ${health}
 assert_health
@@ -1949,7 +2183,8 @@ assert_health
     { mode: "native", status: "307", location: `${expected}\r\nLocation: ${expected}`, allowed: false },
     { mode: "native", status: "307", location: `${expected}\r\n\r\nHTTP/1.1 403 Forbidden\r\nLocation: https://attacker.invalid`, allowed: false },
   ]) {
-    const result = spawnSync("bash", ["-c", bashFixture], {
+    const result = spawnSync(bashExecutable, ["--noprofile", "--norc", "-s"], {
+      input: bashFixture,
       encoding: "utf8",
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",

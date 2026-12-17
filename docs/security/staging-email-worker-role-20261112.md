@@ -29,6 +29,17 @@ It requires a unique 64-hex worker DB password, distinct from the
 bootstrap/runtime/migrator/audit-maintenance secrets. Credentials stay in
 the operator-owned secret mechanism; do not commit integration env files,
 put passwords in command arguments, or work around a blocked VM operation.
+
+For isolated recovery, the Hub, issuer, and session-cleanup passwords are
+optional only as one complete trio. When omitted, the initial role setup keeps
+those logins disabled and the worker initializer verifies that none is
+login-enabled before applying worker grants. If the trio is supplied, its
+members must be distinct from each other and every other database password;
+partial configuration, duplicate values, or an active login without the trio
+fails closed. The email worker password, SCRAM verifier, and dedicated staging
+database URL remain mandatory in every mode; neither the Hub runtime nor the
+bootstrap administrator is a worker fallback.
+
 The operator must first derive a fresh SCRAM-SHA-256 verifier on a trusted
 local Node runtime using `scripts/staging-email-worker-scram.mjs`, with
 `VIRKI_GENERATE_EMAIL_WORKER_SCRAM=operator-approved` and the password
