@@ -33,7 +33,7 @@ function firstInstallRecoverySql() {
   const end = script.indexOf("\nverify_first_install_recovery_has_no_application_rows() {", start);
   assert.ok(start >= 0 && end > start, "production first-install recovery verifier must exist");
   const recovery = script.slice(start, end);
-  const match = recovery.match(/sql=\$\(cat <<'SQL'\n([\s\S]*?)\nSQL\n  \)/u);
+  const match = recovery.match(/sql=\$\(cat <<'SQL'\n([\s\S]*?)\nSQL\n {2}\)/u);
   assert.ok(match, "production first-install recovery SQL must exist");
   return match[1];
 }
