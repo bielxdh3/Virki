@@ -450,6 +450,11 @@ test("runtime DELETE grants are explicit and default to denied", () => {
 test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay separated", () => {
   const postgres = serviceBlock(productionCompose, "postgres");
   const developmentPostgres = serviceBlock(developmentCompose, "postgres");
+  const renderedDevelopmentPostgres = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" })).services.postgres;
   const migrator = serviceBlock(productionCompose, "migrate");
   const emailWorker = serviceBlock(productionCompose, "email-worker");
   const applicationServices = ["hub", "oidc-issuer", "session-cleanup"]
@@ -464,7 +469,7 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_PASSWORD:\s*\$\{VIRKI_EMAIL_WORKER_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\s*\$\{VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\?/u);
   assert.doesNotMatch(postgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB/u);
-  assert.match(developmentPostgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB:\s*"true"/u);
+  assert.equal(renderedDevelopmentPostgres.environment.VIRKI_LOCAL_MIGRATOR_CREATEDB, "true");
   assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\|true\) ;;[\s\S]*?VIRKI_LOCAL_MIGRATOR_CREATEDB=\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}/u);
   assert.match(databaseRoleSetup, /SELECT format\(\s*'ALTER ROLE virki_migrator LOGIN NOSUPERUSER %s NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',\s*CASE WHEN :'migrator_createdb' = 'true' THEN 'CREATEDB' ELSE 'NOCREATEDB' END,/u);
   assert.match(postgres, /\.\/postgres-init\/10-virki-database-roles\.sh:[^\n]*:ro/u);
