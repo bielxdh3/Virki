@@ -210,6 +210,7 @@ function shellHarness() {
     'verification_path="$root/.virki-migration-verification"',
     'migration_guard_path="$root/.virki-migration-integrity-guard"',
     'maintenance_path="$root/.virki-maintenance"',
+    'prepared_resume_pending_path="$root/.virki-prepared-resume-pending"',
     'migration_directory="packages/database/prisma/migrations"',
     'migration_schema="packages/database/prisma/schema.prisma"',
     'transition_migration_name="20260922090000_total_identity_security_rebaseline"',
@@ -270,6 +271,8 @@ test("disposable prepared-recovery shell harness parses", { skip: process.platfo
     "the shell fixture must provide the isolated backup-key custody directory");
   assert.match(harness, /^backup_key_path="\$backup_key_dir\/synthetic-backup\.key"$/mu,
     "the shell fixture key path must be rooted in its isolated custody directory");
+  assert.match(harness, /^prepared_resume_pending_path="\$root\/.virki-prepared-resume-pending"$/mu,
+    "the shell fixture must define the pinned Tunnel retry marker within its disposable root");
   for (const helper of ["clone_query", "clone_migration_query", "current_migration_names", "migration_sql_name_list"]) {
     assert.match(harness, new RegExp("^" + helper + "\\(\\) \\{$", "mu"),
       "the shell fixture must include the direct migration dependency " + helper);
