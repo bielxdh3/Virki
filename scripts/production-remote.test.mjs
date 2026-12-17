@@ -14,6 +14,7 @@ import { CANONICAL_REMOTE } from "./lib/repository-identity.mjs";
 import { runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
+const preparedRecoveryRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
 const operatorConfig = {
   sshAlias: "test-production",
   host: "production.example.invalid",
@@ -288,11 +289,11 @@ test("remote actions require exact main-source and CI gates before preflight and
   assert.deepEqual(result.lines, ["native Linux preflight ok", "status ok"]);
 });
 
-test("prepared recovery and separate resume target the accepted staged SHA while CI checks the current tool SHA", async () => {
+test("prepared recovery and pinned resume target only the accepted staged SHA while CI checks the current tool SHA", async () => {
   const toolRevision = revision;
-  const stagedRevision = "f".repeat(40);
+  const stagedRevision = preparedRecoveryRevision;
 
-  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off"]) {
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]) {
     assert.equal(parseRemoteProductionCommand([action, "--revision", stagedRevision]), action);
     const calls = [];
     const result = await runRemoteProductionCommand([action, "--revision", stagedRevision], {
@@ -319,11 +320,60 @@ test("prepared recovery and separate resume target the accepted staged SHA while
   }
 });
 
+test("ordinary maintenance-off always targets the CI-verified tool SHA", async () => {
+  const calls = [];
+  const result = await runRemoteProductionCommand(["maintenance-off"], {
+    config: operatorConfig,
+    inspectSource: () => ({ branch: "main", revision }),
+    verifyCi: ({ revision: exact }) => {
+      assert.equal(exact, revision);
+      return { ok: true, lines: ["exact tool SHA green"] };
+    },
+    preflight: () => ({ status: 0, lines: [] }),
+    execute: (command, args) => {
+      calls.push(command);
+      assert.equal(command, "ssh");
+      assert.equal(args.at(-1), `bash -s -- maintenance-off ${operatorConfig.root} ${revision}`);
+      return { status: 0, stdout: "resume accepted\n" };
+    },
+  });
+
+  assert.equal(result.status, 0);
+  assert.deepEqual(calls, ["ssh"]);
+});
+
 test("prepared recovery requires an explicit well-formed staged SHA", () => {
   for (const action of ["rehearse-prepared", "recover-prepared"]) {
     assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
     assert.throws(() => parseRemoteProductionCommand([action, "--revision", "bad"]), (error) => error.code === "REVISION_INVALID");
   }
+});
+
+test("only the pinned prepared mode can target the incident release", () => {
+  const otherRevision = "f".repeat(40);
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]) {
+    assert.equal(parseRemoteProductionCommand([action, "--revision", preparedRecoveryRevision]), action);
+    assert.throws(
+      () => parseRemoteProductionCommand([action, "--revision", otherRevision]),
+      (error) => error.code === "REVISION_INVALID",
+    );
+  }
+  for (const target of [preparedRecoveryRevision, otherRevision]) {
+    assert.throws(
+      () => parseRemoteProductionCommand(["maintenance-off", "--revision", target]),
+      (error) => error.code === "ARGUMENT_INVALID",
+    );
+  }
+
+  let calls = 0;
+  assert.throws(() => runRemoteProductionCommand(["maintenance-off", "--revision", preparedRecoveryRevision], {
+    config: operatorConfig,
+    inspectSource() { calls += 1; },
+    verifyCi() { calls += 1; },
+    preflight() { calls += 1; },
+    execute() { calls += 1; },
+  }), (error) => error.code === "ARGUMENT_INVALID");
+  assert.equal(calls, 0, "an ordinary resume override must fail before source checks or SSH");
 });
 
 test("an unverified CI result fails before contacting the production host", async () => {

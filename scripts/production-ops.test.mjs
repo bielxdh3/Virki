@@ -1543,6 +1543,55 @@ test("maintenance-off rejects the pinned PREPARED checkpoint before stopping or 
   assert.match(result.stderr, /Migration checkpoint unverified: service resume forbidden\./u);
 });
 
+test("prepared resume verifies the exact checkpoint before any resume side effects", () => {
+  const resumeStart = serverScript.indexOf("resume_prepared_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart, "the pinned prepared resume entry point is missing");
+
+  const run = (revision) => spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    serverScript.slice(resumeStart, resumeEnd),
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    `revision=${revision}`,
+    "assert_prepared_recovery_verified() { printf 'checkpoint-verified\\n'; }",
+    "resume_services() { printf 'services-resumed\\n'; }",
+    "resume_prepared_services",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+
+  const accepted = run("3ff3b82dae97d3f34724e4fecff36db873e9c4db");
+  assert.equal(accepted.error, undefined, String(accepted.error));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /checkpoint-verified[\s\S]*services-resumed/u);
+
+  const rejected = run("f".repeat(40));
+  assert.equal(rejected.error, undefined, String(rejected.error));
+  assert.equal(rejected.status, 79, rejected.stderr);
+  assert.equal(rejected.stdout, "", "a different staged SHA must fail before checkpoint or service handling");
+  assert.match(rejected.stderr, /Prepared resume revision does not match the pinned accepted release\./u);
+
+  assert.match(serverScript, /allowed_actions='[^']*maintenance-off-prepared/u);
+  assert.match(serverScript, /state_changing_actions='[^']*maintenance-off-prepared/u,
+    "prepared maintenance resume must acquire the production state lock");
+  const actionStart = serverScript.indexOf("  maintenance-off-prepared)\n");
+  const actionEnd = serverScript.indexOf("\n  status)\n", actionStart);
+  assert.ok(actionStart >= 0 && actionEnd > actionStart, "the prepared maintenance action is not dispatched");
+  const dispatched = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "action=maintenance-off-prepared",
+    "resume_prepared_services() { printf 'prepared-resume-dispatched\\n'; }",
+    'case "$action" in',
+    serverScript.slice(actionStart, actionEnd),
+    "esac",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+  assert.equal(dispatched.error, undefined, String(dispatched.error));
+  assert.equal(dispatched.status, 0, dispatched.stderr);
+  assert.equal(dispatched.stdout, "prepared-resume-dispatched\n");
+});
+
 test("routed services start only after app checks, and failure cleanup preserves PostgreSQL", () => {
   const resumeStart = serverScript.indexOf("resume_services() {");
   const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);

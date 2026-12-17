@@ -39,7 +39,7 @@ fail() {
 [[ "$root" =~ ^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ ]] || fail 'Production root is invalid.'
 [[ "$root" != '/' && ! "$root" =~ (^|/)\.\.?(/|$) ]] || fail 'Production root is invalid.'
 
-allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared '
+allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared maintenance-off-prepared '
 [[ "$allowed_actions" == *" $action "* ]] || fail 'Production action is not allowed.'
 if [[ "$action" == deploy ]]; then
   trap 'report_deploy_diagnostic "$?"' ERR
@@ -89,7 +89,7 @@ readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
-readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup rehearse-prepared recover-prepared '
+readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup rehearse-prepared recover-prepared maintenance-off-prepared '
 readonly -a legacy_transition_migrations=(
   20260624190000_initial_schema
   20260624203000_add_login_rate_limit
@@ -2449,6 +2449,12 @@ resume_services() {
   fi
 }
 
+resume_prepared_services() {
+  [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared resume revision does not match the pinned accepted release.'
+  assert_prepared_recovery_verified
+  resume_services
+}
+
 install_source() {
   assert_migration_guard_absent
   local preserve_live_markers=${1:-false}
@@ -2847,6 +2853,9 @@ case "$action" in
     ;;
   maintenance-off)
     resume_services
+    ;;
+  maintenance-off-prepared)
+    resume_prepared_services
     ;;
   status)
     compose ps

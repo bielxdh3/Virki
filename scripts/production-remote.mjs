@@ -14,6 +14,7 @@ import { readProductionConfig, isValidProductionConfig } from "./lib/production-
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const serverScript = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+const preparedRecoveryRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
 const allowedCommands = new Set([
   "start",
   "stage",
@@ -36,10 +37,11 @@ const allowedCommands = new Set([
   "config",
   "rehearse-prepared",
   "recover-prepared",
+  "maintenance-off-prepared",
 ]);
 
-const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off"]);
-const requiredRevisionCommands = new Set(["health", "rehearse-prepared", "recover-prepared"]);
+const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]);
+const requiredRevisionCommands = new Set(["health", "rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]);
 
 export function parseRemoteProductionCommand(args) {
   if (args.length === 3 && args[0] === "health" && args[1] === "--expected") {
@@ -48,6 +50,7 @@ export function parseRemoteProductionCommand(args) {
   }
   if (args.length === 3 && revisionTargetCommands.has(args[0]) && args[1] === "--revision") {
     if (!/^[0-9a-f]{40}$/u.test(args[2])) throw new ProductionRevisionError("REVISION_INVALID");
+    if (args[2] !== preparedRecoveryRevision) throw new ProductionRevisionError("REVISION_INVALID");
     return args[0];
   }
   if (args.length !== 1 || !allowedCommands.has(args[0]) || requiredRevisionCommands.has(args[0])) {
