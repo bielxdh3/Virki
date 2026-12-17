@@ -53,7 +53,7 @@ const prefixes = [
   "recovery-new-mail:",
 ];
 
-test("partial first-install recovery accepts bootstrap-created service roles and rejects unknown roles", { timeout: 600_000 }, async (context) => {
+test("partial first-install recovery accepts bootstrap roles without AuditLog and rejects unknown roles", { timeout: 600_000 }, async (context) => {
   const recoverySql = firstInstallRecoverySql();
   if (!dockerAvailable) {
     context.skip("needs a Linux Docker engine");
@@ -70,6 +70,7 @@ test("partial first-install recovery accepts bootstrap-created service roles and
 
   sql("CREATE ROLE virki_bootstrap WITH SUPERUSER CREATEDB CREATEROLE; CREATE ROLE virki_runtime; CREATE ROLE virki_migrator; CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_hub; CREATE ROLE virki_issuer; CREATE ROLE virki_session_cleanup;");
   sql("CREATE DATABASE virki;");
+  assert.equal(sql("SELECT to_regclass('public.\"AuditLog\"') IS NULL;", "virki"), "t");
   assert.equal(sql(recoverySql, "virki"), "empty-partial");
 
   sql("CREATE ROLE virki_unexpected;");
