@@ -441,6 +441,14 @@ async function verifyAuditRoleBoundaries(databaseClient) {
       has_table_privilege('virki_audit_maintenance', 'public."AuditLog"', 'DELETE') AS maintenance_delete,
       has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AS maintenance_cleanup_execute,
       has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AS runtime_cleanup_execute,
+      has_schema_privilege('virki_issuer', 'virki_security', 'USAGE') AS issuer_lock_schema_usage,
+      has_schema_privilege('virki_issuer', 'virki_security', 'CREATE') AS issuer_lock_schema_create,
+      has_function_privilege('virki_issuer', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AS issuer_interaction_lock_execute,
+      has_function_privilege('virki_issuer', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AS issuer_authorization_lock_execute,
+      has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AS issuer_audit_cleanup_execute,
+      has_table_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE') AS issuer_connection_update,
+      has_table_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE') AS issuer_grant_update,
+      has_table_privilege('virki_issuer', 'public."User"', 'UPDATE') AS issuer_user_update,
       (SELECT pg_get_userbyid(namespace.nspowner) FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AS security_schema_owner
   `;
   assert.deepEqual(privileges, {
@@ -452,6 +460,14 @@ async function verifyAuditRoleBoundaries(databaseClient) {
     maintenance_delete: false,
     maintenance_cleanup_execute: true,
     runtime_cleanup_execute: false,
+    issuer_lock_schema_usage: true,
+    issuer_lock_schema_create: false,
+    issuer_interaction_lock_execute: true,
+    issuer_authorization_lock_execute: true,
+    issuer_audit_cleanup_execute: false,
+    issuer_connection_update: false,
+    issuer_grant_update: false,
+    issuer_user_update: false,
     security_schema_owner: "virki_migrator",
   });
 }

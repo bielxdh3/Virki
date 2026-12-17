@@ -7,11 +7,14 @@ const read = (relative) =>
   readFileSync(fileURLToPath(new URL("../" + relative, import.meta.url)), "utf8").replaceAll("\r\n", "\n");
 const override = read("infra/docker-compose.staging-email-worker.yml");
 const role = read("infra/postgres-init/11-virki-email-worker-role.sh");
+const appRoleSetup = read("infra/postgres-init/10-virki-database-roles.sh");
 const prod = read("infra/docker-compose.prod.yml");
 const dev = read("infra/docker-compose.yml");
 const stage = read("scripts/production-server.sh");
 const proof = read("scripts/staging-email-worker-role.disposable.mjs");
 const docs = read("docs/security/staging-email-worker-role-20261112.md");
+const runbook = read("docs/security/pr118-staging-operator-runbook-20261114.md");
+const inventory = read("docs/database-privilege-transition.md");
 const worker = read("packages/auth/src/email-worker.ts");
 const guard = read("packages/auth/src/email-worker-role.ts");
 
@@ -137,8 +140,54 @@ test("postmigration SQL is atomic and limits worker to mail data instead of iden
     "the postmigration helper must never be mounted into Docker initdb");
 });
 
+test("isolated recovery provisions the worker while disabled service-role credentials stay optional", () => {
+  const normalizedRunbook = runbook.replace(/\s+/gu, " ");
+  const normalizedInventory = inventory.replace(/\s+/gu, " ");
+  assert.ok(role.includes("service_role_password_count"),
+    "the worker initializer must distinguish an omitted disabled trio from partial configuration");
+  assert.ok(role.includes("${VIRKI_HUB_DB_PASSWORD:-}"));
+  assert.ok(role.includes("${VIRKI_ISSUER_DB_PASSWORD:-}"));
+  assert.ok(role.includes("${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}"));
+  assert.ok(role.includes("0|3) ;"), "service-role passwords must be absent together or supplied together");
+  assert.ok(role.includes("Hub, issuer, and session-cleanup database passwords must be configured together."));
+  assert.ok(role.includes("Worker database password must differ from every existing database identity."));
+  assert.ok(appRoleSetup.includes("service_role_password_count"));
+  assert.ok(appRoleSetup.includes("Dedicated service database passwords must be unique across database roles."),
+    "configured service-role passwords retain the existing all-role uniqueness validation");
+  assert.ok(role.includes("rolcanlogin"),
+    "omitting service-role passwords is valid only when those database logins are disabled");
+  assert.ok(role.includes("service roles must be disabled when their passwords are omitted"));
+  assert.ok(role.includes('service_role_state" != \'local|0\''),
+    "an active service-role login or nonlocal database target must stop isolated provisioning");
+
+  assert.ok(role.includes(': "${VIRKI_EMAIL_WORKER_DB_PASSWORD:?VIRKI_EMAIL_WORKER_DB_PASSWORD is required}"'),
+    "the worker's own password remains mandatory");
+  assert.ok(role.includes(': "${VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:?Precomputed worker SCRAM verifier is required}"'),
+    "the worker's own SCRAM verifier remains mandatory");
+  assert.ok(override.includes("DATABASE_URL: $" + "{VIRKI_STAGING_EMAIL_WORKER_DATABASE_URL:?"));
+  assert.equal(override.includes("$" + "{DATABASE_URL"), false,
+    "staging worker provisioning cannot fall back to the Hub runtime or bootstrap URL");
+  assert.ok(docs.includes("optional only as one complete trio"));
+  assert.ok(normalizedRunbook.includes("checks the service-role state before provisioning"));
+  assert.ok(normalizedRunbook.includes("Worker provisioning always requires its own password, verifier, and"));
+  assert.ok(runbook.includes("VIRKI_HUB_DB_PASSWORD=${VIRKI_HUB_DB_PASSWORD:-}"));
+  assert.ok(runbook.includes("VIRKI_ISSUER_DB_PASSWORD=${VIRKI_ISSUER_DB_PASSWORD:-}"));
+  assert.ok(runbook.includes("VIRKI_SESSION_CLEANUP_DB_PASSWORD=${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}"));
+  assert.ok(runbook.includes("export VIRKI_HUB_DB_PASSWORD VIRKI_ISSUER_DB_PASSWORD VIRKI_SESSION_CLEANUP_DB_PASSWORD"));
+  assert.ok(runbook.includes("sh infra/postgres-init/10-virki-database-roles.sh"));
+  assert.ok(runbook.includes("sh infra/postgres-init/11-virki-email-worker-role.sh"));
+  assert.ok(normalizedInventory.includes("Script 11 verifies the service logins remain disabled before provisioning `virki_email_worker`"));
+});
+
 test("disposable SQL proof is opt-in, network-none and cleans verified owned Docker identity", () => {
   assert.ok(proof.includes('VIRKI_STAGING_WORKER_ROLE_PROOF !== "local-disposable-only"'));
+  assert.ok(proof.includes("CREATE ROLE virki_hub NOLOGIN;"));
+  assert.ok(proof.includes("CREATE ROLE virki_issuer NOLOGIN;"));
+  assert.ok(proof.includes("CREATE ROLE virki_session_cleanup NOLOGIN;"));
+  for (const passwordName of ["VIRKI_HUB_DB_PASSWORD", "VIRKI_ISSUER_DB_PASSWORD", "VIRKI_SESSION_CLEANUP_DB_PASSWORD"]) {
+    assert.equal(proof.includes(`${passwordName}:`), false,
+      `the disposable recovery proof must omit ${passwordName} while those roles are disabled`);
+  }
   assert.ok(proof.includes("dockerDesktopLinuxEngine"));
   assert.ok(proof.includes('"--network", "none"'));
   assert.ok(proof.includes("virki.worker-role-test.owner"));

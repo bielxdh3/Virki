@@ -7,11 +7,15 @@ set -eu
 : "${VIRKI_RUNTIME_DB_PASSWORD:?VIRKI_RUNTIME_DB_PASSWORD is required}"
 : "${VIRKI_MIGRATOR_DB_PASSWORD:?VIRKI_MIGRATOR_DB_PASSWORD is required}"
 : "${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD is required}"
+VIRKI_HUB_DB_PASSWORD=${VIRKI_HUB_DB_PASSWORD:-}
+VIRKI_ISSUER_DB_PASSWORD=${VIRKI_ISSUER_DB_PASSWORD:-}
+VIRKI_SESSION_CLEANUP_DB_PASSWORD=${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}
 AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-180}
 
 # Do not let ambient libpq settings redirect role provisioning or weaken the
-# intended local bootstrap boundary. This script is only valid on the local
-# PostgreSQL host/container and never consumes a remote service or pass file.
+# intended bootstrap boundary. Normal initialization uses peer auth over the
+# local socket; the development Compose reconciler may use only its fixed,
+# private `postgres` service name and the bootstrap credential.
 unset PGHOSTADDR PGHOST PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGUSER PGDATABASE
 unset PGPASSWORD PGPASSFILE PGSSLMODE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGSSLCRL
 unset PGSSLKEYLOGFILE SSLKEYLOGFILE
@@ -22,10 +26,25 @@ unset PGREQUIRESSL PGSSLCOMPRESSION PGLOADBALANCEHOSTS
 unset PGREQUIREAUTH PGSSLCERTMODE PGSSLCRLDIR PGSSLSNI PGGSSLIB
 unset PGMINPROTOCOLVERSION PGMAXPROTOCOLVERSION PGSYSCONFDIR PGLOCALEDIR
 unset PGDATESTYLE PGTZ PGGEQO PGOAUTHDEBUG PGOAUTHCAFILE
-# Unsetting PGPASSFILE restores libpq's per-user ~/.pgpass default. Pin the
-# passfile to /dev/null so local peer authentication is the only credential.
+# Unsetting PGPASSFILE restores libpq's per-user ~/.pgpass default. Pin it to
+# /dev/null; only the explicit Compose transport uses PGPASSWORD.
 export PGPASSFILE=/dev/null
-export PGHOST=/var/run/postgresql
+VIRKI_DATABASE_ROLE_INIT_TRANSPORT=${VIRKI_DATABASE_ROLE_INIT_TRANSPORT:-local}
+export VIRKI_DATABASE_ROLE_INIT_TRANSPORT
+case "$VIRKI_DATABASE_ROLE_INIT_TRANSPORT" in
+  local)
+    export PGHOST=/var/run/postgresql
+    unset PGPASSWORD
+    ;;
+  compose)
+    export PGHOST=postgres
+    export PGPASSWORD="$POSTGRES_PASSWORD"
+    ;;
+  *)
+    echo 'VIRKI_DATABASE_ROLE_INIT_TRANSPORT must be local or compose.' >&2
+    exit 1
+    ;;
+esac
 export PGPORT=5432
 
 case "$AUDIT_LOG_RETENTION_DAYS" in
@@ -70,22 +89,136 @@ if [ "$VIRKI_RUNTIME_DB_PASSWORD" = "$VIRKI_MIGRATOR_DB_PASSWORD" ] || \
   exit 1
 fi
 
+service_role_password_count=0
+for service_password in "$VIRKI_HUB_DB_PASSWORD" "$VIRKI_ISSUER_DB_PASSWORD" "$VIRKI_SESSION_CLEANUP_DB_PASSWORD"; do
+  if [ -n "$service_password" ]; then
+    service_role_password_count=$((service_role_password_count + 1))
+  fi
+done
+case "$service_role_password_count" in
+  0) VIRKI_DEDICATED_DB_ROLES=false ;;
+  3) VIRKI_DEDICATED_DB_ROLES=true ;;
+  *)
+    echo 'Hub, issuer, and session-cleanup database passwords must be configured together.' >&2
+    exit 1
+    ;;
+esac
+
+if [ "$VIRKI_DEDICATED_DB_ROLES" = true ]; then
+  for secret in "$VIRKI_HUB_DB_PASSWORD" "$VIRKI_ISSUER_DB_PASSWORD" "$VIRKI_SESSION_CLEANUP_DB_PASSWORD"; do
+    if [ "${#secret}" -ne 64 ]; then
+      echo 'Dedicated service database passwords must be 64 hexadecimal characters.' >&2
+      exit 1
+    fi
+    case "$secret" in
+      *[!0-9A-Fa-f]*)
+        echo 'Dedicated service database passwords must be 64 hexadecimal characters.' >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  for service_password in "$VIRKI_HUB_DB_PASSWORD" "$VIRKI_ISSUER_DB_PASSWORD" "$VIRKI_SESSION_CLEANUP_DB_PASSWORD"; do
+    for other_password in "$POSTGRES_PASSWORD" "$VIRKI_RUNTIME_DB_PASSWORD" "$VIRKI_MIGRATOR_DB_PASSWORD" "$VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD" "${VIRKI_EMAIL_WORKER_DB_PASSWORD:-}"; do
+      if [ -n "$other_password" ] && [ "$service_password" = "$other_password" ]; then
+        echo 'Dedicated service database passwords must be unique across database roles.' >&2
+        exit 1
+      fi
+    done
+  done
+  if [ "$VIRKI_HUB_DB_PASSWORD" = "$VIRKI_ISSUER_DB_PASSWORD" ] || \
+    [ "$VIRKI_HUB_DB_PASSWORD" = "$VIRKI_SESSION_CLEANUP_DB_PASSWORD" ] || \
+    [ "$VIRKI_ISSUER_DB_PASSWORD" = "$VIRKI_SESSION_CLEANUP_DB_PASSWORD" ]; then
+    echo 'Dedicated service database passwords must be unique across database roles.' >&2
+    exit 1
+  fi
+fi
+
 export VIRKI_RUNTIME_DB_PASSWORD VIRKI_MIGRATOR_DB_PASSWORD VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
+export VIRKI_HUB_DB_PASSWORD VIRKI_ISSUER_DB_PASSWORD VIRKI_SESSION_CLEANUP_DB_PASSWORD VIRKI_DEDICATED_DB_ROLES
 export AUDIT_LOG_RETENTION_DAYS
 
-psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
+case "${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}" in
+  false|true) ;;
+  *)
+    echo 'VIRKI_LOCAL_MIGRATOR_CREATEDB must be true or false.' >&2
+    exit 1
+    ;;
+esac
+VIRKI_LOCAL_MIGRATOR_CREATEDB=${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}
+export VIRKI_LOCAL_MIGRATOR_CREATEDB
+
+psql --no-psqlrc --no-password --host="$PGHOST" --port="$PGPORT" \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
 \getenv database_name POSTGRES_DB
+\getenv role_init_transport VIRKI_DATABASE_ROLE_INIT_TRANSPORT
 \getenv runtime_password VIRKI_RUNTIME_DB_PASSWORD
 \getenv migrator_password VIRKI_MIGRATOR_DB_PASSWORD
 \getenv audit_pwd VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
 \getenv audit_retention_days AUDIT_LOG_RETENTION_DAYS
+\getenv migrator_createdb VIRKI_LOCAL_MIGRATOR_CREATEDB
+\getenv dedicated_roles_configured VIRKI_DEDICATED_DB_ROLES
+
+SELECT CASE
+  WHEN :'role_init_transport' = 'local' THEN
+    CASE WHEN inet_server_addr() IS NULL AND current_setting('port') = '5432' THEN 'true' ELSE 'false' END
+  WHEN :'role_init_transport' = 'compose' THEN
+    CASE WHEN inet_server_addr() IS NOT NULL AND current_setting('port') = '5432' THEN 'true' ELSE 'false' END
+  ELSE 'false'
+END AS role_init_connection_valid
+\gset
+\if :role_init_connection_valid
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Database role provisioning connection transport is invalid.'; END $$;
+\endif
+
+-- Role names are cluster-wide. Do not disable a source service login just
+-- because the dedicated password trio was omitted for an isolated restore.
+SELECT CASE
+  WHEN :'dedicated_roles_configured' = 'false' AND EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+      AND rolcanlogin
+  ) THEN 'true'
+  ELSE 'false'
+END AS omitted_service_passwords_with_active_roles
+\gset
+\if :omitted_service_passwords_with_active_roles
+  DO $$ BEGIN RAISE EXCEPTION 'Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN.'; END $$;
+\endif
+
+-- Disable every application login before schema preflight or ownership work,
+-- and remove stale role memberships while all application roles are locked.
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', role_name)
+FROM (VALUES
+  ('virki_runtime'), ('virki_migrator'), ('virki_audit_maintenance'),
+  ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')
+) AS application_roles(role_name)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
+\gexec
+
+SELECT format('ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_name)
+FROM (VALUES
+  ('virki_runtime'), ('virki_migrator'), ('virki_audit_maintenance'),
+  ('virki_hub'), ('virki_issuer'), ('virki_session_cleanup')
+) AS application_roles(role_name)
+\gexec
 
 DO $$
+DECLARE
+  membership record;
 BEGIN
-  IF inet_server_addr() IS NOT NULL OR current_setting('port') <> '5432' THEN
-    RAISE EXCEPTION 'Database role provisioning requires the local PostgreSQL Unix socket on port 5432.';
-  END IF;
+  FOR membership IN
+    SELECT granted_role.rolname AS granted_role_name, member_role.rolname AS member_role_name
+    FROM pg_auth_members AS role_membership
+    JOIN pg_roles AS granted_role ON granted_role.oid = role_membership.roleid
+    JOIN pg_roles AS member_role ON member_role.oid = role_membership.member
+    WHERE granted_role.rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')
+       OR member_role.rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup')
+  LOOP
+    EXECUTE format('REVOKE %I FROM %I', membership.granted_role_name, membership.member_role_name);
+  END LOOP;
 END
 $$;
 
@@ -150,21 +283,23 @@ BEGIN
 END
 $$;
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_runtime')
+BEGIN;
+
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_runtime')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_runtime')
 \gexec
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_migrator')
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_migrator')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_migrator')
 \gexec
 
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_audit_maintenance')
+SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', 'virki_audit_maintenance')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_audit_maintenance')
 \gexec
 
-ALTER ROLE virki_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
-ALTER ROLE virki_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'migrator_password';
-ALTER ROLE virki_audit_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
+ALTER ROLE virki_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
+ALTER ROLE virki_migrator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'migrator_password';
+ALTER ROLE virki_audit_maintenance NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
 
 DO $$
 DECLARE
@@ -348,6 +483,17 @@ BEGIN
                   routine.proname = 'delete_expired_audit_logs'
                   AND routine.pronargs = 1
                   AND routine.proargtypes[0] = 'integer'::regtype
+                )
+                OR (
+                  routine.proname = 'lock_oidc_interaction_connection'
+                  AND routine.pronargs = 1
+                  AND routine.proargtypes[0] = 'text'::regtype
+                )
+                OR (
+                  routine.proname = 'lock_oidc_authorization'
+                  AND routine.pronargs = 2
+                  AND routine.proargtypes[0] = 'text'::regtype
+                  AND routine.proargtypes[1] = 'text'::regtype
                 )
               )
           )
@@ -577,17 +723,324 @@ ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO virki_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
   GRANT USAGE ON TYPES TO virki_runtime;
+
+ALTER ROLE virki_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'runtime_password';
+SELECT format(
+  'ALTER ROLE virki_migrator LOGIN NOSUPERUSER %s NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  CASE WHEN :'migrator_createdb' = 'true' THEN 'CREATEDB' ELSE 'NOCREATEDB' END,
+  :'migrator_password'
+)
+\gexec
+ALTER ROLE virki_audit_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'audit_pwd';
+COMMIT;
 SQL
 
-case "${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}" in
-  false) ;;
-  true)
-    psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
-      --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 \
-      --command 'ALTER ROLE virki_migrator CREATEDB'
-    ;;
-  *)
-    echo 'VIRKI_LOCAL_MIGRATOR_CREATEDB must be true or false.' >&2
-    exit 1
-    ;;
-esac
+psql --no-psqlrc --no-password --host="$PGHOST" --port="$PGPORT" \
+  --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
+\getenv database_name POSTGRES_DB
+\getenv service_roles_enabled VIRKI_DEDICATED_DB_ROLES
+\getenv hub_password VIRKI_HUB_DB_PASSWORD
+\getenv issuer_password VIRKI_ISSUER_DB_PASSWORD
+\getenv session_cleanup_password VIRKI_SESSION_CLEANUP_DB_PASSWORD
+
+BEGIN;
+
+SELECT format(
+  'ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  role_name,
+  CASE WHEN :'service_roles_enabled' = 'true' THEN role_password ELSE NULL END
+)
+FROM (VALUES
+  ('virki_hub', :'hub_password'),
+  ('virki_issuer', :'issuer_password'),
+  ('virki_session_cleanup', :'session_cleanup_password')
+) AS service_roles(role_name, role_password)
+\gexec
+
+DO $$
+DECLARE
+  membership record;
+BEGIN
+  FOR membership IN
+    SELECT granted_role.rolname AS granted_role_name, member_role.rolname AS member_role_name
+    FROM pg_auth_members AS role_membership
+    JOIN pg_roles AS granted_role ON granted_role.oid = role_membership.roleid
+    JOIN pg_roles AS member_role ON member_role.oid = role_membership.member
+    WHERE granted_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+       OR member_role.rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+  LOOP
+    EXECUTE format('REVOKE %I FROM %I', membership.granted_role_name, membership.member_role_name);
+  END LOOP;
+END
+$$;
+
+REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE :"database_name" FROM virki_hub, virki_issuer, virki_session_cleanup;
+GRANT CONNECT ON DATABASE :"database_name" TO virki_hub, virki_issuer, virki_session_cleanup;
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM virki_hub, virki_issuer, virki_session_cleanup;
+GRANT USAGE ON SCHEMA public TO virki_hub, virki_issuer, virki_session_cleanup;
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM virki_hub, virki_issuer, virki_session_cleanup;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM virki_hub, virki_issuer, virki_session_cleanup;
+REVOKE ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public FROM virki_hub, virki_issuer, virki_session_cleanup;
+
+DO $$
+DECLARE
+  item record;
+BEGIN
+  FOR item IN
+    SELECT namespace.nspname AS schema_name, relation.relname AS relation_name, attribute.attname AS column_name
+    FROM pg_class AS relation
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_attribute AS attribute ON attribute.attrelid = relation.oid
+    WHERE namespace.nspname = 'public'
+      AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND attribute.attnum > 0 AND NOT attribute.attisdropped
+  LOOP
+    EXECUTE format(
+      'REVOKE ALL PRIVILEGES (%I) ON TABLE %I.%I FROM virki_hub, virki_issuer, virki_session_cleanup',
+      item.column_name, item.schema_name, item.relation_name
+    );
+  END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+  item record;
+BEGIN
+  FOR item IN
+    SELECT t.typname
+    FROM pg_type AS t
+    JOIN pg_namespace AS n ON n.oid = t.typnamespace
+    WHERE n.nspname = 'public'
+      AND t.typtype IN ('d', 'e', 'm', 'r')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_depend AS dependency
+        WHERE dependency.classid = 'pg_type'::regclass
+          AND dependency.objid = t.oid
+          AND dependency.refclassid = 'pg_extension'::regclass
+          AND dependency.deptype = 'e'
+      )
+  LOOP
+    EXECUTE format('REVOKE ALL PRIVILEGES ON TYPE public.%I FROM virki_hub, virki_issuer, virki_session_cleanup', item.typname);
+  END LOOP;
+
+  IF to_regnamespace('virki_security') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA virki_security FROM virki_hub, virki_issuer, virki_session_cleanup';
+  END IF;
+END
+$$;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
+  REVOKE ALL PRIVILEGES ON TABLES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON TABLES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
+  REVOKE ALL PRIVILEGES ON SEQUENCES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON SEQUENCES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
+  REVOKE ALL PRIVILEGES ON ROUTINES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON ROUTINES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator
+  REVOKE USAGE ON TYPES FROM virki_hub, virki_issuer, virki_session_cleanup;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  REVOKE USAGE ON TYPES FROM virki_hub, virki_issuer, virki_session_cleanup;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE ON TABLES TO virki_hub;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO virki_hub;
+ALTER DEFAULT PRIVILEGES FOR ROLE virki_migrator IN SCHEMA public
+  GRANT USAGE ON TYPES TO virki_hub;
+
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO virki_hub;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO virki_hub;
+DO $$
+DECLARE
+  item record;
+  table_name text;
+BEGIN
+  FOR item IN
+    SELECT t.typname
+    FROM pg_type AS t
+    JOIN pg_namespace AS n ON n.oid = t.typnamespace
+    WHERE n.nspname = 'public'
+      AND t.typtype IN ('d', 'e', 'm', 'r')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_depend AS dependency
+        WHERE dependency.classid = 'pg_type'::regclass
+          AND dependency.objid = t.oid
+          AND dependency.refclassid = 'pg_extension'::regclass
+          AND dependency.deptype = 'e'
+      )
+  LOOP
+    EXECUTE format('GRANT USAGE ON TYPE public.%I TO virki_hub', item.typname);
+  END LOOP;
+
+  FOREACH table_name IN ARRAY ARRAY[
+    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',
+    'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',
+    'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'
+  ] LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
+      EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_hub', table_name);
+    END IF;
+  END LOOP;
+
+  IF to_regclass('public."SanitizedAuditReference"') IS NOT NULL THEN
+    EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON TABLE public."SanitizedAuditReference" FROM virki_hub';
+    EXECUTE 'GRANT SELECT ON TABLE public."SanitizedAuditReference" TO virki_hub';
+  END IF;
+END
+$$;
+
+DO $$
+DECLARE
+  table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY[
+    'User', 'Session', 'UserProjectGrant', 'ProjectConnection', 'LoginRateLimit',
+    'OidcArtifact', 'OidcPairwiseSubject', 'PasskeyChallenge', 'DeviceChallenge',
+    'AccountRecoveryRequest', 'RecoveryEmailRebind', 'TrustedDevice', 'SecurityElevation'
+  ] LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT ON TABLE public.%I TO virki_issuer', table_name);
+    END IF;
+  END LOOP;
+
+  FOREACH table_name IN ARRAY ARRAY['LoginRateLimit', 'OidcArtifact', 'OidcPairwiseSubject'] LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
+      EXECUTE format('GRANT INSERT, UPDATE ON TABLE public.%I TO virki_issuer', table_name);
+    END IF;
+  END LOOP;
+
+  FOREACH table_name IN ARRAY ARRAY[
+    'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'DeviceChallenge',
+    'AccountRecoveryRequest', 'RecoveryEmailRebind', 'TrustedDevice', 'SecurityElevation'
+  ] LOOP
+    IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
+      EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_issuer', table_name);
+    END IF;
+  END LOOP;
+
+  IF to_regclass('public."SecurityElevation"') IS NOT NULL THEN
+    EXECUTE 'GRANT UPDATE ON TABLE public."SecurityElevation" TO virki_issuer';
+  END IF;
+
+  IF to_regclass('public."Session"') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT, DELETE ON TABLE public."Session" TO virki_session_cleanup';
+  END IF;
+  IF to_regclass('public."LoginRateLimit"') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT, DELETE ON TABLE public."LoginRateLimit" TO virki_session_cleanup';
+  END IF;
+
+  IF to_regclass('public."AuditLog"') IS NOT NULL THEN
+    FOREACH table_name IN ARRAY ARRAY['virki_hub', 'virki_issuer', 'virki_session_cleanup'] LOOP
+      EXECUTE format('REVOKE UPDATE, DELETE ON TABLE public."AuditLog" FROM %I', table_name);
+      EXECUTE format('REVOKE INSERT ON TABLE public."AuditLog" FROM %I', table_name);
+      EXECUTE format('REVOKE INSERT ("createdAt") ON TABLE public."AuditLog" FROM %I', table_name);
+      EXECUTE format('GRANT INSERT ("id", "eventType", "actorUserId", "actorEmailHash", "result", "resource", "message", "metadata", "schemaVersion", "category", "severity", "action", "reason", "actorRef", "actorRole", "targetRef", "sessionRef", "deviceRef", "requestId", "service", "route", "method", "networkProvenance", "beforeState", "afterState") ON TABLE public."AuditLog" TO %I', table_name);
+      EXECUTE format('GRANT INSERT ("createdAt") ON TABLE public."AuditLog" TO %I', table_name);
+    END LOOP;
+    EXECUTE 'GRANT SELECT ("id") ON TABLE public."AuditLog" TO virki_issuer, virki_session_cleanup';
+  END IF;
+
+  IF to_regclass('public."_prisma_migrations"') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public."_prisma_migrations" FROM virki_hub, virki_issuer, virki_session_cleanup';
+  END IF;
+END
+$$;
+
+DO $$
+DECLARE
+  item record;
+BEGIN
+  FOR item IN
+    SELECT DISTINCT t.typname
+    FROM pg_attribute AS attribute
+    JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_type AS t ON t.oid = attribute.atttypid
+    WHERE namespace.nspname = 'public'
+      AND relation.relname = ANY(ARRAY[
+        'User', 'Session', 'UserProjectGrant', 'ProjectConnection', 'LoginRateLimit',
+        'OidcArtifact', 'OidcPairwiseSubject', 'PasskeyChallenge', 'DeviceChallenge',
+        'AccountRecoveryRequest', 'RecoveryEmailRebind', 'TrustedDevice', 'SecurityElevation', 'AuditLog'
+      ])
+      AND attribute.attnum > 0 AND NOT attribute.attisdropped
+      AND t.typtype IN ('d', 'e', 'm', 'r')
+  LOOP
+    EXECUTE format('GRANT USAGE ON TYPE public.%I TO virki_issuer', item.typname);
+  END LOOP;
+
+  FOR item IN
+    SELECT DISTINCT t.typname
+    FROM pg_attribute AS attribute
+    JOIN pg_class AS relation ON relation.oid = attribute.attrelid
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    JOIN pg_type AS t ON t.oid = attribute.atttypid
+    WHERE namespace.nspname = 'public'
+      AND relation.relname = ANY(ARRAY['Session', 'LoginRateLimit', 'AuditLog'])
+      AND attribute.attnum > 0 AND NOT attribute.attisdropped
+      AND t.typtype IN ('d', 'e', 'm', 'r')
+  LOOP
+    EXECUTE format('GRANT USAGE ON TYPE public.%I TO virki_session_cleanup', item.typname);
+  END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  IF to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NOT NULL
+     AND to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA virki_security FROM PUBLIC, virki_hub, virki_issuer, virki_session_cleanup';
+    EXECUTE 'GRANT USAGE ON SCHEMA virki_security TO virki_issuer';
+    EXECUTE 'ALTER FUNCTION virki_security.lock_oidc_interaction_connection(text) OWNER TO virki_migrator';
+    EXECUTE 'ALTER FUNCTION virki_security.lock_oidc_authorization(text, text) OWNER TO virki_migrator';
+
+    FOREACH role_name IN ARRAY ARRAY[
+      'virki_runtime', 'virki_runtime_test', 'virki_hub', 'virki_issuer',
+      'virki_session_cleanup', 'virki_audit_maintenance'
+    ] LOOP
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+        EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM %I', role_name);
+        EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM %I', role_name);
+      END IF;
+    END LOOP;
+
+    EXECUTE 'REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM PUBLIC';
+    EXECUTE 'REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM PUBLIC';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_issuer';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_issuer';
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_runtime_test') THEN
+      EXECUTE 'GRANT USAGE ON SCHEMA virki_security TO virki_runtime_test';
+      EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_runtime_test';
+      EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_runtime_test';
+    END IF;
+
+    IF to_regprocedure('virki_security.delete_expired_audit_logs()') IS NOT NULL THEN
+      EXECUTE 'REVOKE ALL ON FUNCTION virki_security.delete_expired_audit_logs() FROM virki_hub, virki_issuer, virki_session_cleanup';
+    END IF;
+    IF to_regprocedure('virki_security.enforce_audit_log_timestamp()') IS NOT NULL THEN
+      EXECUTE 'REVOKE ALL ON FUNCTION virki_security.enforce_audit_log_timestamp() FROM virki_hub, virki_issuer, virki_session_cleanup';
+    END IF;
+  END IF;
+END
+$$;
+
+SELECT format(
+  'ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
+  role_name, role_password
+)
+FROM (VALUES
+  ('virki_hub', :'hub_password'),
+  ('virki_issuer', :'issuer_password'),
+  ('virki_session_cleanup', :'session_cleanup_password')
+) AS service_roles(role_name, role_password)
+WHERE :'service_roles_enabled' = 'true'
+\gexec
+COMMIT;
+SQL

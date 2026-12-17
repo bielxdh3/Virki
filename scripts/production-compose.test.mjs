@@ -15,6 +15,7 @@ const cloudflareTemplate = readFileSync(path.join(repositoryRoot, "infra", "clou
 const environmentTemplate = readFileSync(path.join(repositoryRoot, ".env.example"), "utf8");
 const databaseRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "10-virki-database-roles.sh"), "utf8");
 const emailWorkerRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "11-virki-email-worker-role.sh"), "utf8");
+const sessionRoleHealthcheck = readFileSync(path.join(repositoryRoot, "packages", "database", "src", "session-role-healthcheck.ts"), "utf8");
 const productionServer = readFileSync(path.join(repositoryRoot, "scripts", "production-server.sh"), "utf8");
 
 function serviceBlock(compose, service) {
@@ -118,6 +119,63 @@ test("restore migration override isolates migrate while normal migration uses th
   assert.deepEqual(Object.keys(restored.services.postgres.networks).sort(), ["default"]);
 });
 
+test("development Compose authenticates OIDC as virki_issuer", () => {
+  const rendered = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" }));
+  const issuerDatabaseUrl = new URL(rendered.services["oidc-issuer"].environment.DATABASE_URL);
+
+  assert.equal(
+    decodeURIComponent(issuerDatabaseUrl.username),
+    "virki_issuer",
+    "The local issuer must authenticate with the database role granted the OIDC lock capabilities."
+  );
+});
+
+test("development Compose provisions dedicated database roles and reconciles existing volumes before app startup", () => {
+  const rendered = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" }));
+  const postgres = rendered.services.postgres;
+  const roleInitializer = rendered.services["postgres-role-init"];
+  assert.ok(roleInitializer, "Local Compose must reconcile role credentials on every startup, including persistent volumes.");
+
+  for (const secret of [
+    "VIRKI_HUB_DB_PASSWORD", "VIRKI_ISSUER_DB_PASSWORD", "VIRKI_SESSION_CLEANUP_DB_PASSWORD"
+  ]) {
+    assert.equal(
+      postgres.environment[secret],
+      environmentTemplate.match(new RegExp(`^${secret}=(.+)$`, "mu"))?.[1],
+      `Local PostgreSQL must receive ${secret} to enable its dedicated role on a fresh volume.`
+    );
+    assert.equal(
+      roleInitializer?.environment[secret],
+      postgres.environment[secret],
+      `Existing-volume reconciliation must use the same ${secret} as PostgreSQL initialization.`
+    );
+  }
+
+  assert.equal(roleInitializer.image, postgres.image, "Role reconciliation must use the same pinned PostgreSQL client image.");
+  assert.equal(roleInitializer.environment.VIRKI_DATABASE_ROLE_INIT_TRANSPORT, "compose");
+  assert.equal(roleInitializer.entrypoint[1], "/docker-entrypoint-initdb.d/10-virki-database-roles.sh");
+  assert.equal(roleInitializer.ports, undefined, "The one-shot role reconciler must not publish a network port.");
+  assert.deepEqual(Object.keys(roleInitializer.networks), ["default"], "The role reconciler must use only the private database network.");
+  assert.match(databaseRoleSetup, /compose\)[\s\S]*?PGHOST=postgres[\s\S]*?PGPASSWORD="\$POSTGRES_PASSWORD"/u,
+    "Compose reconciliation must use only its fixed internal PostgreSQL service and bootstrap credential.");
+
+  for (const service of ["hub", "oidc-issuer"]) {
+    assert.equal(
+      rendered.services[service].depends_on["postgres-role-init"].condition,
+      "service_completed_successfully",
+      `${service} must wait for least-privilege roles to be enabled on fresh and existing volumes.`
+    );
+  }
+});
+
 test("production exposes only the public site and loopback application surfaces", () => {
   for (const service of ["public-site", "hub"]) {
     assert.match(serviceBlock(productionCompose, service), /127\.0\.0\.1:/u);
@@ -127,6 +185,27 @@ test("production exposes only the public site and loopback application surfaces"
   }
   assert.doesNotMatch(productionCompose, /^\x20{2}intake:/mu);
   assert.doesNotMatch(productionCompose, /VIRKI_INTAKE|apps\/intake/iu);
+});
+
+test("production service healthchecks verify their effective database roles", () => {
+  for (const [service, healthcheckName] of [
+    ["hub", "hub"], ["oidc-issuer", "issuer"], ["session-cleanup", "session-cleanup"],
+  ]) {
+    const block = serviceBlock(productionCompose, service);
+    assert.match(block, /healthcheck:/u, `${service} needs a healthcheck`);
+    const roleCheck = service === "session-cleanup"
+      ? /session-role-healthcheck\.ts", "session-cleanup"/u
+      : new RegExp(`packages/database/src/session-role-healthcheck\\.ts ${healthcheckName}`, "u");
+    assert.match(block, roleCheck,
+      `${service} healthcheck must verify the role used by its DATABASE_URL`);
+  }
+
+  assert.match(serviceBlock(productionCompose, "hub"), /api\/health/u,
+    "Hub must keep its HTTP readiness check after verifying its PostgreSQL role");
+  assert.match(serviceBlock(productionCompose, "oidc-issuer"), /\.well-known\/openid-configuration/u,
+    "Issuer must keep its HTTP readiness check after verifying its PostgreSQL role");
+  assert.match(sessionRoleHealthcheck, /current_user AS "current_user"/u);
+  assert.match(sessionRoleHealthcheck, /session_user AS "session_user"/u);
 });
 
 test("the SMTP worker alone receives its configurable provider send interval with unchanged 250ms default", () => {
@@ -157,6 +236,21 @@ test("database privilege transition guide documents the dedicated email-worker r
   ]) assert.match(guide, new RegExp(`\\b${table}\\b`, "u"));
   assert.match(guide, /runtime[\s\S]{0,120}DELETE[\s\S]{0,160}seven/u);
   assert.doesNotMatch(guide.split("## Initialization and legacy volumes")[0], /email worker `DATABASE_URL` for `virki_runtime`/u);
+});
+
+test("database privilege guide does not describe the AuditLog ID grant as row-scoped", () => {
+  const guide = readFileSync(path.join(repositoryRoot, "docs", "database-privilege-transition.md"), "utf8");
+  const roleSection = guide.replace(/\r\n/gu, "\n").split("## Runtime boundary")[0];
+  const auditRoleDescriptions = roleSection.split(/\n\n/u).filter((paragraph) =>
+    /issuer/iu.test(paragraph) && /AuditLog/u.test(paragraph));
+
+  assert.equal(auditRoleDescriptions.length, 2, "both service-role descriptions must document the audit ID grant");
+  for (const description of auditRoleDescriptions) {
+    assert.match(description, /column-level `SELECT` on `AuditLog\.id`/u);
+    assert.match(description, /read IDs from existing audit rows/u);
+    assert.match(description, /INSERT \.\.\. RETURNING id/u);
+    assert.match(description, /does not scope the database grant to the inserted row/u);
+  }
 });
 
 test("production Hub requires explicit perimeter selection and native never depends on Access-only variables", () => {
@@ -356,6 +450,11 @@ test("runtime DELETE grants are explicit and default to denied", () => {
 test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay separated", () => {
   const postgres = serviceBlock(productionCompose, "postgres");
   const developmentPostgres = serviceBlock(developmentCompose, "postgres");
+  const renderedDevelopmentPostgres = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" })).services.postgres;
   const migrator = serviceBlock(productionCompose, "migrate");
   const emailWorker = serviceBlock(productionCompose, "email-worker");
   const applicationServices = ["hub", "oidc-issuer", "session-cleanup"]
@@ -363,18 +462,29 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
 
   assert.match(postgres, /POSTGRES_USER:\s*\$\{POSTGRES_USER:-virki_bootstrap\}/u);
   assert.match(postgres, /VIRKI_RUNTIME_DB_PASSWORD:\s*\$\{VIRKI_RUNTIME_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_HUB_DB_PASSWORD:\s*\$\{VIRKI_HUB_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_ISSUER_DB_PASSWORD:\s*\$\{VIRKI_ISSUER_DB_PASSWORD:\?/u);
+  assert.match(postgres, /VIRKI_SESSION_CLEANUP_DB_PASSWORD:\s*\$\{VIRKI_SESSION_CLEANUP_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_MIGRATOR_DB_PASSWORD:\s*\$\{VIRKI_MIGRATOR_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_PASSWORD:\s*\$\{VIRKI_EMAIL_WORKER_DB_PASSWORD:\?/u);
   assert.match(postgres, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\s*\$\{VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:\?/u);
   assert.doesNotMatch(postgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB/u);
-  assert.match(developmentPostgres, /VIRKI_LOCAL_MIGRATOR_CREATEDB:\s*"true"/u);
-  assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\) ;;\s+true\)[\s\S]*?ALTER ROLE virki_migrator CREATEDB/u);
+  assert.equal(renderedDevelopmentPostgres.environment.VIRKI_LOCAL_MIGRATOR_CREATEDB, "true");
+  assert.match(databaseRoleSetup, /case "\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}" in\s+false\|true\) ;;[\s\S]*?VIRKI_LOCAL_MIGRATOR_CREATEDB=\$\{VIRKI_LOCAL_MIGRATOR_CREATEDB:-false\}/u);
+  assert.match(databaseRoleSetup, /SELECT format\(\s*'ALTER ROLE virki_migrator LOGIN NOSUPERUSER %s NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',\s*CASE WHEN :'migrator_createdb' = 'true' THEN 'CREATEDB' ELSE 'NOCREATEDB' END,/u);
   assert.match(postgres, /\.\/postgres-init\/10-virki-database-roles\.sh:[^\n]*:ro/u);
   assert.match(postgres, /pg_isready -h 127\.0\.0\.1/u);
   assert.match(developmentPostgres, /pg_isready -h 127\.0\.0\.1/u);
   assert.match(migrator, /MIGRATION_DATABASE_URL:\s*\$\{MIGRATION_DATABASE_URL:\?/u);
   assert.doesNotMatch(migrator, /^\s+DATABASE_URL:/mu);
-  assert.ok(applicationServices.every((block) => /DATABASE_URL:\s*\$\{DATABASE_URL:\?/u.test(block)));
+  const serviceDatabaseUrls = [
+    ["hub", "HUB_DATABASE_URL"],
+    ["oidc-issuer", "ISSUER_DATABASE_URL"],
+    ["session-cleanup", "SESSION_CLEANUP_DATABASE_URL"]
+  ];
+  assert.ok(serviceDatabaseUrls.every(([service, variable]) =>
+    new RegExp(`DATABASE_URL:\\s*\\$\\{${variable}:\\?`, "u").test(serviceBlock(productionCompose, service))));
+  assert.ok(applicationServices.every((block) => !/DATABASE_URL:\s*\$\{DATABASE_URL:\?/u.test(block)));
   assert.ok(applicationServices.every((block) => !/MIGRATION_DATABASE_URL|POSTGRES_PASSWORD|VIRKI_RUNTIME_DB_PASSWORD|VIRKI_MIGRATOR_DB_PASSWORD/u.test(block)));
   assert.match(emailWorker, /DATABASE_URL:\s*\$\{EMAIL_WORKER_DATABASE_URL:\?/u);
   assert.doesNotMatch(emailWorker, /DATABASE_URL:\s*\$\{DATABASE_URL:/u);
@@ -385,6 +495,12 @@ test("runtime, migrator, email worker, and PostgreSQL bootstrap credentials stay
   assert.match(productionServer, /reconcile_application_database_roles\(\)/u);
   assert.match(environmentTemplate, /^POSTGRES_USER=virki_bootstrap$/mu);
   assert.match(environmentTemplate, /^DATABASE_URL=postgresql:\/\/virki_runtime:/mu);
+  assert.match(environmentTemplate, /^HUB_DATABASE_URL=postgresql:\/\/virki_hub:/mu);
+  assert.match(environmentTemplate, /^ISSUER_DATABASE_URL=postgresql:\/\/virki_issuer:/mu);
+  assert.match(environmentTemplate, /^SESSION_CLEANUP_DATABASE_URL=postgresql:\/\/virki_session_cleanup:/mu);
+  assert.match(environmentTemplate, /^VIRKI_HUB_DB_PASSWORD=replace-with/mu);
+  assert.match(environmentTemplate, /^VIRKI_ISSUER_DB_PASSWORD=replace-with/mu);
+  assert.match(environmentTemplate, /^VIRKI_SESSION_CLEANUP_DB_PASSWORD=replace-with/mu);
   assert.match(environmentTemplate, /^MIGRATION_DATABASE_URL=postgresql:\/\/virki_migrator:/mu);
   assert.match(environmentTemplate, /^VIRKI_RUNTIME_DB_PASSWORD=replace-with-64-hex-character-secret$/mu);
   assert.match(environmentTemplate, /^VIRKI_MIGRATOR_DB_PASSWORD=replace-with-a-different-64-hex-character-secret$/mu);

@@ -67,7 +67,7 @@ try {
   const port = docker.port();
   const databaseUrl = buildDatabaseUrl(port);
 
-  runSql("CREATE ROLE virki_audit_maintenance NOLOGIN");
+  runSql("CREATE ROLE virki_runtime NOLOGIN; CREATE ROLE virki_migrator NOLOGIN; CREATE ROLE virki_audit_maintenance NOLOGIN; CREATE ROLE virki_hub NOLOGIN; CREATE ROLE virki_issuer NOLOGIN; CREATE ROLE virki_session_cleanup NOLOGIN;");
 
   const temporaryPrismaDirectory = path.join(temporaryDirectory, "prisma");
   const temporaryMigrationsDirectory = path.join(temporaryPrismaDirectory, "migrations");

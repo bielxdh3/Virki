@@ -25,7 +25,7 @@ const BUILDX = "C:\\Program Files\\Docker\\cli-plugins\\docker-buildx.exe";
 const POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 export const LINUX_CI_DOCKER = "/usr/bin/docker";
 export const LINUX_CI_ENGINE = "unix:///var/run/docker.sock";
-const SECRET_ENV = /^(?:POSTGRES_(?:PASSWORD|DB|USER|HOST_AUTH_METHOD|INITDB_ARGS)|VIRKI_(?:RUNTIME_DB_PASSWORD|MIGRATOR_DB_PASSWORD|AUDIT_MAINTENANCE_DB_PASSWORD|E2E_DATABASE_PASSWORD|TEST_MIGRATOR_PASSWORD)|(?:MIGRATION_)?DATABASE_URL|PGPASSWORD|AUDIT_LOG_RETENTION_DAYS)$/u;
+const SECRET_ENV = /^(?:POSTGRES_(?:PASSWORD|DB|USER|HOST_AUTH_METHOD|INITDB_ARGS)|VIRKI_(?:RUNTIME_DB_PASSWORD|HUB_DB_PASSWORD|ISSUER_DB_PASSWORD|SESSION_CLEANUP_DB_PASSWORD|MIGRATOR_DB_PASSWORD|AUDIT_MAINTENANCE_DB_PASSWORD|E2E_DATABASE_PASSWORD|TEST_MIGRATOR_PASSWORD|ISSUER_TEST_DATABASE_URL|CORE_TEST_DATABASE_CONFIRM|OIDC_ADAPTER_KEY)|(?:MIGRATION_)?DATABASE_URL|PGPASSWORD|AUDIT_LOG_RETENTION_DAYS|NODE_ENV)$/u;
 
 export function requireRoleFixtureLocalEnvironment(env = process.env, platform = process.platform) {
   const linuxCI = platform === "linux" && env.VIRKI_ROLE_FIXTURE_LINUX_CI === "1" &&
@@ -203,6 +203,9 @@ function expectedPostgresCreate(name, runId) {
     "--env", "POSTGRES_USER=virki_bootstrap",
     "--env=POSTGRES_PASSWORD",
     "--env=VIRKI_RUNTIME_DB_PASSWORD",
+    "--env=VIRKI_HUB_DB_PASSWORD",
+    "--env=VIRKI_ISSUER_DB_PASSWORD",
+    "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD",
     "--env=VIRKI_MIGRATOR_DB_PASSWORD",
     "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD",
     "--env=AUDIT_LOG_RETENTION_DAYS",
@@ -227,11 +230,28 @@ function expectedMigrationRun(name, fixture, runId, imageTag, command, databaseK
   ];
 }
 
+function expectedDedicatedIssuerOidcRun(name, fixture, runId, imageTag) {
+  return [
+    "run", "--name", name, "--network", `${fixture}-net`,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `${RUN_LABEL}=${runId}`,
+    "--label", `${FIXTURE_LABEL}=${fixture}`,
+    "--label", `${KIND_LABEL}=migration-runner`,
+    "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
+    "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
+    "--env", "NODE_ENV", "--entrypoint", "node", imageTag,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs",
+  ];
+}
+
 const MIGRATOR_COMMANDS = [
   ["/app/packages/database/scripts/prisma-migrate.mjs", "deploy"],
   ["/app/packages/database/scripts/prisma-migrate.mjs", "status"],
   ["/app/node_modules/prisma/build/index.js", "migrate", "deploy",
     "--schema", "/app/packages/database/prisma/schema.prisma"],
+  ...["hub", "issuer", "session-cleanup"].map((service) => [
+    "--import", "tsx", "/app/packages/database/src/session-role-healthcheck.ts", service,
+  ]),
 ];
 
 const CONTAINER_FORMATS = new Set([
@@ -310,10 +330,13 @@ function requireReviewedRoleArguments(args, state) {
     const n = args[2];
     // The fixture ID is the fixed prefix before the trailing migration suffix.
     const parent = n?.replace(/-migrate-[a-f0-9]{12}$/u, "");
+    const migrationCommand = MIGRATOR_COMMANDS.some((cmd) => ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((key) =>
+      [false, true].some((retention) =>
+        identicalArgs(args, expectedMigrationRun(n, parent, state.runId, state.imageTag, cmd, key, retention)))));
+    const dedicatedIssuerRegression = !!state.image && !!state.imageTag &&
+      identicalArgs(args, expectedDedicatedIssuerOidcRun(n, parent, state.runId, state.imageTag));
     allowed = MIGRATOR_NAME.test(n ?? "") && !!state.image && !!state.imageTag &&
-      MIGRATOR_COMMANDS.some((cmd) => ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((key) =>
-        [false, true].some((retention) =>
-          identicalArgs(args, expectedMigrationRun(n, parent, state.runId, state.imageTag, cmd, key, retention)))));
+      (migrationCommand || dedicatedIssuerRegression);
   } else if (["start", "stop", "rm"].includes(op)) {
     allowed = container(args.at(-1)) &&
       (op === "rm" ? (args.length === 2 || identicalArgs(args, ["rm", "--force", args[2]])) : args.length === 2);
@@ -351,7 +374,7 @@ function requireReviewedRoleArguments(args, state) {
     while (args[index]?.startsWith("--env=")) vars.push(args[index++]);
     const target = args[index++];
     const command = args.slice(index);
-    const scripts = ["--env=VIRKI_RUNTIME_DB_PASSWORD", "--env=VIRKI_MIGRATOR_DB_PASSWORD", "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"];
+    const scripts = ["--env=VIRKI_RUNTIME_DB_PASSWORD", "--env=VIRKI_HUB_DB_PASSWORD", "--env=VIRKI_ISSUER_DB_PASSWORD", "--env=VIRKI_SESSION_CLEANUP_DB_PASSWORD", "--env=VIRKI_MIGRATOR_DB_PASSWORD", "--env=VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"];
     allowed = container(target) && (
       (!interactive && vars.length === 0 && identicalArgs(command, ["mkdir", "-m", "0700", "/test"]) && index === 2) ||
       (!interactive && vars.length === 0 && command.length === 2 && command[0] === "sha256sum" && ROLE_PATHS.has(command[1])) ||
@@ -360,7 +383,7 @@ function requireReviewedRoleArguments(args, state) {
       (!interactive && identicalArgs(vars, ["--env=VIRKI_E2E_DATABASE_PASSWORD"]) && command.length === 2 && command[0] === "sh" && command[1].endsWith("/20-virki-e2e-runtime-test-role.sh") && ROLE_PATHS.has(command[1])) ||
       (!interactive && identicalArgs(vars, ["--env=PGPASSWORD"]) && command.length === 14 &&
         identicalArgs(command.slice(0, 5), PSQL_PREFIX) &&
-        ["virki_bootstrap", "virki_runtime", "virki_runtime_test", "virki_migrator", "virki_audit_maintenance", "virki_connect_probe"].includes(command[5]) &&
+        ["virki_bootstrap", "virki_runtime", "virki_runtime_test", "virki_migrator", "virki_audit_maintenance", "virki_connect_probe", "virki_hub", "virki_issuer", "virki_session_cleanup"].includes(command[5]) &&
         identicalArgs(command.slice(6, 10), DB_SUFFIX) &&
         identicalArgs(command.slice(10, 14), ["--tuples-only", "--no-align", "--command", command[13]]) &&
         typeof command[13] === "string" && command[13].length > 0 && command[13].length < 32_768) ||
@@ -833,10 +856,13 @@ export class OwnedRoleDocker {
       if (kind === "postgres" && !identicalArgs(args, expectedPostgresCreate(fixture, this.runId))) {
         throw Error("Role fixture refused an unreviewed PostgreSQL creation profile.");
       }
-      if (kind === "migration-runner" && !MIGRATOR_COMMANDS.some((command) =>
+      const migrationCommand = kind === "migration-runner" && MIGRATOR_COMMANDS.some((command) =>
         ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((databaseKey) =>
           [false, true].some((retention) => identicalArgs(args,
-            expectedMigrationRun(name, fixture, this.runId, this.imageTag, command, databaseKey, retention)))))) {
+            expectedMigrationRun(name, fixture, this.runId, this.imageTag, command, databaseKey, retention)))));
+      const dedicatedIssuerRegression = kind === "migration-runner" &&
+        identicalArgs(args, expectedDedicatedIssuerOidcRun(name, fixture, this.runId, this.imageTag));
+      if (kind === "migration-runner" && !migrationCommand && !dedicatedIssuerRegression) {
         throw Error("Role fixture refused an unreviewed migrator execution profile.");
       }
       if (kind === "migration-runner") {
