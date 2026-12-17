@@ -119,6 +119,21 @@ test("restore migration override isolates migrate while normal migration uses th
   assert.deepEqual(Object.keys(restored.services.postgres.networks).sort(), ["default"]);
 });
 
+test("development Compose authenticates OIDC as virki_issuer", () => {
+  const rendered = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" }));
+  const issuerDatabaseUrl = new URL(rendered.services["oidc-issuer"].environment.DATABASE_URL);
+
+  assert.equal(
+    decodeURIComponent(issuerDatabaseUrl.username),
+    "virki_issuer",
+    "The local issuer must authenticate with the database role granted the OIDC lock capabilities."
+  );
+});
+
 test("production exposes only the public site and loopback application surfaces", () => {
   for (const service of ["public-site", "hub"]) {
     assert.match(serviceBlock(productionCompose, service), /127\.0\.0\.1:/u);
@@ -183,7 +198,7 @@ test("database privilege transition guide documents the dedicated email-worker r
 
 test("database privilege guide does not describe the AuditLog ID grant as row-scoped", () => {
   const guide = readFileSync(path.join(repositoryRoot, "docs", "database-privilege-transition.md"), "utf8");
-  const roleSection = guide.split("## Runtime boundary")[0];
+  const roleSection = guide.replace(/\r\n/gu, "\n").split("## Runtime boundary")[0];
   const auditRoleDescriptions = roleSection.split(/\n\n/u).filter((paragraph) =>
     /issuer/iu.test(paragraph) && /AuditLog/u.test(paragraph));
 
