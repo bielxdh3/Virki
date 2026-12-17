@@ -269,7 +269,7 @@ test("remote actions use a fixed list and a non-interactive Linux Bash runner", 
 
 test("prepared recovery commands pin the accepted release and verify the recorded checkpoint backup", () => {
   const server = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
-  for (const action of ["rehearse-prepared", "recover-prepared"]) {
+  for (const action of ["rehearse-prepared", "recover-prepared", "backup-verify-prepared"]) {
     assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
     assert.match(server, /readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'/u);
   }
@@ -279,6 +279,42 @@ test("prepared recovery commands pin the accepted release and verify the recorde
   assert.match(server, /grep -Fxq "backup_name=\$migration_guard_backup_name" "\$verification_path"/u);
   assert.match(server, /assert_prepared_recovery_target\(\)/u);
   assert.match(server, /assert_migration_guard_verified/u);
+});
+
+test("prepared backup proof renewal is pinned to the accepted staged SHA while CI gates the current tool", async () => {
+  assert.throws(
+    () => parseRemoteProductionCommand(["backup-verify-prepared"]),
+    (error) => error instanceof ProductionRevisionError && error.code === "ARGUMENT_INVALID",
+  );
+  assert.equal(parseRemoteProductionCommand(["backup-verify-prepared", "--revision", preparedRecoveryRevision]), "backup-verify-prepared");
+  assert.throws(
+    () => parseRemoteProductionCommand(["backup-verify-prepared", "--revision", "f".repeat(40)]),
+    (error) => error instanceof ProductionRevisionError && error.code === "REVISION_INVALID",
+  );
+
+  const calls = [];
+  const result = await runRemoteProductionCommand(["backup-verify-prepared", "--revision", preparedRecoveryRevision], {
+    config: operatorConfig,
+    inspectSource: (options) => {
+      assert.equal(options.expectedRevision, undefined, "the staged SHA must not replace the recovery tool source SHA");
+      return { branch: "main", revision };
+    },
+    verifyCi: ({ revision: exact }) => {
+      assert.equal(exact, revision, "CI must gate the current backup renewal tool");
+      return { ok: true, lines: ["exact tool SHA green"] };
+    },
+    preflight: () => ({ status: 0, lines: ["native Linux preflight ok"] }),
+    execute: (command, args) => {
+      calls.push({ command, args });
+      assert.equal(command, "ssh");
+      assert.match(args.at(-1), new RegExp(`backup-verify-prepared ${operatorConfig.root} ${preparedRecoveryRevision}$`, "u"));
+      return { status: 0, stdout: "Pinned backup proof renewed.\n" };
+    },
+  });
+
+  assert.equal(result.status, 0);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(result.lines, ["native Linux preflight ok", "Pinned backup proof renewed."]);
 });
 
 test("first ADMIN bootstrap uses a protected SSH TTY and carries no credential as an argument", () => {
@@ -325,7 +361,7 @@ test("prepared recovery and pinned resume target only the accepted staged SHA wh
   const toolRevision = revision;
   const stagedRevision = preparedRecoveryRevision;
 
-  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]) {
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]) {
     assert.equal(parseRemoteProductionCommand([action, "--revision", stagedRevision]), action);
     const calls = [];
     const result = await runRemoteProductionCommand([action, "--revision", stagedRevision], {
@@ -375,7 +411,7 @@ test("ordinary maintenance-off always targets the CI-verified tool SHA", async (
 });
 
 test("prepared recovery requires an explicit well-formed staged SHA", () => {
-  for (const action of ["rehearse-prepared", "recover-prepared"]) {
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]) {
     assert.throws(() => parseRemoteProductionCommand([action]), (error) => error.code === "ARGUMENT_INVALID");
     assert.throws(() => parseRemoteProductionCommand([action, "--revision", "bad"]), (error) => error.code === "REVISION_INVALID");
   }
@@ -383,7 +419,7 @@ test("prepared recovery requires an explicit well-formed staged SHA", () => {
 
 test("only the pinned prepared mode can target the incident release", () => {
   const otherRevision = "f".repeat(40);
-  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]) {
+  for (const action of ["rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]) {
     assert.equal(parseRemoteProductionCommand([action, "--revision", preparedRecoveryRevision]), action);
     assert.throws(
       () => parseRemoteProductionCommand([action, "--revision", otherRevision]),
@@ -437,6 +473,43 @@ test("the runbook prepared resume command is accepted by the CLI before operator
   assert.match(result.stderr, /Private production operator configuration is missing or invalid\./u);
   assert.doesNotMatch(result.stderr, /Production command arguments are invalid\./u,
     "the documented command must pass CLI parsing before any production preflight");
+});
+
+test("the runbook documents the pinned renewal required when prepared proof expires", () => {
+  const operations = readFileSync(new URL("../docs/operations.md", import.meta.url), "utf8");
+  const renewalCommand = operations.match(
+    /node scripts\/production-remote\.mjs (backup-verify-prepared) --revision "\$RECOVERY_RELEASE_SHA"/u,
+  );
+  const retryCommand = operations.match(
+    /node scripts\/production-remote\.mjs (maintenance-off-prepared) --revision "\$RECOVERY_RELEASE_SHA"/u,
+  );
+  assert.ok(renewalCommand, "the runbook must show the pinned proof-renewal command");
+  assert.ok(retryCommand, "the runbook must retain the dedicated prepared resume command");
+  assert.ok(operations.indexOf(renewalCommand[0]) < operations.indexOf(retryCommand[0]),
+    "proof renewal must precede the prepared resume retry");
+
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./production-remote.mjs", import.meta.url)), renewalCommand[1], "--revision", preparedRecoveryRevision],
+    {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        VIRKI_PRODUCTION_SSH_ALIAS: "",
+        VIRKI_PRODUCTION_HOST: "",
+        VIRKI_PRODUCTION_PORT: "",
+        VIRKI_PRODUCTION_ROOT: "",
+      },
+      timeout: 5_000,
+    },
+  );
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Private production operator configuration is missing or invalid\./u);
+  assert.doesNotMatch(result.stderr, /Production command arguments are invalid\./u,
+    "the documented renewal command must pass CLI parsing before any production preflight");
 });
 
 test("an unverified CI result fails before contacting the production host", async () => {

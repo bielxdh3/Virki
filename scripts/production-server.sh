@@ -39,7 +39,7 @@ fail() {
 [[ "$root" =~ ^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ ]] || fail 'Production root is invalid.'
 [[ "$root" != '/' && ! "$root" =~ (^|/)\.\.?(/|$) ]] || fail 'Production root is invalid.'
 
-allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared maintenance-off-prepared '
+allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify backup-verify-prepared migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared maintenance-off-prepared '
 [[ "$allowed_actions" == *" $action "* ]] || fail 'Production action is not allowed.'
 if [[ "$action" == deploy ]]; then
   trap 'report_deploy_diagnostic "$?"' ERR
@@ -72,6 +72,7 @@ readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly recovery_path="$root/.virki-first-install-recovery"
 readonly maintenance_path="$root/.virki-maintenance"
+readonly prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
 maintenance_transition_started=false
 deploy_resume_confirmed=false
 readonly first_install_path="$root/.virki-first-install"
@@ -89,7 +90,7 @@ readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
-readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup rehearse-prepared recover-prepared maintenance-off-prepared '
+readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify backup-verify-prepared audit-cleanup sessions-cleanup rehearse-prepared recover-prepared maintenance-off-prepared '
 readonly -a legacy_transition_migrations=(
   20260624190000_initial_schema
   20260624203000_add_login_rate_limit
@@ -1752,8 +1753,14 @@ assert_backup_marker_integrity() {
 # The checkpoint is durable BEFORE the migration changes DB state. Failure,
 # interruption or a changed backup leaves services unavailable until explicit
 # independent recovery; maintenance-off is never a reconciliation procedure.
+assert_prepared_resume_pending_absent() {
+  [[ ! -e "$prepared_resume_pending_path" && ! -L "$prepared_resume_pending_path" ]] ||
+    fail 'A pinned prepared Tunnel resume is pending; use maintenance-off-prepared to retry it.'
+}
+
 assert_migration_guard_absent() {
   [[ ! -e "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Migration integrity checkpoint exists: recovery review is required before migration or service start.'
+  assert_prepared_resume_pending_absent
 }
 
 read_migration_guard() {
@@ -1881,6 +1888,28 @@ rebind_verified_migration_guard() {
   mv -f -- "$checkpoint_tmp" "$migration_guard_path" || fail 'Renewed checkpoint could not be committed.'
   sync -f -- "$migration_guard_path" && sync -f -- "$root" || fail 'Renewed checkpoint durability could not be verified.'
   assert_migration_guard_verified
+}
+
+renew_prepared_backup_proof() {
+  [[ "$action" == backup-verify-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Prepared backup renewal requires the pinned accepted release.'
+  assert_active_source
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+  fi
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared backup renewal requires active maintenance.'
+  read_migration_guard
+  [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+    "$migration_guard_revision" == "$revision" ]] || fail 'Only the pinned VERIFIED checkpoint can renew its backup proof.'
+  trap 'stop_routed_services' EXIT
+  compose stop cloudflared >/dev/null || fail 'Could not stop Tunnel before prepared backup renewal.'
+  compose stop "${application_services[@]}" >/dev/null || fail 'Could not stop writers before prepared backup renewal.'
+  assert_prepared_recovery_services_stopped
+  assert_migration_guard_renewable
+  create_verified_backup
+  rebind_verified_migration_guard
+  trap - EXIT
+  printf 'Pinned prepared backup proof renewed; the original pre-migration backup remains authenticated.\n'
 }
 
 # This bridge accepts only the one exact, previously recovered install that
@@ -2063,16 +2092,75 @@ assert_prepared_recovery_verified() {
   [[ "$revision" == "$prepared_recovery_revision" && "$migration_guard_phase" == VERIFIED &&
     "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
     fail 'Prepared recovery checkpoint is not VERIFIED for the accepted release.'
-  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
-    "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
-    fail 'VERIFIED prepared recovery backup identity does not match the pinned original.'
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
   assert_prepared_recovery_services_stopped
+  # The current proof may be renewed; assert_migration_guard_verified still authenticates the immutable original.
   assert_migration_guard_verified
   run_migration_status
   verify_migration_schema '' '' '' ''
   verify_first_install_role_contract
   verify_email_worker_role_contract
+}
+
+assert_prepared_resume_pending() {
+  [[ "$revision" == "$prepared_recovery_revision" && -f "$prepared_resume_pending_path" &&
+    ! -L "$prepared_resume_pending_path" && "$(stat -c '%a' -- "$prepared_resume_pending_path")" == 600 &&
+    "$(stat -c '%u' -- "$prepared_resume_pending_path")" == "$(id -u)" &&
+    "$(wc -c < "$prepared_resume_pending_path")" -eq 50 &&
+    "$(cat -- "$prepared_resume_pending_path")" == "revision=$prepared_recovery_revision" ]] ||
+    fail 'Pinned prepared Tunnel retry marker is missing or unsafe.'
+}
+
+write_prepared_resume_pending() {
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Only the pinned prepared resume can write its Tunnel retry marker.'
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+    return 0
+  fi
+  local pending_tmp="$prepared_resume_pending_path.tmp.$$"
+  [[ ! -e "$pending_tmp" && ! -L "$pending_tmp" ]] || fail 'Prepared Tunnel retry marker temp path is occupied.'
+  printf 'revision=%s\n' "$prepared_recovery_revision" > "$pending_tmp" || fail 'Prepared Tunnel retry marker could not be written.'
+  chmod 600 -- "$pending_tmp" || fail 'Prepared Tunnel retry marker permissions could not be set.'
+  if ! mv --no-clobber -- "$pending_tmp" "$prepared_resume_pending_path" || [[ -e "$pending_tmp" ]]; then
+    rm -f -- "$pending_tmp"
+    fail 'Prepared Tunnel retry marker could not be committed.'
+  fi
+  sync -f -- "$prepared_resume_pending_path" && sync -f -- "$root" || fail 'Prepared Tunnel retry marker durability could not be confirmed.'
+  assert_prepared_resume_pending
+}
+
+clear_prepared_resume_pending() {
+  assert_prepared_resume_pending
+  rm -- "$prepared_resume_pending_path" || fail 'Prepared Tunnel retry marker could not be cleared.'
+  sync -f -- "$root" || fail 'Prepared Tunnel retry marker removal durability could not be confirmed.'
+}
+
+resume_prepared_tunnel_after_interruption() {
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Prepared Tunnel retry requires the pinned accepted release.'
+  [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" &&
+    ! -e "$migration_guard_path" && ! -L "$migration_guard_path" ]] ||
+    fail 'Prepared Tunnel retry requires both completed recovery markers to be absent.'
+  assert_prepared_resume_pending
+  assert_active_source
+  install_action_exit_trap
+  compose stop cloudflared >/dev/null || fail 'Could not stop Tunnel before prepared retry checks.'
+  assert_tunnel_stopped
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  verify_first_install_role_contract
+  verify_email_worker_role_contract
+  assert_revisions
+  assert_loopback_ports
+  assert_production_mail_worker_ready
+  assert_health
+  compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
+  assert_tunnel_running
+  trap - EXIT
+  clear_prepared_resume_pending
+  assert_no_maintenance
+  printf 'Pinned Cloudflare Tunnel retry was confirmed.\n'
 }
 
 # Row counts of every table, contents of the account, session, factor and mail
@@ -2401,7 +2489,15 @@ assert_tunnel_running() {
 
 resume_services() {
   local roles_reconciled=${1:-false}
+  local prepared_resume=${2:-false}
   [[ "$roles_reconciled" == true || "$roles_reconciled" == false ]] || fail 'Production service resume role state is invalid.'
+  [[ "$prepared_resume" == true || "$prepared_resume" == false ]] || fail 'Production prepared resume state is invalid.'
+  if [[ "$prepared_resume" == true ]]; then
+    [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+      fail 'Prepared resume is restricted to the pinned accepted release.'
+  else
+    assert_prepared_resume_pending_absent
+  fi
   recover_interrupted_verified_resume
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production maintenance is not active.'
   assert_backup_verified
@@ -2431,31 +2527,64 @@ resume_services() {
     read_migration_guard
     [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] || fail 'Verified checkpoint changed during startup.'
   fi
+  if [[ "$prepared_resume" == true ]]; then
+    [[ -f "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Pinned VERIFIED checkpoint disappeared before Tunnel confirmation.'
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
+    write_prepared_resume_pending
+  fi
   # On a crash between unlink operations, retaining the integrity guard is
   # safer than leaving only maintenance with no signed backup baseline.
   rm -- "$maintenance_path" || fail 'Production maintenance marker could not be cleared.'
   sync -f -- "$root" || fail 'Maintenance removal could not be made durable.'
-  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
-    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared.'
-  fi
-  sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
-  assert_no_maintenance
-  compose up --detach cloudflared >/dev/null
-  assert_tunnel_running
-  if [[ "$action" != deploy ]]; then
+  if [[ "$prepared_resume" == true ]]; then
+    assert_prepared_resume_pending
+    [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared resume maintenance marker was not cleared.'
+    [[ -f "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Pinned VERIFIED checkpoint is missing before Tunnel confirmation.'
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
+    compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel start failed.'
+    assert_tunnel_running
+    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
+    sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
     trap - EXIT
+    clear_prepared_resume_pending
+    assert_no_maintenance
   else
-    deploy_resume_confirmed=true
+    if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared.'
+    fi
+    sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
+    assert_no_maintenance
+    compose up --detach cloudflared >/dev/null
+    assert_tunnel_running
+    if [[ "$action" != deploy ]]; then
+      trap - EXIT
+    else
+      deploy_resume_confirmed=true
+    fi
   fi
 }
 
 resume_prepared_services() {
   [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared resume revision does not match the pinned accepted release.'
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+  fi
   if [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]]; then
-    recover_interrupted_verified_resume
+    if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      recover_interrupted_verified_resume
+    elif [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+      resume_prepared_tunnel_after_interruption
+      return 0
+    else
+      recover_interrupted_verified_resume
+    fi
   fi
   assert_prepared_recovery_verified
-  resume_services
+  resume_services false true
 }
 
 install_source() {
@@ -2692,7 +2821,7 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
 fi
 verify_revision
 
-if [[ "$action" == deploy || "$action" == backup-verify || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
+if [[ "$action" == deploy || "$action" == backup-verify || "$action" == backup-verify-prepared || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
   assert_backup_encryption_ready
 fi
 
@@ -2878,6 +3007,7 @@ case "$action" in
     printf 'Remote log lines available: %s (content withheld).\n' "$local_lines"
     ;;
   backup-verify)
+    assert_prepared_resume_pending_absent
     recover_interrupted_verified_resume
     if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
       trap 'stop_routed_services' EXIT
@@ -2891,6 +3021,9 @@ case "$action" in
     else
       create_verified_backup
     fi
+    ;;
+  backup-verify-prepared)
+    renew_prepared_backup_proof
     ;;
   rehearse-prepared)
     assert_prepared_recovery_target

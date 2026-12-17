@@ -30,6 +30,7 @@ const allowedCommands = new Set([
   "health",
   "logs",
   "backup-verify",
+  "backup-verify-prepared",
   "migration-status",
   "audit-recent",
   "audit-cleanup",
@@ -40,8 +41,8 @@ const allowedCommands = new Set([
   "maintenance-off-prepared",
 ]);
 
-const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]);
-const requiredRevisionCommands = new Set(["health", "rehearse-prepared", "recover-prepared", "maintenance-off-prepared"]);
+const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]);
+const requiredRevisionCommands = new Set(["health", "rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]);
 
 export function parseRemoteProductionCommand(args) {
   if (args.length === 3 && args[0] === "health" && args[1] === "--expected") {

@@ -61,6 +61,60 @@ function fixture({
   };
 }
 
+test("pinned Tunnel retry marker requires the exact release and a private regular file", linuxOnly, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-tunnel-marker-"));
+  chmodSync(root, 0o700);
+  const markerPath = path.join(root, ".virki-prepared-resume-pending");
+  const markerFunction = slice("assert_prepared_resume_pending() {", "\nwrite_prepared_resume_pending() {");
+  const writeFunction = slice("write_prepared_resume_pending() {", "\nclear_prepared_resume_pending() {");
+  const run = ({ write = false, selectedRevision = revision } = {}) => spawnSync("bash", ["-s"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: {
+      ...process.env,
+      PENDING_MARKER: markerPath,
+      TEST_ROOT: root,
+      TEST_REVISION: selectedRevision,
+      TEST_WRITE: String(write),
+    },
+    input: `
+set -euo pipefail
+action=maintenance-off-prepared
+revision="$TEST_REVISION"
+readonly prepared_recovery_revision='${recoveryTargetRevision}'
+root="$TEST_ROOT"
+prepared_resume_pending_path="$PENDING_MARKER"
+fail() { printf '%s\\n' "$1" >&2; exit 79; }
+${markerFunction}
+${writeFunction}
+if [[ "$TEST_WRITE" == true ]]; then write_prepared_resume_pending; else assert_prepared_resume_pending; fi
+`,
+  });
+
+  try {
+    assert.equal(run({ write: true }).status, 0, "the exact pinned marker is written and accepted");
+    assert.equal(readFileSync(markerPath, "utf8"), `revision=${recoveryTargetRevision}\n`);
+    assert.equal(statSync(markerPath).mode & 0o777, 0o600);
+
+    chmodSync(markerPath, 0o644);
+    assert.notEqual(run().status, 0, "a world-readable retry marker is refused");
+
+    writeFileSync(markerPath, `revision=${"f".repeat(40)}\n`, { mode: 0o600 });
+    chmodSync(markerPath, 0o600);
+    assert.notEqual(run().status, 0, "a retry marker for another revision is refused");
+    assert.notEqual(run({ selectedRevision: "f".repeat(40) }).status, 0, "another requested release cannot consume the marker");
+
+    const target = path.join(root, "marker-target");
+    writeFileSync(target, `revision=${recoveryTargetRevision}\n`, { mode: 0o600 });
+    chmodSync(target, 0o600);
+    rmSync(markerPath);
+    symlinkSync(target, markerPath);
+    assert.notEqual(run().status, 0, "a symlinked retry marker is refused");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // The real guard and recovery functions, with only Docker and PostgreSQL stubbed.
 function run(lab, command, overrides = {}) {
   return spawnSync("bash", ["-s"], {
