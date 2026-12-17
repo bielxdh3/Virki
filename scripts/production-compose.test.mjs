@@ -309,7 +309,7 @@ test("production Cloudflared tunnel uses the independently exercised least-privi
   assert.match(tunnel, /^ {4}security_opt: \[no-new-privileges:true\]$/mu);
   assert.doesNotMatch(tunnel, /^ {4}(?:privileged|network_mode|ports|volumes|devices|pid|ipc):/mu);
   assert.match(tunnel, /TUNNEL_TOKEN:\s*\$\{CLOUDFLARE_TUNNEL_TOKEN:\?/u);
-  assert.match(tunnel, /command: tunnel --no-autoupdate run/u);
+  assert.match(tunnel, /command: tunnel --metrics 127\.0\.0\.1:20241 --no-autoupdate run/u);
 });
 
 test("production workers and database retain restart policy without published ports", () => {

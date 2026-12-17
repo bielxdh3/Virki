@@ -1696,6 +1696,8 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     sourceFunction("clear_prepared_resume_pending"),
     sourceFunction("stop_routed_services"),
     sourceFunction("install_action_exit_trap"),
+    sourceFunction("assert_tunnel_running"),
+    ...(serverScript.includes("assert_tunnel_connected() {") ? [sourceFunction("assert_tunnel_connected")] : []),
     sourceFunction("resume_prepared_tunnel_after_interruption"),
     sourceFunction("resume_prepared_services"),
   ].join("\n");
@@ -1712,6 +1714,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
   const pendingPath = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
   const composePath = path.join(temporaryDirectory, "compose-events");
   const failureTracePath = path.join(temporaryDirectory, "failure-trace");
+  const disconnectedTracePath = path.join(temporaryDirectory, "disconnected-trace");
   const retryTracePath = path.join(temporaryDirectory, "retry-trace");
   const applicationServices = ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker"];
   mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
@@ -1746,13 +1749,21 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "  printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"",
     "  printf 'compose %s\\n' \"$*\" >> \"$TEST_TRACE\"",
     "  case \"$*\" in",
+    "    'ps -q cloudflared') printf 'test-cloudflared\\n' ;;",
     "    'stop '*) printf 'stopped\\n' > \"$TEST_ROOT/$2.state\" ;;",
     "    'up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker') for service in public-site hub oidc-issuer session-cleanup audit-maintenance email-worker; do printf 'running\\n' > \"$TEST_ROOT/$service.state\"; done ;;",
     "    'up --detach cloudflared') [[ \"$FAIL_TUNNEL_START\" != 1 ]] || return 1; printf 'running\\n' > \"$TEST_ROOT/cloudflared.state\" ;;",
     "  esac",
     "}",
+    "docker() {",
+    "  case \"$1\" in",
+    "    inspect) [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running ]] && printf 'true\\n' || printf 'false\\n' ;;",
+    "    exec) printf 'docker %s\\n' \"$*\" >> \"$TEST_TRACE\"; [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running && \"$TEST_TUNNEL_CONNECTED\" == 1 ]] ;;",
+    "    *) return 1 ;;",
+    "  esac",
+    "}",
+    "sleep() { :; }",
     "assert_tunnel_stopped() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
-    "assert_tunnel_running() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running ]] || fail 'Tunnel is not running.'; printf 'tunnel-running\\n'; }",
     "assert_active_source() { [[ \"$TEST_ACTIVE_REVISION\" == \"$revision\" ]] || fail 'Active release is not the pinned revision.'; }",
     "run_migration_status() { printf 'migration-status-ok\\n'; }",
     "verify_migration_schema() { printf 'schema-ok\\n'; }",
@@ -1766,7 +1777,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "resume_prepared_services",
   ].join("\n");
 
-  const attempt = (failTunnelStart, tracePath) => spawnSync(bashExecutable, ["-s"], {
+  const attempt = (failTunnelStart, tunnelConnected, tracePath) => spawnSync(bashExecutable, ["-s"], {
     encoding: "utf8",
     input: shellCommand,
     timeout: 5_000,
@@ -1777,11 +1788,12 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
       TEST_TRACE: tracePath,
       TEST_ACTIVE_REVISION: targetRevision,
       FAIL_TUNNEL_START: failTunnelStart ? "1" : "0",
+      TEST_TUNNEL_CONNECTED: tunnelConnected ? "1" : "0",
     },
   });
 
   try {
-    const failed = attempt(true, failureTracePath);
+    const failed = attempt(true, false, failureTracePath);
     assert.equal(failed.error, undefined, String(failed.error));
     assert.equal(failed.status, 79, failed.stdout);
     assert.match(failed.stderr, /Pinned Cloudflare Tunnel retry failed/u);
@@ -1797,7 +1809,24 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after Tunnel start failure");
     assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
 
-    const retried = attempt(false, retryTracePath);
+    const disconnected = attempt(false, false, disconnectedTracePath);
+    assert.equal(disconnected.error, undefined, String(disconnected.error));
+    assert.equal(disconnected.status, 79, disconnected.stdout);
+    assert.match(disconnected.stderr, /Cloudflare Tunnel connection was not confirmed/u);
+    const disconnectedTrace = readFileSync(disconnectedTracePath, "utf8");
+    assert.match(disconnectedTrace, /compose up --detach cloudflared[\s\S]*docker exec test-cloudflared cloudflared tunnel --metrics 127\.0\.0\.1:20241 ready/u);
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n",
+      "failure cleanup stops a running but disconnected Tunnel");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains when Tunnel connection cannot be confirmed");
+    assert.equal(existsSync(pendingPath), true, "the retry marker remains when Tunnel connection cannot be confirmed");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available for another retry");
+
+    const retried = attempt(false, true, retryTracePath);
     assert.equal(retried.error, undefined, String(retried.error));
     assert.equal(retried.status, 0, retried.stderr);
     const retryTrace = readFileSync(retryTracePath, "utf8").trim().split(/\r?\n/u);
@@ -1805,7 +1834,9 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     const revisionsCheck = retryTrace.indexOf("revisions-ok");
     const healthCheck = retryTrace.indexOf("health-ok");
     const tunnelStart = retryTrace.indexOf("compose up --detach cloudflared");
-    assert.ok(appStart >= 0 && appStart < revisionsCheck && revisionsCheck < healthCheck && healthCheck < tunnelStart, retryTrace.join("\n"));
+    const tunnelReadyCheck = retryTrace.indexOf("docker exec test-cloudflared cloudflared tunnel --metrics 127.0.0.1:20241 ready");
+    assert.ok(appStart >= 0 && appStart < revisionsCheck && revisionsCheck < healthCheck && healthCheck < tunnelStart && tunnelStart < tunnelReadyCheck,
+      retryTrace.join("\n"));
     assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "running\n");
     for (const service of applicationServices) {
       assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "running\n");
@@ -1814,7 +1845,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(existsSync(guardPath), false, "the VERIFIED guard is removed only after Tunnel confirmation");
     assert.equal(existsSync(pendingPath), false, "the validated handoff marker remains until recovery completes");
     assert.equal(readFileSync(backupPath, "utf8"), backupContents, "legitimate writes do not consume the original backup");
-    assert.match(retried.stdout, /health-ok[\s\S]*tunnel-running/u);
+    assert.match(retried.stdout, /health-ok/u);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -1871,7 +1902,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "assert_loopback_ports() { printf 'ports-ok\\n'; }",
       "assert_production_mail_worker_ready() { printf 'worker-ready\\n'; }",
       "assert_health() { printf 'health-ok\\n'; }",
-      "assert_tunnel_running() { printf 'tunnel-running\\n'; }",
+      "assert_tunnel_connected() { printf 'tunnel-connected\\n'; }",
       "assert_no_maintenance() { [[ ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" && ! -e \"$migration_guard_path\" && ! -L \"$migration_guard_path\" && ! -e \"$prepared_resume_pending_path\" && ! -L \"$prepared_resume_pending_path\" ]] || fail 'Prepared resume markers remain.'; printf 'resume-markers-cleared\\n'; }",
       "recover_interrupted_verified_resume() { printf 'orphan-recovery-called\\n'; }",
       "assert_prepared_recovery_verified() { fail 'Prepared recovery checkpoint is missing after marker removal.'; }",
@@ -1895,7 +1926,8 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "up --detach --force-recreate public-site hub",
       "up --detach cloudflared",
     ]);
-    assert.ok(result.stdout.indexOf("health-ok") < result.stdout.indexOf("tunnel-running"), result.stdout);
+    assert.ok(result.stdout.indexOf("health-ok") < result.stdout.indexOf("tunnel-connected"), result.stdout);
+    assert.ok(result.stdout.indexOf("tunnel-connected") < result.stdout.indexOf("resume-markers-cleared"), result.stdout);
     assert.match(result.stdout, /resume-markers-cleared/u);
     assert.equal(existsSync(pendingMarker), false, "the pending marker is removed only after Tunnel confirmation");
     assert.doesNotMatch(result.stdout, /orphan-recovery-called|ordinary resume path/u);

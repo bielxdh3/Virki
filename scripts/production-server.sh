@@ -2175,7 +2175,7 @@ resume_prepared_tunnel_after_interruption() {
   assert_production_mail_worker_ready
   assert_health
   compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
-  assert_tunnel_running
+  assert_tunnel_connected
   if [[ "$guard_present" == true ]]; then
     rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
     sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
@@ -2510,6 +2510,21 @@ assert_tunnel_running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "${containers[0]}")" == true ]] || fail 'Cloudflare Tunnel connector is not running.'
 }
 
+assert_tunnel_connected() {
+  local -a containers=()
+  local attempt
+  mapfile -t containers < <(compose ps -q cloudflared)
+  ((${#containers[@]} == 1)) || fail 'Cloudflare Tunnel connector is not running exactly once.'
+  [[ "$(docker inspect --format '{{.State.Running}}' "${containers[0]}")" == true ]] || fail 'Cloudflare Tunnel connector is not running.'
+  for attempt in {1..60}; do
+    if docker exec "${containers[0]}" cloudflared tunnel --metrics 127.0.0.1:20241 ready >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  fail 'Cloudflare Tunnel connection was not confirmed.'
+}
+
 resume_services() {
   local roles_reconciled=${1:-false}
   local prepared_resume=${2:-false}
@@ -2569,7 +2584,7 @@ resume_services() {
     [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
       "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
     compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel start failed.'
-    assert_tunnel_running
+    assert_tunnel_connected
     rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
     sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
     trap - EXIT
