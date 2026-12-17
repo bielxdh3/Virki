@@ -1893,7 +1893,7 @@ rebind_verified_migration_guard() {
 renew_prepared_backup_proof() {
   [[ "$action" == backup-verify-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
     fail 'Prepared backup renewal requires the pinned accepted release.'
-  assert_active_source
+  verify_revision
   if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
     assert_prepared_resume_pending
   fi
@@ -2103,11 +2103,19 @@ assert_prepared_recovery_verified() {
 }
 
 assert_prepared_resume_pending() {
+  local pending_size pending_contents expected_pending legacy_pending expected_size legacy_size
   [[ "$revision" == "$prepared_recovery_revision" && -f "$prepared_resume_pending_path" &&
     ! -L "$prepared_resume_pending_path" && "$(stat -c '%a' -- "$prepared_resume_pending_path")" == 600 &&
-    "$(stat -c '%u' -- "$prepared_resume_pending_path")" == "$(id -u)" &&
-    "$(wc -c < "$prepared_resume_pending_path")" -eq 50 &&
-    "$(cat -- "$prepared_resume_pending_path")" == "revision=$prepared_recovery_revision" ]] ||
+    "$(stat -c '%u' -- "$prepared_resume_pending_path")" == "$(id -u)" ]] ||
+    fail 'Pinned prepared Tunnel retry marker is missing or unsafe.'
+  pending_size=$(wc -c < "$prepared_resume_pending_path")
+  pending_contents=$(cat -- "$prepared_resume_pending_path")
+  expected_pending="phase=VALIDATED"$'\n'"revision=$prepared_recovery_revision"
+  legacy_pending="revision=$prepared_recovery_revision"
+  expected_size=$((${#expected_pending} + 1))
+  legacy_size=$((${#legacy_pending} + 1))
+  [[ ( "$pending_size" -eq "$expected_size" && "$pending_contents" == "$expected_pending" ) ||
+    ( "$pending_size" -eq "$legacy_size" && "$pending_contents" == "$legacy_pending" ) ]] ||
     fail 'Pinned prepared Tunnel retry marker is missing or unsafe.'
 }
 
@@ -2120,7 +2128,7 @@ write_prepared_resume_pending() {
   fi
   local pending_tmp="$prepared_resume_pending_path.tmp.$$"
   [[ ! -e "$pending_tmp" && ! -L "$pending_tmp" ]] || fail 'Prepared Tunnel retry marker temp path is occupied.'
-  printf 'revision=%s\n' "$prepared_recovery_revision" > "$pending_tmp" || fail 'Prepared Tunnel retry marker could not be written.'
+  printf 'phase=VALIDATED\nrevision=%s\n' "$prepared_recovery_revision" > "$pending_tmp" || fail 'Prepared Tunnel retry marker could not be written.'
   chmod 600 -- "$pending_tmp" || fail 'Prepared Tunnel retry marker permissions could not be set.'
   if ! mv --no-clobber -- "$pending_tmp" "$prepared_resume_pending_path" || [[ -e "$pending_tmp" ]]; then
     rm -f -- "$pending_tmp"
@@ -2137,12 +2145,20 @@ clear_prepared_resume_pending() {
 }
 
 resume_prepared_tunnel_after_interruption() {
+  local guard_present=false
   [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
     fail 'Prepared Tunnel retry requires the pinned accepted release.'
-  [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" &&
-    ! -e "$migration_guard_path" && ! -L "$migration_guard_path" ]] ||
-    fail 'Prepared Tunnel retry requires both completed recovery markers to be absent.'
+  [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]] ||
+    fail 'Prepared Tunnel retry requires maintenance to be cleared.'
   assert_prepared_resume_pending
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Prepared Tunnel retry requires the pinned VERIFIED checkpoint.'
+    # VALIDATED records that protected checks passed before public traffic resumed.
+    assert_original_migration_backup
+    guard_present=true
+  fi
   assert_active_source
   install_action_exit_trap
   compose stop cloudflared >/dev/null || fail 'Could not stop Tunnel before prepared retry checks.'
@@ -2157,6 +2173,10 @@ resume_prepared_tunnel_after_interruption() {
   assert_health
   compose up --detach cloudflared >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
   assert_tunnel_running
+  if [[ "$guard_present" == true ]]; then
+    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
+    sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
+  fi
   trap - EXIT
   clear_prepared_resume_pending
   assert_no_maintenance
@@ -2574,11 +2594,11 @@ resume_prepared_services() {
     assert_prepared_resume_pending
   fi
   if [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]]; then
-    if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
-      recover_interrupted_verified_resume
-    elif [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
       resume_prepared_tunnel_after_interruption
       return 0
+    elif [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      recover_interrupted_verified_resume
     else
       recover_interrupted_verified_resume
     fi

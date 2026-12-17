@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1678,6 +1679,117 @@ test("pinned prepared recovery accepts a renewed backup proof while preserving t
   assert.match(result.stdout, /fresh-backup-proof-verified/u);
 });
 
+test("prepared handoff retry completes a VERIFIED guard after legitimate public writes", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("assert_prepared_resume_pending_absent"),
+    sourceFunction("assert_migration_guard_absent"),
+    sourceFunction("assert_no_maintenance"),
+    sourceFunction("read_migration_guard"),
+    sourceFunction("assert_original_migration_backup"),
+    sourceFunction("assert_prepared_resume_pending"),
+    sourceFunction("clear_prepared_resume_pending"),
+    sourceFunction("recover_interrupted_verified_resume"),
+    sourceFunction("resume_prepared_tunnel_after_interruption"),
+    sourceFunction("resume_prepared_services"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-handoff-recovery-"));
+  const targetRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+  const backupName = "virki-20000101-000000-deadbe.dump.enc";
+  const backupPath = path.join(temporaryDirectory, "backups", backupName);
+  const backupContents = "synthetic original backup retained across public handoff";
+  const backupHash = createHash("sha256").update(backupContents).digest("hex");
+  const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
+  const pendingPath = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
+  const composePath = path.join(temporaryDirectory, "compose-events");
+  mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
+  writeFileSync(backupPath, backupContents, { mode: 0o600 });
+  writeFileSync(guardPath, [
+    "phase=VERIFIED", `revision=${targetRevision}`, `backup_name=${backupName}`, `backup_sha256=${backupHash}`,
+    "snapshot_identity=1|2|3", `snapshot_recovery=${"b".repeat(64)}`,
+    `origin_backup_name=${backupName}`, `origin_backup_sha256=${backupHash}`, "",
+  ].join("\n"), { mode: 0o600 });
+  // This legacy marker was durably written after validation by the previous version.
+  writeFileSync(pendingPath, `revision=${targetRevision}\n`, { mode: 0o600 });
+
+  const shellCommand = [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "root=$(cd \"$TEST_ROOT\" && pwd -P)",
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "action=maintenance-off-prepared",
+    "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
+    "maintenance_path=\"$root/.virki-maintenance\"",
+    "backup_dir=\"$root/backups\"",
+    "application_services=(public-site hub)",
+    "migration_guard_identity=",
+    "migration_guard_recovery=",
+    "TUNNEL_STATE=running",
+    "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
+    "id() { printf '1000\\n'; }",
+    "sync() { :; }",
+    "compose() {",
+    "  printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"",
+    "  case \"$*\" in 'stop cloudflared') TUNNEL_STATE=stopped;; 'up --detach cloudflared') TUNNEL_STATE=running;; esac",
+    "}",
+    "assert_tunnel_stopped() { [[ \"$TUNNEL_STATE\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
+    "assert_tunnel_running() { [[ \"$TUNNEL_STATE\" == running ]] || fail 'Tunnel is not running.'; printf 'tunnel-running\\n'; }",
+    "assert_active_source() { [[ \"$TEST_ACTIVE_REVISION\" == \"$revision\" ]] || fail 'Active release is not the pinned revision.'; }",
+    "install_action_exit_trap() { :; }",
+    "run_migration_status() { printf 'migration-status-ok\\n'; }",
+    "verify_migration_schema() { printf 'schema-ok\\n'; }",
+    "verify_first_install_role_contract() { printf 'first-role-contract-ok\\n'; }",
+    "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
+    "assert_revisions() { printf 'revisions-ok\\n'; }",
+    "assert_loopback_ports() { printf 'ports-ok\\n'; }",
+    "assert_production_mail_worker_ready() { printf 'worker-ready\\n'; }",
+    "assert_health() { printf 'health-ok\\n'; }",
+    `identity_snapshot() { printf '%s\\n' "$TEST_IDENTITY"; }`,
+    `recovery_snapshot() { printf '%s\\n' "$TEST_RECOVERY"; }`,
+    functions,
+    "resume_prepared_services",
+  ].join("\n");
+
+  try {
+    const result = spawnSync(bashExecutable, ["-s"], {
+      encoding: "utf8",
+      input: shellCommand,
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        TEST_ROOT: temporaryDirectory,
+        TEST_COMPOSE_EVENTS: composePath,
+        TEST_ACTIVE_REVISION: targetRevision,
+        TEST_IDENTITY: "2|2|4",
+        TEST_RECOVERY: "c".repeat(64),
+      },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readFileSync(composePath, "utf8").trim().split(/\r?\n/u), [
+      "stop cloudflared", "up --detach cloudflared",
+    ]);
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), false, "the VERIFIED guard is removed only after Tunnel confirmation");
+    assert.equal(existsSync(pendingPath), false, "the validated handoff marker remains until recovery completes");
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "legitimate writes do not consume the original backup");
+    assert.match(result.stdout, /health-ok[\s\S]*tunnel-running/u);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
 test("prepared resume retries the pinned Tunnel after its maintenance and checkpoint markers were cleared", () => {
   const sourceFunction = (name) => {
     const start = serverScript.indexOf(`${name}() {`);
@@ -1687,6 +1799,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
   const resume = sourceFunction("resume_prepared_services");
   const support = [
     sourceFunction("assert_prepared_resume_pending"),
+    sourceFunction("write_prepared_resume_pending"),
     sourceFunction("clear_prepared_resume_pending"),
     sourceFunction("resume_prepared_tunnel_after_interruption"),
   ].filter(Boolean).join("\n");
@@ -1699,9 +1812,10 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
   const pendingMarker = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
   const composeEvents = path.join(temporaryDirectory, "compose-events");
   try {
-    writeFileSync(pendingMarker, "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db\n");
-    chmodSync(pendingMarker, 0o600);
-    const result = spawnSync(bashExecutable, ["-c", [
+    const result = spawnSync(bashExecutable, ["-s"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      input: [
       "set -euo pipefail",
       "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
       "root=\"$TEST_ROOT\"",
@@ -1715,6 +1829,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
       "id() { printf '1000\\n'; }",
       "assert_active_source() { printf 'active-source-ok\\n'; }",
+      "sync() { :; }",
       "install_action_exit_trap() { printf 'cleanup-trap-installed\\n'; }",
       "compose() { printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"; }",
       "assert_tunnel_stopped() { printf 'tunnel-stopped\\n'; }",
@@ -1734,11 +1849,11 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "assert_prepared_resume_pending() { [[ \"$action\" == maintenance-off-prepared && \"$revision\" == \"$prepared_recovery_revision\" && \"$(cat -- \"$prepared_resume_pending_path\")\" == \"revision=$prepared_recovery_revision\" ]] || fail 'Prepared Tunnel retry marker is invalid.'; printf 'pending-marker-validated\\n'; }",
       "resume_prepared_tunnel_after_interruption() { fail 'The prepared Tunnel retry helper was not loaded.'; }",
       support,
+      "write_prepared_resume_pending",
+      "[[ \"$(cat -- \"$prepared_resume_pending_path\")\" == $'phase=VALIDATED\\nrevision=3ff3b82dae97d3f34724e4fecff36db873e9c4db' ]] || fail 'Prepared handoff phase is missing.'",
       resume,
       "resume_prepared_services",
-    ].join("\n")], {
-      encoding: "utf8",
-      timeout: 5_000,
+      ].join("\n"),
       env: { ...process.env, TEST_ROOT: temporaryDirectory, TEST_PENDING_MARKER: pendingMarker, TEST_COMPOSE_EVENTS: composeEvents },
     });
 
@@ -1796,71 +1911,148 @@ test("generic service starts remain blocked while a pinned prepared Tunnel retry
   }
 });
 
-test("pinned prepared proof renewal authenticates the original backup before replacing its fresh proof", () => {
-  const renewalStart = serverScript.indexOf("renew_prepared_backup_proof() {");
-  const renewalEnd = renewalStart >= 0 ? serverScript.indexOf("\n# This bridge accepts only", renewalStart) : -1;
-  const renewal = renewalStart >= 0 && renewalEnd > renewalStart
-    ? serverScript.slice(renewalStart, renewalEnd)
-    : "renew_prepared_backup_proof() { fail 'Pinned prepared backup renewal is unavailable.'; }";
+test("pinned prepared proof renewal accepts the staged release while current stays on its predecessor", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("verify_revision"),
+    sourceFunction("assert_active_source"),
+    sourceFunction("assert_backup_marker_integrity"),
+    sourceFunction("assert_backup_verified"),
+    sourceFunction("read_migration_guard"),
+    sourceFunction("assert_original_migration_backup"),
+    sourceFunction("assert_migration_guard_verified"),
+    sourceFunction("assert_migration_guard_renewable"),
+    sourceFunction("rebind_verified_migration_guard"),
+    sourceFunction("renew_prepared_backup_proof"),
+  ].join("\n");
   const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
     ? "C:\\Program Files\\Git\\bin\\bash.exe"
     : "bash";
   const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-backup-renewal-"));
+  const targetRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+  const priorRevision = "f".repeat(40);
+  const sourceArchiveHash = "a".repeat(64);
+  const snapshotIdentity = "1|2|3";
+  const snapshotRecovery = "b".repeat(64);
+  const backupName = "virki-20000101-000000-deadbe.dump.enc";
+  const backupPath = path.join(temporaryDirectory, "backups", backupName);
+  const verificationPath = path.join(temporaryDirectory, ".virki-migration-verification");
+  const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
+  const currentLink = path.join(temporaryDirectory, "current");
+  const targetRelease = path.join(temporaryDirectory, "releases", targetRevision);
+  const priorRelease = path.join(temporaryDirectory, "releases", priorRevision);
+  const originalBackup = "synthetic original migration backup";
+  const originalHash = createHash("sha256").update(originalBackup).digest("hex");
   const maintenancePath = path.join(temporaryDirectory, ".virki-maintenance");
   const eventFile = path.join(temporaryDirectory, "events");
   const composeFile = path.join(temporaryDirectory, "compose-events");
-  writeFileSync(maintenancePath, "protected\n");
+  mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
+  mkdirSync(path.join(targetRelease, "infra"), { recursive: true, mode: 0o700 });
+  mkdirSync(priorRelease, { recursive: true, mode: 0o700 });
+  for (const name of [".env", ".env.oidc", ".env.oidc-data"]) {
+    writeFileSync(path.join(temporaryDirectory, name), "synthetic protected configuration\n", { mode: 0o600 });
+    symlinkSync(path.join(temporaryDirectory, name), path.join(targetRelease, name));
+  }
+  writeFileSync(path.join(targetRelease, "infra/docker-compose.prod.yml"), "services: {}\n");
+  writeFileSync(path.join(targetRelease, "infra/docker-compose.cloudflare.yml"), "services: {}\n");
+  writeFileSync(path.join(targetRelease, ".virki-release"), `revision=${targetRevision}\narchive_sha256=${sourceArchiveHash}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, ".virki-deploy-revision"), `${targetRevision}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, ".virki-source-state"), [
+    "source=verified-archive", "branch=main", "clean=true", "ci=success", `revision=${targetRevision}`,
+    `archive_sha256=${sourceArchiveHash}`, "",
+  ].join("\n"), { mode: 0o600 });
+  symlinkSync(`releases/${priorRevision}`, currentLink);
+  writeFileSync(backupPath, originalBackup, { mode: 0o600 });
+  writeFileSync(maintenancePath, "protected\n", { mode: 0o600 });
+  writeFileSync(verificationPath, `revision=${targetRevision}\nbackup_name=${backupName}\nbackup_sha256=${originalHash}\nverified_at=2000-01-01T00:00:00Z\n`, { mode: 0o600 });
+  const guard = (phase) => [
+    `phase=${phase}`, `revision=${targetRevision}`, `backup_name=${backupName}`, `backup_sha256=${originalHash}`,
+    `snapshot_identity=${snapshotIdentity}`, `snapshot_recovery=${snapshotRecovery}`,
+    `origin_backup_name=${backupName}`, `origin_backup_sha256=${originalHash}`, "",
+  ].join("\n");
+  writeFileSync(guardPath, guard("VERIFIED"), { mode: 0o600 });
 
-  const run = (phase) => spawnSync(bashExecutable, ["-c", [
+  const shellCommand = [
     "set -euo pipefail",
     "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
     "action=backup-verify-prepared",
-    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
-    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
-    "migration_guard_path=\"$TEST_ROOT/.virki-migration-integrity-guard\"",
-    "prepared_resume_pending_path=\"$TEST_ROOT/.virki-prepared-resume-pending\"",
-    "maintenance_path=\"$TEST_MAINTENANCE_PATH\"",
-    "migration_guard_phase=\"$TEST_PHASE\"",
-    "migration_guard_revision=\"$revision\"",
+    `revision=${targetRevision}`,
+    `prepared_recovery_revision=${targetRevision}`,
+    "root=$(cd \"$TEST_ROOT\" && pwd -P)",
+    "release_dir=\"$root/releases\"",
+    "source_dir=\"$root/releases/$revision\"",
+    "revision_path=\"$root/.virki-deploy-revision\"",
+    "source_state_path=\"$root/.virki-source-state\"",
+    "current_link=\"$root/current\"",
+    "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
+    "backup_dir=\"$root/backups\"",
+    "verification_path=\"$root/.virki-migration-verification\"",
+    "migration_guard_identity=",
+    "migration_guard_recovery=",
+    "maintenance_path=\"$root/.virki-maintenance\"",
     "application_services=(public-site hub)",
-    "read_migration_guard() { printf 'guard-read\\n'; }",
+    "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
+    "id() { printf '1000\\n'; }",
     "stop_routed_services() { printf 'routes-cleaned\\n'; }",
     "compose() { printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"; }",
-    "assert_active_source() { printf 'active-source\\n' >> \"$TEST_EVENTS\"; printf 'active-source-ok\\n'; }",
-    "assert_prepared_resume_pending_absent() { [[ ! -e \"$prepared_resume_pending_path\" && ! -L \"$prepared_resume_pending_path\" ]] || fail 'A Tunnel retry is pending.'; }",
     "assert_prepared_recovery_services_stopped() { printf 'all-routed-services-stopped\\n' >> \"$TEST_EVENTS\"; printf 'all-routed-services-stopped\\n'; }",
-    "assert_migration_guard_renewable() { printf 'original-backup-and-data-invariants-verified\\n'; }",
-    "create_verified_backup() { printf 'fresh-backup-created\\n'; }",
-    "rebind_verified_migration_guard() { printf 'fresh-proof-bound\\n'; }",
-    renewal,
+    `identity_snapshot() { printf '%s\\n' '${snapshotIdentity}'; }`,
+    `recovery_snapshot() { printf '%s\\n' '${snapshotRecovery}'; }`,
+    "create_verified_backup() {",
+    "  local name=virki-20000101-000001-cafeba.dump.enc backup=\"$backup_dir/virki-20000101-000001-cafeba.dump.enc\" hash",
+    "  printf 'synthetic renewed backup\\n' > \"$backup\"",
+    "  chmod 600 -- \"$backup\"",
+    "  hash=$(sha256sum -- \"$backup\" | awk '{print $1}')",
+    "  printf 'revision=%s\\nbackup_name=%s\\nbackup_sha256=%s\\nverified_at=%s\\n' \"$revision\" \"$name\" \"$hash\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > \"$verification_path\"",
+    "  chmod 600 -- \"$verification_path\"",
+    "  printf 'fresh-backup-created\\n'",
+    "}",
+    "sync() { :; }",
+    functions,
     "renew_prepared_backup_proof",
-  ].join("\n")], {
+    "printf 'staged-source=%s\\n' \"$source_dir\"",
+  ].join("\n");
+  const run = () => spawnSync(bashExecutable, ["-s"], {
     encoding: "utf8",
     timeout: 5_000,
+    input: shellCommand,
     env: {
       ...process.env,
       TEST_ROOT: temporaryDirectory,
-      TEST_MAINTENANCE_PATH: maintenancePath,
-      TEST_PHASE: phase,
       TEST_EVENTS: eventFile,
       TEST_COMPOSE_EVENTS: composeFile,
     },
   });
 
   try {
-    const renewed = run("VERIFIED");
+    assert.match(serverScript, /state_changing_actions='[^']*backup-verify-prepared/u,
+      "prepared proof renewal must run under the existing production state lock");
+    const renewed = run();
     assert.equal(renewed.error, undefined, String(renewed.error));
     assert.equal(renewed.status, 0, renewed.stderr);
     const events = readFileSync(eventFile, "utf8").trim().split(/\r?\n/u);
     const composeCalls = readFileSync(composeFile, "utf8").trim().split(/\r?\n/u);
-    assert.deepEqual(events, ["active-source", "all-routed-services-stopped"]);
+    assert.deepEqual(events, ["all-routed-services-stopped"]);
     assert.deepEqual(composeCalls, ["stop cloudflared", "stop public-site hub"]);
-    assert.ok(renewed.stdout.indexOf("all-routed-services-stopped") < renewed.stdout.indexOf("original-backup-and-data-invariants-verified"), renewed.stdout);
-    assert.ok(renewed.stdout.indexOf("original-backup-and-data-invariants-verified") < renewed.stdout.indexOf("fresh-backup-created"), renewed.stdout);
-    assert.ok(renewed.stdout.indexOf("fresh-backup-created") < renewed.stdout.indexOf("fresh-proof-bound"), renewed.stdout);
+    assert.match(renewed.stdout, /fresh-backup-created/u);
+    assert.match(renewed.stdout, /Pinned prepared backup proof renewed/u);
     assert.doesNotMatch(renewed.stdout, /compose:up/u, "proof renewal must not resume services");
+    assert.match(renewed.stdout, new RegExp(`staged-source=.*/releases/${targetRevision}`, "u"));
+    assert.equal(readlinkSync(currentLink).replaceAll("\\", "/"), `releases/${priorRevision}`, "renewal authenticates the staged source without switching current");
+    assert.equal(readFileSync(backupPath, "utf8"), originalBackup, "renewal preserves the original pre-migration backup");
+    assert.match(readFileSync(guardPath, "utf8"), new RegExp(`origin_backup_name=${backupName}`, "u"));
+    assert.match(readFileSync(guardPath, "utf8"), /^phase=VERIFIED$/mu);
 
-    const prepared = run("PREPARED");
+    writeFileSync(guardPath, guard("PREPARED"), { mode: 0o600 });
+    writeFileSync(eventFile, "", { mode: 0o600 });
+    writeFileSync(composeFile, "", { mode: 0o600 });
+    const prepared = run();
     assert.equal(prepared.error, undefined, String(prepared.error));
     assert.equal(prepared.status, 79, prepared.stderr);
     assert.match(prepared.stderr, /VERIFIED/u);

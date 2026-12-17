@@ -93,7 +93,7 @@ if [[ "$TEST_WRITE" == true ]]; then write_prepared_resume_pending; else assert_
 
   try {
     assert.equal(run({ write: true }).status, 0, "the exact pinned marker is written and accepted");
-    assert.equal(readFileSync(markerPath, "utf8"), `revision=${recoveryTargetRevision}\n`);
+    assert.equal(readFileSync(markerPath, "utf8"), `phase=VALIDATED\nrevision=${recoveryTargetRevision}\n`);
     chmodSync(markerPath, 0o644);
     assert.notEqual(run().status, 0, "a world-readable retry marker is refused");
 
