@@ -1005,7 +1005,7 @@ SELECT CASE
           AND audit_trigger.tgname = 'virki_audit_log_created_at_guard'
           AND NOT audit_trigger.tgisinternal
           AND audit_trigger.tgenabled = 'O'
-          AND audit_trigger.tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure
+          AND audit_trigger.tgfoid = to_regprocedure('virki_security.enforce_audit_log_timestamp()')
       )
       OR (SELECT count(*) FROM pg_trigger AS audit_trigger WHERE audit_trigger.tgrelid = to_regclass('public."AuditLog"') AND NOT audit_trigger.tgisinternal) <> 1
     ))

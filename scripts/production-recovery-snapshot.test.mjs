@@ -71,6 +71,7 @@ test("partial first-install recovery accepts bootstrap roles without AuditLog an
   sql("CREATE ROLE virki_bootstrap WITH SUPERUSER CREATEDB CREATEROLE; CREATE ROLE virki_runtime; CREATE ROLE virki_migrator; CREATE ROLE virki_audit_maintenance; CREATE ROLE virki_hub; CREATE ROLE virki_issuer; CREATE ROLE virki_session_cleanup;");
   sql("CREATE DATABASE virki;");
   assert.equal(sql("SELECT to_regclass('public.\"AuditLog\"') IS NULL;", "virki"), "t");
+  assert.equal(sql("SELECT to_regprocedure('virki_security.enforce_audit_log_timestamp()') IS NULL;", "virki"), "t");
   assert.equal(sql(recoverySql, "virki"), "empty-partial");
 
   sql("CREATE ROLE virki_unexpected;");
