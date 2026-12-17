@@ -2117,7 +2117,7 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
       "assert_tunnel_stopped() { printf 'tunnel-stopped\\n'; }",
       "run_migration_status() { printf 'migration-status-ok\\n'; }",
       "verify_migration_schema() { printf 'schema-ok\\n'; }",
-      "verify_first_install_role_contract() { printf 'first-role-contract-ok\\n'; }",
+      "verify_first_install_role_contract() { [[ \"$#\" -eq 2 && -z \"$1\" && \"$2\" == true ]] || fail 'legacy OIDC compatibility is limited to the pinned prepared release.'; printf 'first-role-contract-ok\\n'; }",
       "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
       "assert_revisions() { printf 'revisions-ok\\n'; }",
       "assert_loopback_ports() { printf 'ports-ok\\n'; }",

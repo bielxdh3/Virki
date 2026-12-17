@@ -574,7 +574,13 @@ wait_for_virki_postgres() {
 }
 
 verify_first_install_role_contract() {
-  local container=${1:-} role_attributes privileges timestamp_policy oidc_lock_policy sql
+  local container=${1:-} allow_legacy_prepared_oidc_locks=${2:-false}
+  local role_attributes privileges timestamp_policy oidc_lock_policy sql
+  [[ "$allow_legacy_prepared_oidc_locks" == true || "$allow_legacy_prepared_oidc_locks" == false ]] ||
+    fail 'Prepared recovery OIDC compatibility option is invalid.'
+  if [[ "$allow_legacy_prepared_oidc_locks" == true && "$revision" != "$prepared_recovery_revision" ]]; then
+    fail 'Legacy OIDC row-lock absence is allowed only for the pinned prepared release.'
+  fi
   local audit_retention_days
   audit_retention_days=$(configured_audit_retention_days)
   sql="SELECT CASE WHEN count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) THEN 'valid' ELSE 'invalid' END FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')"
@@ -586,9 +592,68 @@ verify_first_install_role_contract() {
   sql="SELECT CASE WHEN has_column_privilege('virki_runtime', 'public.\"AuditLog\"', 'createdAt', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.\"AuditLog\"'::regclass AND tgname = 'virki_audit_log_created_at_guard' AND NOT tgisinternal AND tgenabled = 'O' AND tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND NOT routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] FROM pg_proc AS routine WHERE routine.oid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND NOT has_function_privilege('virki_runtime', 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE')) THEN 'valid' ELSE 'invalid' END"
   timestamp_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$timestamp_policy" == valid ]] || fail 'AuditLog timestamps are not enforced by the database-owned insert trigger.'
-  sql="SELECT CASE WHEN has_schema_privilege('virki_issuer', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND (has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') OR has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE'))) AND NOT has_function_privilege('virki_hub', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_session_cleanup', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_audit_maintenance', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_table_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_interaction_connection(text)'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_authorization(text,text)'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  sql=$(cat <<'SQL'
+SELECT CASE
+  WHEN to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NULL
+    AND to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NULL
+  THEN 'legacy-absent'
+  WHEN to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NULL
+    OR to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NULL
+  THEN 'invalid'
+  WHEN has_schema_privilege('virki_issuer', 'virki_security', 'USAGE')
+    AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE')
+    AND has_function_privilege('virki_issuer', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND has_function_privilege('virki_issuer', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE')
+    AND NOT has_function_privilege('virki_runtime', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_runtime', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_roles AS runtime_test
+      WHERE runtime_test.rolname = 'virki_runtime_test'
+        AND (
+          has_function_privilege(runtime_test.oid, to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+          OR has_function_privilege(runtime_test.oid, to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+        )
+    )
+    AND NOT has_function_privilege('virki_hub', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_session_cleanup', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_audit_maintenance', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_table_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+    AND NOT has_table_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+    AND NOT has_table_privilege('virki_issuer', 'public."User"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."User"', 'UPDATE')
+    AND (
+      SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator'
+        AND routine.prosecdef
+        AND routine.proconfig = ARRAY['search_path=pg_catalog']
+        AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)'
+      FROM pg_proc AS routine
+      WHERE routine.oid = to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid
+    )
+    AND (
+      SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator'
+        AND routine.prosecdef
+        AND routine.proconfig = ARRAY['search_path=pg_catalog']
+        AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)'
+      FROM pg_proc AS routine
+      WHERE routine.oid = to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid
+    )
+  THEN 'valid'
+  ELSE 'invalid'
+END
+SQL
+)
   oidc_lock_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
-  [[ "$oidc_lock_policy" == valid ]] || fail 'OIDC issuer row-lock functions do not match the restricted least-privilege contract.'
+  case "$oidc_lock_policy" in
+    valid) ;;
+    legacy-absent)
+      [[ "$allow_legacy_prepared_oidc_locks" == true ]] ||
+        fail 'OIDC issuer row-lock functions are missing outside the pinned prepared release.'
+      ;;
+    *) fail 'OIDC issuer row-lock functions do not match the restricted least-privilege contract.' ;;
+  esac
 }
 
 configured_audit_retention_days() {
@@ -2123,7 +2188,7 @@ assert_prepared_recovery_verified() {
   assert_migration_guard_verified
   run_migration_status
   verify_migration_schema '' '' '' ''
-  verify_first_install_role_contract
+  verify_first_install_role_contract '' true
   verify_email_worker_role_contract
 }
 
@@ -2190,7 +2255,7 @@ resume_prepared_tunnel_after_interruption() {
   assert_tunnel_stopped
   run_migration_status
   verify_migration_schema '' '' '' ''
-  verify_first_install_role_contract
+  verify_first_install_role_contract '' true
   verify_email_worker_role_contract
   # Failure cleanup stops the application services too; restore them behind the closed Tunnel before runtime checks.
   compose up --detach --force-recreate "${application_services[@]}" >/dev/null || fail 'Could not restore application services before prepared Tunnel retry checks.'
@@ -2282,7 +2347,7 @@ rehearse_prepared_recovery() {
   docker exec --interactive --env "VIRKI_EMAIL_WORKER_DB_PASSWORD=$worker_password" --env "VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER=$worker_verifier" "$container" sh -s \
     < "$source_dir/infra/postgres-init/11-virki-email-worker-role.sh" >/dev/null || fail 'The email-worker role could not be created in the disposable database.'
   verify_email_worker_role_contract "$container"
-  verify_first_install_role_contract "$container"
+  verify_first_install_role_contract "$container" true
   [[ "$(identity_snapshot "$container")" == "$migration_guard_identity" && "$(recovery_snapshot "$container" after_migrations)" == "$migration_guard_recovery" ]] ||
     fail 'Migrating the restored copy changed accounts or mail: invariants differ.'
 
@@ -2315,7 +2380,7 @@ recover_prepared_migration() {
   [[ -f "$worker_role_script" && ! -L "$worker_role_script" ]] || fail 'Email-worker PostgreSQL role initializer is missing or unsafe.'
   chmod 644 -- "$worker_role_script"
   reconcile_application_database_roles
-  verify_first_install_role_contract
+  verify_first_install_role_contract '' true
   [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
     fail 'Data invariants changed during recovery: checkpoint stays PREPARED.'
   # Refresh the proof only after the isolated restore and production invariants pass.

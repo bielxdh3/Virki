@@ -113,6 +113,39 @@ if [[ "$TEST_WRITE" == true ]]; then write_prepared_resume_pending; else assert_
   }
 });
 
+test("legacy OIDC row locks are accepted only for the pinned prepared recovery", () => {
+  const roleContract = slice("verify_first_install_role_contract() {", "\nconfigured_audit_retention_days() {");
+  const invoke = ({ policy = "legacy-absent", allowLegacy = "false", selectedRevision = revision } = {}) => spawnSync("bash", ["-s"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    input: `
+set -euo pipefail
+revision='${selectedRevision}'
+readonly prepared_recovery_revision='${recoveryTargetRevision}'
+fail() { printf '%s\\n' "$1" >&2; exit 79; }
+configured_audit_retention_days() { printf '180\\n'; }
+clone_query() { printf 'valid\\n'; }
+clone_migration_query() {
+  case "$2" in
+    *lock_oidc*) printf '%s\\n' '${policy}' ;;
+    *) printf 'valid\\n' ;;
+  esac
+}
+${roleContract}
+verify_first_install_role_contract fixture '${allowLegacy}'
+`,
+  });
+
+  const pinnedLegacy = invoke({ allowLegacy: "true" });
+  assert.equal(pinnedLegacy.status, 0, pinnedLegacy.stderr,
+    "the exact accepted PREPARED release has neither post-merge OIDC row-lock function");
+  assert.notEqual(invoke().status, 0, "normal schema verification must still require both OIDC row-lock functions");
+  assert.notEqual(invoke({ allowLegacy: "true", selectedRevision: "e".repeat(40) }).status, 0,
+    "legacy function absence must not be accepted for another revision");
+  assert.notEqual(invoke({ policy: "invalid", allowLegacy: "true" }).status, 0,
+    "a partial or invalid OIDC row-lock policy must remain rejected during prepared recovery");
+});
+
 // The real guard and recovery functions, with only Docker and PostgreSQL stubbed.
 function run(lab, command, overrides = {}) {
   return spawnSync("bash", ["-s"], {
