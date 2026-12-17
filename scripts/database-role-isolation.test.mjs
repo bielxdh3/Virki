@@ -1045,11 +1045,10 @@ async function verifyDevelopmentComposeIssuer(testRunId) {
 
   let failure;
   try {
-    const config = JSON.parse(runRoleCompose(project, ["config", "--format", "json"], environment).stdout);
-    const issuerUrl = new URL(config.services["oidc-issuer"].environment.DATABASE_URL);
-    assert.equal(decodeURIComponent(issuerUrl.username), "virki_issuer");
-    assert.equal(decodeURIComponent(issuerUrl.password), environment.VIRKI_ISSUER_DB_PASSWORD);
-    assert.equal(config.services.postgres.environment.VIRKI_ISSUER_DB_PASSWORD, environment.VIRKI_ISSUER_DB_PASSWORD);
+    const credentials = resolveDevelopmentComposeIssuerCredentials(project, environment);
+    assert.equal(credentials.username, "virki_issuer");
+    assert.ok(credentials.issuerPasswordMatches, "The Issuer service URL must use its dedicated database password.");
+    assert.ok(credentials.postgresPasswordMatches, "PostgreSQL initialization must receive the Issuer's dedicated database password.");
 
     runRoleCompose(project, ["up", "--detach", "--no-build", "postgres-role-init"], environment);
     await waitForComposeRoleInit(project, environment);
@@ -1153,6 +1152,46 @@ function roleComposeProcessEnvironment(extra) {
     HOMEDRIVE: "C:",
     HOMEPATH: profile.slice(2),
     ...extra
+  };
+}
+
+function resolveDevelopmentComposeIssuerCredentials(project, environment) {
+  guardedDocker.verifyEngine();
+  const command = [
+    "--host", guardedDocker.engine, "compose", "--project-name", project,
+    "--env-file", path.join(repositoryRoot, ".env.example"),
+    "--file", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ];
+  const result = spawnSync(guardedDocker.binary, command, {
+    cwd: repositoryRoot,
+    env: environment,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 180_000,
+    maxBuffer: 4 * 1024 * 1024
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error("Local Compose configuration could not be resolved for the Issuer role regression.");
+  }
+
+  let config;
+  try {
+    config = JSON.parse(result.stdout ?? "");
+  } catch {
+    throw new Error("Local Compose configuration did not return valid JSON for the Issuer role regression.");
+  }
+
+  let issuerUrl;
+  try {
+    issuerUrl = new URL(config.services["oidc-issuer"].environment.DATABASE_URL);
+  } catch {
+    throw new Error("Local Compose configuration did not provide a valid Issuer database URL.");
+  }
+  return {
+    username: decodeURIComponent(issuerUrl.username),
+    issuerPasswordMatches: decodeURIComponent(issuerUrl.password) === environment.VIRKI_ISSUER_DB_PASSWORD,
+    postgresPasswordMatches: config.services.postgres.environment.VIRKI_ISSUER_DB_PASSWORD === environment.VIRKI_ISSUER_DB_PASSWORD
   };
 }
 
