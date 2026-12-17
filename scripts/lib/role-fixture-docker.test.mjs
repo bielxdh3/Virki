@@ -618,3 +618,43 @@ test("pins allowed migrator command to the verified image digest rather than mut
     { env: { DATABASE_URL: "opaque" } }), /unreviewed Docker arguments/u);
   assert.throws(() => fake.guard.call([...args, "--privileged"]), /unreviewed Docker arguments/u);
 });
+
+test("RED→GREEN: permits only the dedicated issuer OIDC regression in the owned role fixture", () => {
+  const fake = mockGuard();
+  fake.guard.call(networkCreate());
+  const tag = `virki-role-test-migrator:${runId}`;
+  fake.guard.image = { id: `sha256:${"c".repeat(64)}` };
+  fake.guard.imageTag = tag;
+  const name = `${fixture}-migrate-${"3".repeat(12)}`;
+  const args = [
+    "run", "--name", name, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${runId}`,
+    "--label", `virki.role-test.fixture=${fixture}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
+    "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
+    "--env", "NODE_ENV", "--entrypoint", "node", tag,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs"
+  ];
+  const env = {
+    DATABASE_URL: "disposable-runtime-url",
+    VIRKI_ISSUER_TEST_DATABASE_URL: "disposable-issuer-url",
+    VIRKI_CORE_TEST_DATABASE_CONFIRM: "disposable",
+    VIRKI_OIDC_ADAPTER_KEY: "synthetic-adapter-key",
+    NODE_ENV: "test"
+  };
+
+  assert.doesNotThrow(() => fake.guard.call(args, { env }));
+  assert.equal(fake.guard.ownedContainersForFixture(fixture).length, 1,
+    "the dedicated issuer regression must register its owned fixture runner");
+  assert.ok(fake.calls.some((entry) => entry[0] === "inspect" && entry.at(-1) === name),
+    "the dedicated issuer runner identity must be inspected after creation");
+
+  const before = fake.calls.length;
+  assert.throws(() => fake.guard.call([...args, "--privileged"], { env }), /unreviewed Docker arguments/u);
+  const wrongTest = [...args];
+  wrongTest[wrongTest.length - 1] = "/app/scripts/other.test.mjs";
+  assert.throws(() => fake.guard.call(wrongTest, { env }), /unreviewed Docker arguments/u);
+  assert.equal(fake.calls.length, before, "unsafe variants must be refused before daemon contact");
+});

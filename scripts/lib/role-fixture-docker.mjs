@@ -230,6 +230,20 @@ function expectedMigrationRun(name, fixture, runId, imageTag, command, databaseK
   ];
 }
 
+function expectedDedicatedIssuerOidcRun(name, fixture, runId, imageTag) {
+  return [
+    "run", "--name", name, "--network", `${fixture}-net`,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `${RUN_LABEL}=${runId}`,
+    "--label", `${FIXTURE_LABEL}=${fixture}`,
+    "--label", `${KIND_LABEL}=migration-runner`,
+    "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
+    "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
+    "--env", "NODE_ENV", "--entrypoint", "node", imageTag,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs",
+  ];
+}
+
 const MIGRATOR_COMMANDS = [
   ["/app/packages/database/scripts/prisma-migrate.mjs", "deploy"],
   ["/app/packages/database/scripts/prisma-migrate.mjs", "status"],
@@ -316,10 +330,13 @@ function requireReviewedRoleArguments(args, state) {
     const n = args[2];
     // The fixture ID is the fixed prefix before the trailing migration suffix.
     const parent = n?.replace(/-migrate-[a-f0-9]{12}$/u, "");
+    const migrationCommand = MIGRATOR_COMMANDS.some((cmd) => ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((key) =>
+      [false, true].some((retention) =>
+        identicalArgs(args, expectedMigrationRun(n, parent, state.runId, state.imageTag, cmd, key, retention)))));
+    const dedicatedIssuerRegression = !!state.image && !!state.imageTag &&
+      identicalArgs(args, expectedDedicatedIssuerOidcRun(n, parent, state.runId, state.imageTag));
     allowed = MIGRATOR_NAME.test(n ?? "") && !!state.image && !!state.imageTag &&
-      MIGRATOR_COMMANDS.some((cmd) => ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((key) =>
-        [false, true].some((retention) =>
-          identicalArgs(args, expectedMigrationRun(n, parent, state.runId, state.imageTag, cmd, key, retention)))));
+      (migrationCommand || dedicatedIssuerRegression);
   } else if (["start", "stop", "rm"].includes(op)) {
     allowed = container(args.at(-1)) &&
       (op === "rm" ? (args.length === 2 || identicalArgs(args, ["rm", "--force", args[2]])) : args.length === 2);
@@ -839,10 +856,13 @@ export class OwnedRoleDocker {
       if (kind === "postgres" && !identicalArgs(args, expectedPostgresCreate(fixture, this.runId))) {
         throw Error("Role fixture refused an unreviewed PostgreSQL creation profile.");
       }
-      if (kind === "migration-runner" && !MIGRATOR_COMMANDS.some((command) =>
+      const migrationCommand = kind === "migration-runner" && MIGRATOR_COMMANDS.some((command) =>
         ["DATABASE_URL", "MIGRATION_DATABASE_URL"].some((databaseKey) =>
           [false, true].some((retention) => identicalArgs(args,
-            expectedMigrationRun(name, fixture, this.runId, this.imageTag, command, databaseKey, retention)))))) {
+            expectedMigrationRun(name, fixture, this.runId, this.imageTag, command, databaseKey, retention)))));
+      const dedicatedIssuerRegression = kind === "migration-runner" &&
+        identicalArgs(args, expectedDedicatedIssuerOidcRun(name, fixture, this.runId, this.imageTag));
+      if (kind === "migration-runner" && !migrationCommand && !dedicatedIssuerRegression) {
         throw Error("Role fixture refused an unreviewed migrator execution profile.");
       }
       if (kind === "migration-runner") {
