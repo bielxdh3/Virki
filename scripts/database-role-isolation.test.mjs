@@ -61,7 +61,7 @@ try {
 if (!failure) {
   assert.ok(omittedServiceRolePreconditionResult, "The populated-volume regression must exercise the omitted service-role password case.");
   assert.notEqual(omittedServiceRolePreconditionResult.status, 0,
-    "The role initializer must reject omitted service passwords while the source logins are enabled.");
+    `The role initializer must reject omitted service passwords while the source logins are enabled.\n${omittedServiceRolePreconditionResult.output}`);
   assert.match(omittedServiceRolePreconditionResult.output,
     /Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN/u,
     "The rejected configuration must explain that all source service logins must already be disabled.");

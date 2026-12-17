@@ -169,8 +169,7 @@ END AS role_init_connection_valid
 \gset
 \if :role_init_connection_valid
 \else
-  \echo 'Database role provisioning connection transport is invalid.'
-  \quit 1
+  DO $$ BEGIN RAISE EXCEPTION 'Database role provisioning connection transport is invalid.'; END $$;
 \endif
 
 -- Role names are cluster-wide. Do not disable a source service login just
@@ -186,8 +185,7 @@ SELECT CASE
 END AS omitted_service_passwords_with_active_roles
 \gset
 \if :omitted_service_passwords_with_active_roles
-  \echo 'Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN.'
-  \quit 1
+  DO $$ BEGIN RAISE EXCEPTION 'Dedicated service passwords may be omitted only when virki_hub, virki_issuer, and virki_session_cleanup are already NOLOGIN.'; END $$;
 \endif
 
 -- Disable every application login before schema preflight or ownership work,
