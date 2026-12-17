@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import os from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +37,7 @@ try {
   await verifyDatabaseRoles("fresh", migrationRunner, testRunId);
   await verifyDatabaseRoles("interrupted", migrationRunner, testRunId);
   await verifyDatabaseRoles("populated", migrationRunner, testRunId);
+  await verifyDevelopmentComposeIssuer(testRunId);
 } catch (error) {
   failure = error;
 }
@@ -55,7 +58,7 @@ try {
     "Role fixture failure; immutable owner reconciliation evidence retained.") : cleanupError;
 }
 if (failure) throw failure;
-console.log("PASS: fresh, interrupted-init, and populated disposable PostgreSQL role separation");
+console.log("PASS: fresh, interrupted-init, populated-volume, and local Compose PostgreSQL role separation");
 
 async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
   const suffix = randomBytes(6).toString("hex");
@@ -1031,6 +1034,264 @@ function removeMigrationRunner(runner, testRunId) {
   docker(["image", "rm", runner.image], "remove disposable migration runner image");
   const remaining = docker(["image", "inspect", "--format={{.Id}}", runner.image], "verify migration runner image cleanup", { allowFailure: true });
   assert.notEqual(remaining.status, 0, "The disposable migration runner image remains after cleanup.");
+}
+
+async function verifyDevelopmentComposeIssuer(testRunId) {
+  const project = `virki-role-compose-${testRunId}`;
+  const environment = developmentComposeTestEnvironment();
+  const before = composeProjectResources(project, environment);
+  assert.deepEqual(before, { containers: [], networks: [], volumes: [] },
+    "The unique local Compose project must be empty before the regression creates its PostgreSQL volume.");
+
+  let failure;
+  try {
+    const config = JSON.parse(runRoleCompose(project, ["config", "--format", "json"], environment).stdout);
+    const issuerUrl = new URL(config.services["oidc-issuer"].environment.DATABASE_URL);
+    assert.equal(decodeURIComponent(issuerUrl.username), "virki_issuer");
+    assert.equal(decodeURIComponent(issuerUrl.password), environment.VIRKI_ISSUER_DB_PASSWORD);
+    assert.equal(config.services.postgres.environment.VIRKI_ISSUER_DB_PASSWORD, environment.VIRKI_ISSUER_DB_PASSWORD);
+
+    runRoleCompose(project, ["up", "--detach", "--no-build", "postgres-role-init"], environment);
+    await waitForComposeRoleInit(project, environment);
+    assertOwnedComposeProject(project, composeProjectResources(project, environment));
+
+    const postgresContainer = composeServiceContainer(project, "postgres", environment);
+    assert.equal(runComposeIssuerQuery(project, environment, "SELECT current_user").stdout.trim(), "virki_issuer",
+      "The Issuer URL credentials must authenticate against PostgreSQL started by this Compose project.");
+
+    const makeLegacyState = runComposeBootstrapQuery(project, environment,
+      "ALTER ROLE virki_issuer NOLOGIN PASSWORD NULL");
+    assert.equal(makeLegacyState.status, 0, "Could not simulate an existing volume with the Issuer login still disabled.");
+    assert.equal(runComposeBootstrapQuery(project, environment,
+      "SELECT rolcanlogin::text || '|' || (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'virki_issuer'").stdout.trim(),
+    "false|true", "The existing-volume fixture must retain the disabled Issuer state before reconciliation.");
+    assert.notEqual(runComposeIssuerQuery(project, environment, "SELECT current_user", { allowFailure: true }).status, 0,
+      "The dedicated Issuer URL must reject a disabled login on an existing volume before reconciliation.");
+
+    runRoleCompose(project, ["rm", "--stop", "--force", "postgres-role-init"], environment);
+    runRoleCompose(project, ["up", "--detach", "--no-build", "postgres-role-init"], environment);
+    await waitForComposeRoleInit(project, environment);
+    assert.equal(composeServiceContainer(project, "postgres", environment), postgresContainer,
+      "Existing-volume reconciliation must preserve the running PostgreSQL container and its data volume.");
+    assert.equal(runComposeBootstrapQuery(project, environment,
+      "SELECT rolcanlogin::text || '|' || (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'virki_issuer'").stdout.trim(),
+    "true|false", "The Compose reconciler must restore the dedicated Issuer login on an existing volume.");
+    assert.equal(runComposeIssuerQuery(project, environment, "SELECT current_user").stdout.trim(), "virki_issuer",
+      "The Issuer URL credentials must authenticate after the persistent-volume transition.");
+  } catch (error) {
+    failure = error;
+  }
+
+  try {
+    const resources = composeProjectResources(project, environment);
+    if (resources.containers.length || resources.networks.length || resources.volumes.length) {
+      assertOwnedComposeProject(project, resources);
+      runRoleCompose(project, ["down", "--volumes", "--remove-orphans"], environment);
+      assert.deepEqual(composeProjectResources(project, environment), { containers: [], networks: [], volumes: [] },
+        "The isolated local Compose PostgreSQL resources must be removed after the regression.");
+    }
+  } catch (cleanupError) {
+    failure = failure
+      ? new AggregateError([failure, cleanupError], "Local Compose role regression and exact-project cleanup both failed.")
+      : cleanupError;
+  }
+
+  if (failure) throw failure;
+}
+
+function developmentComposeTestEnvironment() {
+  const used = new Set();
+  const secret = () => {
+    let value = randomBytes(32).toString("hex");
+    while (used.has(value)) value = randomBytes(32).toString("hex");
+    used.add(value);
+    return value;
+  };
+  const passwords = {
+    POSTGRES_PASSWORD: secret(),
+    VIRKI_RUNTIME_DB_PASSWORD: secret(),
+    VIRKI_HUB_DB_PASSWORD: secret(),
+    VIRKI_ISSUER_DB_PASSWORD: secret(),
+    VIRKI_SESSION_CLEANUP_DB_PASSWORD: secret(),
+    VIRKI_MIGRATOR_DB_PASSWORD: secret(),
+    VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: secret(),
+    VIRKI_EMAIL_WORKER_DB_PASSWORD: secret()
+  };
+  const database = "virki_roles_test";
+  const connectionUrl = (role, password) => {
+    const url = new URL(`postgresql://postgres:5432/${database}?schema=public`);
+    url.username = role;
+    url.password = password;
+    return url.toString();
+  };
+  return roleComposeProcessEnvironment({
+    POSTGRES_DB: database,
+    POSTGRES_USER: "virki_bootstrap",
+    ...passwords,
+    AUDIT_LOG_RETENTION_DAYS: "180",
+    DATABASE_URL: connectionUrl("virki_runtime", passwords.VIRKI_RUNTIME_DB_PASSWORD),
+    ISSUER_DATABASE_URL: connectionUrl("virki_issuer", passwords.VIRKI_ISSUER_DB_PASSWORD)
+  });
+}
+
+function roleComposeProcessEnvironment(extra) {
+  if (guardedDocker.mode === "linux-ci") {
+    return { PATH: "/usr/bin:/bin", HOME: "/nonexistent", LANG: "C", ...extra };
+  }
+  const profile = os.homedir();
+  return {
+    SystemRoot: "C:\\Windows",
+    WINDIR: "C:\\Windows",
+    PATH: "C:\\Program Files\\Docker\\Docker\\resources\\bin;C:\\Windows\\System32;C:\\Windows",
+    TEMP: "C:\\Windows\\Temp",
+    TMP: "C:\\Windows\\Temp",
+    USERPROFILE: profile,
+    APPDATA: path.join(profile, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(profile, "AppData", "Local"),
+    ProgramFiles: "C:\\Program Files",
+    ProgramData: "C:\\ProgramData",
+    HOMEDRIVE: "C:",
+    HOMEPATH: profile.slice(2),
+    ...extra
+  };
+}
+
+function runRoleCompose(project, args, environment, { allowFailure = false } = {}) {
+  guardedDocker.verifyEngine();
+  const command = [
+    "--host", guardedDocker.engine, "compose", "--project-name", project,
+    "--env-file", path.join(repositoryRoot, ".env.example"),
+    "--file", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    ...args
+  ];
+  const result = spawnSync(guardedDocker.binary, command, {
+    cwd: repositoryRoot,
+    env: environment,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 180_000,
+    maxBuffer: 4 * 1024 * 1024
+  });
+  if (result.error) throw new Error(`Local Compose command could not run (${result.error.code ?? "unknown error"}).`);
+  const output = {
+    status: result.status,
+    stdout: redactDockerDiagnostics(result.stdout ?? "", command, environment),
+    stderr: redactDockerDiagnostics(result.stderr ?? "", command, environment)
+  };
+  if (!allowFailure && output.status !== 0) {
+    const detail = output.stderr;
+    throw new Error(`Local Compose command failed (exit ${output.status ?? "unknown"})${detail ? `: ${detail}` : ""}.`);
+  }
+  return output;
+}
+
+function runRoleComposeEngine(args, project, environment) {
+  guardedDocker.verifyEngine();
+  const result = spawnSync(guardedDocker.binary, ["--host", guardedDocker.engine, ...args], {
+    cwd: repositoryRoot,
+    env: environment,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+    maxBuffer: 1024 * 1024
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(`Could not inspect the isolated Compose project ${project}.`);
+  }
+  return result.stdout.trim();
+}
+
+function composeProjectResources(project, environment) {
+  const filter = `label=com.docker.compose.project=${project}`;
+  const list = (args) => runRoleComposeEngine(args, project, environment)
+    .split(/\s+/u).filter(Boolean);
+  return {
+    containers: list(["ps", "--all", "--quiet", "--filter", filter]),
+    networks: list(["network", "ls", "--quiet", "--filter", filter]),
+    volumes: list(["volume", "ls", "--quiet", "--filter", filter])
+  };
+}
+
+function assertOwnedComposeProject(project, resources) {
+  const containerFormat = "{{.Name}}|{{index .Config.Labels \"com.docker.compose.project\"}}|{{index .Config.Labels \"com.docker.compose.service\"}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{range $port, $bindings := .HostConfig.PortBindings}}{{range $bindings}}published{{end}}{{end}}";
+  for (const id of resources.containers) {
+    assert.match(id, /^[a-f0-9]{12,64}$/iu, "Compose container IDs must be exact daemon IDs.");
+    const row = runRoleComposeEngine(["inspect", "--type", "container", "--format", containerFormat, id], project, roleComposeProcessEnvironment({}));
+    const [name, owner, service, privileged, network, ports] = row.split("|");
+    assert.equal(owner, project, "Refusing to clean a container outside the exact Compose project.");
+    assert.ok(["postgres", "postgres-role-init"].includes(service), "The role regression may only start PostgreSQL and its one-shot reconciler.");
+    assert.equal(privileged, "false", "Compose role fixtures must not be privileged.");
+    assert.equal(network, `${project}_default`, "Compose role fixtures must use only their isolated project network.");
+    assert.equal(ports, "", "Compose role fixtures must not publish host ports.");
+    assert.match(name, new RegExp(`^/${project}-(?:postgres|postgres-role-init)-1$`, "u"));
+  }
+  const networkFormat = "{{.Name}}|{{index .Labels \"com.docker.compose.project\"}}|{{.Driver}}";
+  for (const id of resources.networks) {
+    assert.match(id, /^[a-f0-9]{12,64}$/iu, "Compose network IDs must be exact daemon IDs.");
+    const [name, owner, driver] = runRoleComposeEngine(["network", "inspect", "--format", networkFormat, id], project, roleComposeProcessEnvironment({})).split("|");
+    assert.equal(owner, project, "Refusing to clean a network outside the exact Compose project.");
+    assert.ok([`${project}_default`, `${project}_ingress`].includes(name));
+    assert.equal(driver, "bridge");
+  }
+  const volumeFormat = "{{.Name}}|{{index .Labels \"com.docker.compose.project\"}}|{{.Driver}}";
+  for (const name of resources.volumes) {
+    assert.equal(name, `${project}_virki_postgres_data`, "Only the named PostgreSQL fixture volume may exist in the project.");
+    const [actualName, owner, driver] = runRoleComposeEngine(["volume", "inspect", "--format", volumeFormat, name], project, roleComposeProcessEnvironment({})).split("|");
+    assert.equal(owner, project, "Refusing to clean a volume outside the exact Compose project.");
+    assert.equal(actualName, name);
+    assert.equal(driver, "local");
+  }
+}
+
+async function waitForComposeRoleInit(project, environment) {
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    const ids = runRoleCompose(project, ["ps", "--all", "--quiet", "postgres-role-init"], environment)
+      .stdout.split(/\s+/u).filter(Boolean);
+    if (ids.length === 1) {
+      const id = ids[0];
+      assert.match(id, /^[a-f0-9]{12,64}$/iu, "The role reconciler must have one exact Compose container ID.");
+      const state = runRoleComposeEngine([
+        "inspect", "--type", "container",
+        "--format", "{{.State.Status}}|{{.State.ExitCode}}|{{index .Config.Labels \"com.docker.compose.project\"}}|{{index .Config.Labels \"com.docker.compose.service\"}}",
+        id
+      ], project, environment).split("|");
+      assert.equal(state[2], project, "The role reconciler must belong to the exact disposable Compose project.");
+      assert.equal(state[3], "postgres-role-init");
+      if (state[0] === "exited") {
+        if (state[1] !== "0") {
+          const logs = runRoleCompose(project, ["logs", "--no-color", "--tail", "30", "postgres-role-init"], environment, { allowFailure: true });
+          const detail = redactDockerDiagnostics(`${logs.stdout}\n${logs.stderr}`, [], environment);
+          throw new Error(`Local Compose PostgreSQL role reconciliation failed (exit ${state[1]})${detail ? `: ${detail}` : ""}.`);
+        }
+        return;
+      }
+      assert.ok(["created", "running", "restarting"].includes(state[0]), `Unexpected role reconciler container state: ${state[0]}.`);
+    }
+    await delay(250);
+  }
+  throw new Error("Local Compose PostgreSQL role reconciliation did not finish within three minutes.");
+}
+
+function runComposeBootstrapQuery(project, environment, query, { allowFailure = false } = {}) {
+  const command = `PGPASSWORD="$POSTGRES_PASSWORD" exec psql --no-psqlrc --no-password --host=postgres --port=5432 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --set ON_ERROR_STOP=1 --quiet --tuples-only --no-align -c "${query}"`;
+  return runRoleCompose(project, [
+    "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres-role-init", "-c", command
+  ], environment, { allowFailure });
+}
+
+function runComposeIssuerQuery(project, environment, query, { allowFailure = false } = {}) {
+  const command = `PGPASSWORD="$VIRKI_ISSUER_DB_PASSWORD" exec psql --no-psqlrc --no-password --host=postgres --port=5432 --username=virki_issuer --dbname="$POSTGRES_DB" --set ON_ERROR_STOP=1 --quiet --tuples-only --no-align -c "${query}"`;
+  return runRoleCompose(project, [
+    "run", "--rm", "--no-deps", "--entrypoint", "sh", "postgres-role-init", "-c", command
+  ], environment, { allowFailure });
+}
+
+function composeServiceContainer(project, service, environment) {
+  const ids = runRoleCompose(project, ["ps", "--all", "--quiet", service], environment)
+    .stdout.split(/\s+/u).filter(Boolean);
+  assert.equal(ids.length, 1, `Expected one ${service} container in the isolated Compose project.`);
+  return ids[0];
 }
 
 function docker(args, label, { allowFailure = false, env = {}, input, timeout = 120_000, maxBuffer = 10 * 1024 * 1024 } = {}) {

@@ -134,6 +134,48 @@ test("development Compose authenticates OIDC as virki_issuer", () => {
   );
 });
 
+test("development Compose provisions dedicated database roles and reconciles existing volumes before app startup", () => {
+  const rendered = JSON.parse(execFileSync("docker", [
+    "compose", "--env-file", path.join(repositoryRoot, ".env.example"),
+    "-f", path.join(repositoryRoot, "infra", "docker-compose.yml"),
+    "config", "--format", "json"
+  ], { cwd: repositoryRoot, encoding: "utf8" }));
+  const postgres = rendered.services.postgres;
+  const roleInitializer = rendered.services["postgres-role-init"];
+  assert.ok(roleInitializer, "Local Compose must reconcile role credentials on every startup, including persistent volumes.");
+
+  for (const secret of [
+    "VIRKI_HUB_DB_PASSWORD", "VIRKI_ISSUER_DB_PASSWORD", "VIRKI_SESSION_CLEANUP_DB_PASSWORD"
+  ]) {
+    assert.equal(
+      postgres.environment[secret],
+      environmentTemplate.match(new RegExp(`^${secret}=(.+)$`, "mu"))?.[1],
+      `Local PostgreSQL must receive ${secret} to enable its dedicated role on a fresh volume.`
+    );
+    assert.equal(
+      roleInitializer?.environment[secret],
+      postgres.environment[secret],
+      `Existing-volume reconciliation must use the same ${secret} as PostgreSQL initialization.`
+    );
+  }
+
+  assert.equal(roleInitializer.image, postgres.image, "Role reconciliation must use the same pinned PostgreSQL client image.");
+  assert.equal(roleInitializer.environment.VIRKI_DATABASE_ROLE_INIT_TRANSPORT, "compose");
+  assert.equal(roleInitializer.entrypoint[1], "/docker-entrypoint-initdb.d/10-virki-database-roles.sh");
+  assert.equal(roleInitializer.ports, undefined, "The one-shot role reconciler must not publish a network port.");
+  assert.deepEqual(Object.keys(roleInitializer.networks), ["default"], "The role reconciler must use only the private database network.");
+  assert.match(databaseRoleSetup, /compose\)[\s\S]*?PGHOST=postgres[\s\S]*?PGPASSWORD="\$POSTGRES_PASSWORD"/u,
+    "Compose reconciliation must use only its fixed internal PostgreSQL service and bootstrap credential.");
+
+  for (const service of ["hub", "oidc-issuer"]) {
+    assert.equal(
+      rendered.services[service].depends_on["postgres-role-init"].condition,
+      "service_completed_successfully",
+      `${service} must wait for least-privilege roles to be enabled on fresh and existing volumes.`
+    );
+  }
+});
+
 test("production exposes only the public site and loopback application surfaces", () => {
   for (const service of ["public-site", "hub"]) {
     assert.match(serviceBlock(productionCompose, service), /127\.0\.0\.1:/u);

@@ -13,8 +13,9 @@ VIRKI_SESSION_CLEANUP_DB_PASSWORD=${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}
 AUDIT_LOG_RETENTION_DAYS=${AUDIT_LOG_RETENTION_DAYS:-180}
 
 # Do not let ambient libpq settings redirect role provisioning or weaken the
-# intended local bootstrap boundary. This script is only valid on the local
-# PostgreSQL host/container and never consumes a remote service or pass file.
+# intended bootstrap boundary. Normal initialization uses peer auth over the
+# local socket; the development Compose reconciler may use only its fixed,
+# private `postgres` service name and the bootstrap credential.
 unset PGHOSTADDR PGHOST PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGUSER PGDATABASE
 unset PGPASSWORD PGPASSFILE PGSSLMODE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGSSLCRL
 unset PGSSLKEYLOGFILE SSLKEYLOGFILE
@@ -25,10 +26,25 @@ unset PGREQUIRESSL PGSSLCOMPRESSION PGLOADBALANCEHOSTS
 unset PGREQUIREAUTH PGSSLCERTMODE PGSSLCRLDIR PGSSLSNI PGGSSLIB
 unset PGMINPROTOCOLVERSION PGMAXPROTOCOLVERSION PGSYSCONFDIR PGLOCALEDIR
 unset PGDATESTYLE PGTZ PGGEQO PGOAUTHDEBUG PGOAUTHCAFILE
-# Unsetting PGPASSFILE restores libpq's per-user ~/.pgpass default. Pin the
-# passfile to /dev/null so local peer authentication is the only credential.
+# Unsetting PGPASSFILE restores libpq's per-user ~/.pgpass default. Pin it to
+# /dev/null; only the explicit Compose transport uses PGPASSWORD.
 export PGPASSFILE=/dev/null
-export PGHOST=/var/run/postgresql
+VIRKI_DATABASE_ROLE_INIT_TRANSPORT=${VIRKI_DATABASE_ROLE_INIT_TRANSPORT:-local}
+export VIRKI_DATABASE_ROLE_INIT_TRANSPORT
+case "$VIRKI_DATABASE_ROLE_INIT_TRANSPORT" in
+  local)
+    export PGHOST=/var/run/postgresql
+    unset PGPASSWORD
+    ;;
+  compose)
+    export PGHOST=postgres
+    export PGPASSWORD="$POSTGRES_PASSWORD"
+    ;;
+  *)
+    echo 'VIRKI_DATABASE_ROLE_INIT_TRANSPORT must be local or compose.' >&2
+    exit 1
+    ;;
+esac
 export PGPORT=5432
 
 case "$AUDIT_LOG_RETENTION_DAYS" in
@@ -132,22 +148,29 @@ esac
 VIRKI_LOCAL_MIGRATOR_CREATEDB=${VIRKI_LOCAL_MIGRATOR_CREATEDB:-false}
 export VIRKI_LOCAL_MIGRATOR_CREATEDB
 
-psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
+psql --no-psqlrc --no-password --host="$PGHOST" --port="$PGPORT" \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
 \getenv database_name POSTGRES_DB
+\getenv role_init_transport VIRKI_DATABASE_ROLE_INIT_TRANSPORT
 \getenv runtime_password VIRKI_RUNTIME_DB_PASSWORD
 \getenv migrator_password VIRKI_MIGRATOR_DB_PASSWORD
 \getenv audit_pwd VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
 \getenv audit_retention_days AUDIT_LOG_RETENTION_DAYS
 \getenv migrator_createdb VIRKI_LOCAL_MIGRATOR_CREATEDB
 
-DO $$
-BEGIN
-  IF inet_server_addr() IS NOT NULL OR current_setting('port') <> '5432' THEN
-    RAISE EXCEPTION 'Database role provisioning requires the local PostgreSQL Unix socket on port 5432.';
-  END IF;
-END
-$$;
+SELECT CASE
+  WHEN :'role_init_transport' = 'local' THEN
+    CASE WHEN inet_server_addr() IS NULL AND current_setting('port') = '5432' THEN 'true' ELSE 'false' END
+  WHEN :'role_init_transport' = 'compose' THEN
+    CASE WHEN inet_server_addr() IS NOT NULL AND current_setting('port') = '5432' THEN 'true' ELSE 'false' END
+  ELSE 'false'
+END AS role_init_connection_valid
+\gset
+\if :role_init_connection_valid
+\else
+  \echo 'Database role provisioning connection transport is invalid.'
+  \quit 1
+\endif
 
 -- Disable every application login before schema preflight or ownership work,
 -- and remove stale role memberships while all application roles are locked.
@@ -696,7 +719,7 @@ ALTER ROLE virki_audit_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOR
 COMMIT;
 SQL
 
-psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 \
+psql --no-psqlrc --no-password --host="$PGHOST" --port="$PGPORT" \
   --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
 \getenv database_name POSTGRES_DB
 \getenv service_roles_enabled VIRKI_DEDICATED_DB_ROLES

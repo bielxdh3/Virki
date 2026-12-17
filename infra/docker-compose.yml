@@ -1,3 +1,15 @@
+x-postgres-role-environment: &postgres-role-environment
+  POSTGRES_DB: ${POSTGRES_DB:-virki}
+  POSTGRES_USER: ${POSTGRES_USER:-virki_bootstrap}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in local .env}
+  VIRKI_RUNTIME_DB_PASSWORD: ${VIRKI_RUNTIME_DB_PASSWORD:?VIRKI_RUNTIME_DB_PASSWORD must be set in local .env}
+  VIRKI_HUB_DB_PASSWORD: ${VIRKI_HUB_DB_PASSWORD:?VIRKI_HUB_DB_PASSWORD must be set in local .env}
+  VIRKI_ISSUER_DB_PASSWORD: ${VIRKI_ISSUER_DB_PASSWORD:?VIRKI_ISSUER_DB_PASSWORD must be set in local .env}
+  VIRKI_SESSION_CLEANUP_DB_PASSWORD: ${VIRKI_SESSION_CLEANUP_DB_PASSWORD:?VIRKI_SESSION_CLEANUP_DB_PASSWORD must be set in local .env}
+  VIRKI_MIGRATOR_DB_PASSWORD: ${VIRKI_MIGRATOR_DB_PASSWORD:?VIRKI_MIGRATOR_DB_PASSWORD must be set in local .env}
+  VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: ${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD must be set in local .env}
+  VIRKI_LOCAL_MIGRATOR_CREATEDB: "true"
+
 services:
   public-site:
     build:
@@ -19,6 +31,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-role-init:
+        condition: service_completed_successfully
       oidc-issuer:
         condition: service_started
     environment:
@@ -59,6 +73,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-role-init:
+        condition: service_completed_successfully
     environment:
       NODE_ENV: development
       DATABASE_URL: ${ISSUER_DATABASE_URL:?ISSUER_DATABASE_URL must be set in local .env}
@@ -76,13 +92,7 @@ services:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-virki}
-      POSTGRES_USER: ${POSTGRES_USER:-virki_bootstrap}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in local .env}
-      VIRKI_RUNTIME_DB_PASSWORD: ${VIRKI_RUNTIME_DB_PASSWORD:?VIRKI_RUNTIME_DB_PASSWORD must be set in local .env}
-      VIRKI_MIGRATOR_DB_PASSWORD: ${VIRKI_MIGRATOR_DB_PASSWORD:?VIRKI_MIGRATOR_DB_PASSWORD must be set in local .env}
-      VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD: ${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD must be set in local .env}
-      VIRKI_LOCAL_MIGRATOR_CREATEDB: "true"
+      <<: *postgres-role-environment
     volumes:
       - virki_postgres_data:/var/lib/postgresql/data
       - ./postgres-init/10-virki-database-roles.sh:/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro
@@ -91,6 +101,20 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks: [default]
+
+  postgres-role-init:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *postgres-role-environment
+      VIRKI_DATABASE_ROLE_INIT_TRANSPORT: compose
+    entrypoint: ["sh", "/docker-entrypoint-initdb.d/10-virki-database-roles.sh"]
+    volumes:
+      - ./postgres-init/10-virki-database-roles.sh:/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro
+    restart: "no"
     networks: [default]
 
 volumes:

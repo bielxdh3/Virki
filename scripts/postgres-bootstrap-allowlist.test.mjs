@@ -45,7 +45,7 @@ test("PostgreSQL role bootstrap never waits for an interactive password prompt",
   }
 });
 
-test("PostgreSQL role bootstrap clears ambient libpq overrides and pins the local socket", () => {
+test("PostgreSQL role bootstrap clears ambient libpq overrides and selects a fixed local transport", () => {
   const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
   const workerBootstrap = readFileSync(path.join(root, "infra/postgres-init/11-virki-email-worker-role.sh"), "utf8");
   const requiredOverrides = [
@@ -73,10 +73,14 @@ test("PostgreSQL role bootstrap clears ambient libpq overrides and pins the loca
   }
   assert.match(bootstrap, /unset PGHOSTADDR PGHOST PGPORT PGSERVICE PGSERVICEFILE PGOPTIONS PGUSER PGDATABASE/u);
   assert.match(bootstrap, /unset PGPASSWORD PGPASSFILE PGSSLMODE PGSSLCERT PGSSLKEY PGSSLROOTCERT PGSSLCRL/u);
-  assert.match(bootstrap, /export PGHOST=\/var\/run\/postgresql\s+export PGPORT=5432/u);
-  assert.equal((bootstrap.match(/--host=\/var\/run\/postgresql/g) ?? []).length, 2);
-  assert.equal((bootstrap.match(/--port=5432/g) ?? []).length, 2);
-  assert.match(bootstrap, /inet_server_addr\(\) IS NOT NULL OR current_setting\('port'\) <> '5432'/u);
+  assert.match(bootstrap, /VIRKI_DATABASE_ROLE_INIT_TRANSPORT=\$\{VIRKI_DATABASE_ROLE_INIT_TRANSPORT:-local\}[\s\S]*?case "\$VIRKI_DATABASE_ROLE_INIT_TRANSPORT" in[\s\S]*?local\)[\s\S]*?PGHOST=\/var\/run\/postgresql[\s\S]*?compose\)[\s\S]*?PGHOST=postgres[\s\S]*?PGPASSWORD="\$POSTGRES_PASSWORD"/u);
+  assert.equal((bootstrap.match(/--host="\$PGHOST"/g) ?? []).length, 2,
+    "both role-reconciliation transactions must use the validated transport");
+  assert.equal((bootstrap.match(/--port="\$PGPORT"/g) ?? []).length, 2);
+  assert.match(bootstrap, /role_init_connection_valid/u,
+    "the SQL boundary must verify the selected transport before role changes");
+  assert.match(bootstrap, /inet_server_addr\(\) IS NOT NULL/u);
+  assert.match(bootstrap, /inet_server_addr\(\) IS NULL/u);
 });
 
 test("email worker bootstrap rejects excess public and protected schema type USAGE", () => {
