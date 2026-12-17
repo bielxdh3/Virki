@@ -2405,13 +2405,17 @@ resume_services() {
   recover_interrupted_verified_resume
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production maintenance is not active.'
   assert_backup_verified
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] || fail 'Migration checkpoint unverified: service resume forbidden.'
+  fi
   install_action_exit_trap
   compose stop cloudflared >/dev/null || fail 'Cloudflare Tunnel must stop before protected resume.'
   assert_tunnel_stopped
   run_migration_status
   verify_migration_schema '' '' '' ''
-  if [[ "$roles_reconciled" != true ]]; then reconcile_application_database_roles; fi
   if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then assert_migration_guard_verified; fi
+  if [[ "$roles_reconciled" != true ]]; then reconcile_application_database_roles; fi
   activate_source
   compose up --detach --force-recreate "${application_services[@]}" >/dev/null
   assert_revisions

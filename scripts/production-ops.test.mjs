@@ -1502,6 +1502,47 @@ test("production Compose uses the exact loaded runtime and migration image tags"
   assert.match(serverScript, /export VIRKI_MIGRATOR_IMAGE="virki-migrator-ci:\$revision"/u);
 });
 
+test("maintenance-off rejects the pinned PREPARED checkpoint before stopping or reconciling services", () => {
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart);
+
+  const runner = [
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    serverScript.slice(resumeStart, resumeEnd),
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "migration_guard_phase=PREPARED",
+    "migration_guard_revision=\"$revision\"",
+    "maintenance_path=/etc/hosts",
+    "migration_guard_path=/dev/null",
+    "application_services=(public-site hub)",
+    "read_migration_guard() { :; }",
+    "assert_migration_guard_verified() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$revision\" ]] || fail 'Migration checkpoint unverified: service resume forbidden.'; }",
+    "recover_interrupted_verified_resume() { :; }",
+    "assert_backup_verified() { printf 'backup-proof-ok\\n'; }",
+    "install_action_exit_trap() { :; }",
+    "compose() { printf 'compose %s\\n' \"$*\" >&2; return 0; }",
+    "assert_tunnel_stopped() { :; }",
+    "run_migration_status() { printf 'migration-status-ok\\n'; }",
+    "verify_migration_schema() { printf 'schema-ok\\n'; }",
+    "reconcile_application_database_roles() { printf 'roles-reconciled\\n'; }",
+    "resume_services",
+  ].join("\n");
+  const result = spawnSync(bashExecutable, ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 79, result.stderr);
+  assert.match(result.stdout, /backup-proof-ok/u, result.stderr);
+  assert.doesNotMatch(result.stdout, /roles-reconciled/u,
+    "a PREPARED checkpoint must never reconcile database roles through maintenance-off");
+  assert.doesNotMatch(result.stderr, /compose stop cloudflared/u,
+    "a PREPARED checkpoint must be rejected before changing routed-service state");
+  assert.match(result.stderr, /Migration checkpoint unverified: service resume forbidden\./u);
+});
+
 test("routed services start only after app checks, and failure cleanup preserves PostgreSQL", () => {
   const resumeStart = serverScript.indexOf("resume_services() {");
   const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
