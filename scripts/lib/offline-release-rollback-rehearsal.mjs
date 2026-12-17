@@ -17,6 +17,7 @@ const exposedFunctions = new Set([
   "capture_sanitized_migrator_log", "run_logged_production_migrator", "report_deploy_diagnostic",
   "cleanup_deploy_migrator_log", "cleanup_failed_deploy",
   "resume_services", "activate_source", "assert_production_mail_worker_ready",
+  "assert_prepared_resume_pending_absent",
   // Keep the rehearsal linked to real checkpoint/recovery functions rather
   // than masking new fail-closed dependencies with permissive no-op stubs.
   "assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup",
@@ -170,6 +171,7 @@ readonly temp_dir="$root/.deploy-tmp"
 readonly release_dir="$root/releases"
 readonly current_link="$root/current"
 readonly source_dir="$root/releases/$revision"
+readonly prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
 readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly maintenance_path="$root/.virki-maintenance"

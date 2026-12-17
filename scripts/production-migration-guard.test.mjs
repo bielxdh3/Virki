@@ -38,6 +38,7 @@ backup_dir="$root/backups"
 verification_path="$root/.virki-migration-verification"
 migration_guard_path="$root/.virki-migration-integrity-guard"
 maintenance_path="$root/.virki-maintenance"
+prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
 fail() { printf '%s\\n' "$1" >&2; exit 77; }
 ${realGuardFunctions}
 identity_snapshot() { printf '%s\\n' "$VIRKI_GUARD_TEST_IDENTITY"; }

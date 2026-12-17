@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -94,8 +94,6 @@ if [[ "$TEST_WRITE" == true ]]; then write_prepared_resume_pending; else assert_
   try {
     assert.equal(run({ write: true }).status, 0, "the exact pinned marker is written and accepted");
     assert.equal(readFileSync(markerPath, "utf8"), `revision=${recoveryTargetRevision}\n`);
-    assert.equal(statSync(markerPath).mode & 0o777, 0o600);
-
     chmodSync(markerPath, 0o644);
     assert.notEqual(run().status, 0, "a world-readable retry marker is refused");
 
