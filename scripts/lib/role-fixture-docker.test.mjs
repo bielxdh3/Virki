@@ -24,6 +24,7 @@ const linuxCI = {
 
 function mockGuard({ late = false, foreign = false, renamed = false, linux = false } = {}) {
   const calls = [];
+  const invocations = [];
   const evidence = [];
   const invoke = (cli, argv, options) => {
     assert.equal(cli, linux ? LINUX_CI_DOCKER : "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe");
@@ -32,6 +33,7 @@ function mockGuard({ late = false, foreign = false, renamed = false, linux = fal
     assert.equal(Object.hasOwn(options.env, "DOCKER_HOST"), false);
     const args = argv.slice(2);
     calls.push(args);
+    invocations.push({ args, env: options.env });
     if (args[0] === "info") return { status: 0, stdout: JSON.stringify({
       OSType: "linux", OperatingSystem: linux ? "Ubuntu" : "Docker Desktop",
       Name: linux ? "ci-host" : "desktop", ID: "LOCALENGINE1234",
@@ -69,7 +71,7 @@ function mockGuard({ late = false, foreign = false, renamed = false, linux = fal
     linuxProbe: () => ({ dev: 1, ino: 2, hostname: "ci-host" }),
     invoke, journal: (operation, request) => evidence.push({ operation, request }),
   });
-  return { guard, calls, evidence };
+  return { guard, calls, invocations, evidence };
 }
 
 function networkCreate() {
@@ -645,7 +647,13 @@ test("RED→GREEN: permits only the dedicated issuer OIDC regression in the owne
     NODE_ENV: "test"
   };
 
-  assert.doesNotThrow(() => fake.guard.call(args, { env }));
+  const result = fake.guard.call(args, { env });
+  assert.equal(result.status, 0, "the reviewed environment must reach a successful Docker subprocess");
+  const invocation = fake.invocations.find(({ args: actual }) => actual[0] === "run");
+  assert.ok(invocation, "the dedicated regression must invoke Docker run");
+  for (const [key, value] of Object.entries(env)) {
+    assert.equal(invocation.env[key], value, `${key} must reach the isolated runner`);
+  }
   assert.equal(fake.guard.ownedContainersForFixture(fixture).length, 1,
     "the dedicated issuer regression must register its owned fixture runner");
   assert.ok(fake.calls.some((entry) => entry[0] === "inspect" && entry.at(-1) === name),
