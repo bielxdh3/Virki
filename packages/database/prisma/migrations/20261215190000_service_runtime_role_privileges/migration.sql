@@ -166,3 +166,85 @@ BEGIN
   END LOOP;
 END
 $$;
+
+-- The issuer must serialize authorization against connection/grant/account changes,
+-- but SELECT FOR UPDATE requires UPDATE on the locked tables. Keep that lock
+-- capability behind these two narrowly scoped functions instead of granting
+-- UPDATE on ProjectConnection, UserProjectGrant, or User.
+CREATE OR REPLACE FUNCTION virki_security.lock_oidc_interaction_connection(requested_client_id text)
+RETURNS TABLE (connection_id text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $function$
+  SELECT connection_record."id"
+  FROM public."ProjectConnection" AS connection_record
+  WHERE connection_record."clientId" = requested_client_id
+    AND connection_record."enabled" IS TRUE
+  FOR UPDATE OF connection_record
+$function$;
+ALTER FUNCTION virki_security.lock_oidc_interaction_connection(text) OWNER TO virki_migrator;
+
+CREATE OR REPLACE FUNCTION virki_security.lock_oidc_authorization(requested_client_id text, requested_account_id text)
+RETURNS TABLE (grant_id text, redirect_uris jsonb)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $function$
+  WITH connection_record AS MATERIALIZED (
+    SELECT connection."id", connection."redirectUris"
+    FROM public."ProjectConnection" AS connection
+    WHERE connection."clientId" = requested_client_id
+      AND connection."enabled" IS TRUE
+    FOR UPDATE OF connection
+  )
+  SELECT grant_record."id", connection_record."redirectUris"
+  FROM public."UserProjectGrant" AS grant_record
+  INNER JOIN public."User" AS account_record ON account_record."id" = grant_record."userId"
+  INNER JOIN connection_record ON connection_record."id" = grant_record."connectionId"
+  WHERE grant_record."userId" = requested_account_id
+    AND grant_record."revokedAt" IS NULL
+    AND account_record."role" = 'USER'
+    AND account_record."isActive" IS TRUE
+    AND account_record."accountStatus" = 'ACTIVE'
+  FOR UPDATE OF grant_record, account_record
+$function$;
+ALTER FUNCTION virki_security.lock_oidc_authorization(text, text) OWNER TO virki_migrator;
+
+REVOKE ALL PRIVILEGES ON SCHEMA virki_security FROM PUBLIC, virki_hub, virki_issuer, virki_session_cleanup;
+REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM PUBLIC;
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOR role_name IN
+    SELECT rolname FROM pg_roles
+    WHERE rolname IN ('virki_runtime', 'virki_runtime_test', 'virki_hub', 'virki_issuer',
+      'virki_session_cleanup', 'virki_audit_maintenance')
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM %I', role_name);
+    EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM %I', role_name);
+  END LOOP;
+END
+$$;
+GRANT USAGE ON SCHEMA virki_security TO virki_issuer;
+GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_issuer;
+GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_issuer;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_runtime_test') THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA virki_security FROM virki_runtime_test';
+    EXECUTE 'GRANT USAGE ON SCHEMA virki_security TO virki_runtime_test';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_runtime_test';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_runtime_test';
+  END IF;
+END
+$$;
+DO $$
+BEGIN
+  IF to_regprocedure('virki_security.delete_expired_audit_logs()') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION virki_security.delete_expired_audit_logs() FROM virki_issuer';
+  END IF;
+END
+$$;

@@ -47,10 +47,8 @@ export class PrismaOidcAdapter implements Adapter {
       if (!indexedClientId) throw new errors.InvalidClient("OIDC interaction client is missing.");
       await this.database.$transaction(async (transaction) => {
         const connections = await transaction.$queryRaw<Array<{ id: string }>>`
-          SELECT "id"
-          FROM "ProjectConnection"
-          WHERE "clientId" = ${indexedClientId} AND "enabled" = TRUE
-          FOR UPDATE
+          SELECT connection_id AS id
+          FROM virki_security.lock_oidc_interaction_connection(${indexedClientId})
         `;
         if (connections.length !== 1) throw new errors.InvalidClient("OIDC interaction client is unavailable.");
         await transaction.oidcArtifact.upsert(artifact);
@@ -64,24 +62,10 @@ export class PrismaOidcAdapter implements Adapter {
 
     const { accountId, clientId } = getProjectAuthorizationContext(payload, grantBoundModels.has(this.model));
     await this.database.$transaction(async (transaction) => {
-      // Deletion locks the connection before cascading through grants; materialize that lock before taking grant/account row locks here.
+      // This SECURITY DEFINER query holds the same connection, grant, and account locks without granting the issuer UPDATE on those tables.
       const activeGrant = await transaction.$queryRaw<Array<{ id: string; redirectUris: unknown }>>`
-        WITH connection_record AS MATERIALIZED (
-          SELECT "id", "redirectUris"
-          FROM "ProjectConnection"
-          WHERE "clientId" = ${clientId} AND "enabled" = TRUE
-          FOR UPDATE
-        )
-        SELECT grant_record."id", connection_record."redirectUris" AS "redirectUris"
-        FROM "UserProjectGrant" AS grant_record
-        INNER JOIN "User" AS account_record ON account_record."id" = grant_record."userId"
-        INNER JOIN connection_record ON connection_record."id" = grant_record."connectionId"
-        WHERE grant_record."userId" = ${accountId}
-          AND grant_record."revokedAt" IS NULL
-          AND account_record."role" = 'USER'
-          AND account_record."isActive" = TRUE
-          AND account_record."accountStatus" = 'ACTIVE'
-        FOR UPDATE OF grant_record, account_record
+        SELECT grant_id AS id, redirect_uris AS "redirectUris"
+        FROM virki_security.lock_oidc_authorization(${clientId}, ${accountId})
       `;
       if (activeGrant.length !== 1) throw new errors.InvalidGrant("OIDC authorization is no longer active.");
       if (this.model === "AuthorizationCode" && (typeof payload.redirectUri !== "string" || !stringArray(activeGrant[0].redirectUris).includes(payload.redirectUri))) {

@@ -388,6 +388,11 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       "sh", e2eRoleSetupContainerPath
     ], "repeat isolated E2E role provisioning", { env: fixtureSecrets });
     assert.equal(repeatE2eRole.status, 0, "Isolated E2E runtime role provisioning must be safe to repeat.");
+    if (kind === "fresh") {
+      runDedicatedIssuerOidcTest(migrationRunner, network, name, testRunId,
+        connectionUrl("virki_runtime_test", e2ePassword),
+        connectionUrl("virki_issuer", issuerPassword), randomBytes(32).toString("hex"));
+    }
     runPsql(name, "virki_migrator", migratorPassword, "BEGIN; ALTER TABLE public.\"User\" ADD COLUMN \"__virkiRoleProbe\" TEXT; ALTER TABLE public.\"User\" DROP COLUMN \"__virkiRoleProbe\"; ROLLBACK;", "migrator can alter migrated objects");
 
     const rolePolicy = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT count(*) = 7 AND bool_and(NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_runtime_test', 'virki_audit_maintenance', 'virki_hub', 'virki_issuer', 'virki_session_cleanup');`, "inspect restricted database roles");
@@ -419,7 +424,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND NOT has_database_privilege('virki_issuer', current_database(), 'TEMPORARY')
       AND has_schema_privilege('virki_issuer', 'public', 'USAGE')
       AND NOT has_schema_privilege('virki_issuer', 'public', 'CREATE')
-      AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'USAGE')
+      AND has_schema_privilege('virki_issuer', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE')
       AND has_table_privilege('virki_issuer', 'public."User"', 'SELECT')
       AND has_type_privilege('virki_issuer', 'public."UserRole"', 'USAGE')
       AND NOT has_table_privilege('virki_issuer', 'public."User"', 'INSERT')
@@ -456,6 +461,28 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND has_any_column_privilege('virki_session_cleanup', 'public."AuditLog"', 'INSERT')
       AND NOT has_table_privilege('virki_session_cleanup', 'public."_prisma_migrations"', 'SELECT');`, "inspect dedicated service database privileges");
     assert.equal(serviceRolePrivileges.trim(), "t", "Hub, issuer, and session cleanup must have separate least-privilege table, column, schema, and database access.");
+    const issuerRowLockPrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT
+      has_schema_privilege('virki_issuer', 'virki_security', 'USAGE')
+      AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE')
+      AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE')
+      AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE')
+      AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE')
+      AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE')
+      AND has_schema_privilege('virki_runtime_test', 'virki_security', 'USAGE')
+      AND has_function_privilege('virki_runtime_test', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE')
+      AND has_function_privilege('virki_runtime_test', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE')
+      AND NOT has_function_privilege('virki_hub', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE')
+      AND NOT has_function_privilege('virki_session_cleanup', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE')
+      AND NOT has_function_privilege('virki_audit_maintenance', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE')
+      AND NOT has_table_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+      AND NOT has_any_column_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+      AND NOT has_table_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+      AND NOT has_any_column_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+      AND NOT has_table_privilege('virki_issuer', 'public."User"', 'UPDATE')
+      AND NOT has_any_column_privilege('virki_issuer', 'public."User"', 'UPDATE')
+      AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_interaction_connection(text)'::regprocedure)
+      AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_authorization(text,text)'::regprocedure);`, "inspect restricted issuer row-lock capabilities");
+    assert.equal(issuerRowLockPrivileges.trim(), "t", "Only virki_issuer may execute the two migrator-owned OIDC row-lock functions, without direct UPDATE on identity tables.");
     for (const [role, password] of [
       ["virki_hub", hubPassword], ["virki_issuer", issuerPassword], ["virki_session_cleanup", sessionCleanupPassword]
     ]) {
@@ -849,6 +876,34 @@ function runServiceRoleHealthcheck(runner, network, fixtureName, testRunId, serv
   assert.equal(result.status, expectedStatus,
     `${label} must exit ${expectedStatus}${result.stderr ? `: ${result.stderr.trim()}` : ""}.`);
   if (expectedStatus !== 0) assert.equal((result.stderr ?? "").trim(), "Database session role mismatch.");
+}
+
+function runDedicatedIssuerOidcTest(runner, network, fixtureName, testRunId, fixtureUrl, issuerUrl, adapterKey) {
+  const name = `${fixtureName}-migrate-${randomBytes(6).toString("hex")}`;
+  const result = docker([
+    "run", "--name", name, "--network", network,
+    "--cpus=1", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=128",
+    "--label", `virki.role-test.run=${testRunId}`,
+    "--label", `virki.role-test.fixture=${fixtureName}`,
+    "--label", "virki.role-test.kind=migration-runner",
+    "--env", "DATABASE_URL", "--env", "VIRKI_ISSUER_TEST_DATABASE_URL",
+    "--env", "VIRKI_CORE_TEST_DATABASE_CONFIRM", "--env", "VIRKI_OIDC_ADAPTER_KEY",
+    "--env", "NODE_ENV", "--entrypoint", "node", runner.image,
+    "--import", "tsx", "--test", "/app/scripts/issuer-dedicated-role-oidc.test.mjs"
+  ], "exercise Interaction and authorization-code writes with virki_issuer", {
+    allowFailure: true,
+    env: {
+      DATABASE_URL: fixtureUrl,
+      VIRKI_ISSUER_TEST_DATABASE_URL: issuerUrl,
+      VIRKI_CORE_TEST_DATABASE_CONFIRM: "disposable",
+      VIRKI_OIDC_ADAPTER_KEY: adapterKey,
+      NODE_ENV: "test"
+    }
+  });
+  if (result.status === 0) assertFixtureContainer(name, network, testRunId, fixtureName, "migration-runner");
+  const detail = result.stderr.trim();
+  assert.equal(result.status, 0,
+    `Dedicated virki_issuer OIDC integration failed (exit ${result.status ?? "unknown"})${detail ? `: ${detail}` : ""}.`);
 }
 
 function connectionUrl(role, password) {

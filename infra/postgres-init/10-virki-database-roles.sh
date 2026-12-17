@@ -445,6 +445,17 @@ BEGIN
                   AND routine.pronargs = 1
                   AND routine.proargtypes[0] = 'integer'::regtype
                 )
+                OR (
+                  routine.proname = 'lock_oidc_interaction_connection'
+                  AND routine.pronargs = 1
+                  AND routine.proargtypes[0] = 'text'::regtype
+                )
+                OR (
+                  routine.proname = 'lock_oidc_authorization'
+                  AND routine.pronargs = 2
+                  AND routine.proargtypes[0] = 'text'::regtype
+                  AND routine.proargtypes[1] = 'text'::regtype
+                )
               )
           )
           AND NOT EXISTS (
@@ -937,6 +948,47 @@ BEGIN
   LOOP
     EXECUTE format('GRANT USAGE ON TYPE public.%I TO virki_session_cleanup', item.typname);
   END LOOP;
+END
+$$;
+
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  IF to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NOT NULL
+     AND to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA virki_security FROM PUBLIC, virki_hub, virki_issuer, virki_session_cleanup';
+    EXECUTE 'GRANT USAGE ON SCHEMA virki_security TO virki_issuer';
+    EXECUTE 'ALTER FUNCTION virki_security.lock_oidc_interaction_connection(text) OWNER TO virki_migrator';
+    EXECUTE 'ALTER FUNCTION virki_security.lock_oidc_authorization(text, text) OWNER TO virki_migrator';
+
+    FOREACH role_name IN ARRAY ARRAY[
+      'virki_runtime', 'virki_runtime_test', 'virki_hub', 'virki_issuer',
+      'virki_session_cleanup', 'virki_audit_maintenance'
+    ] LOOP
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+        EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM %I', role_name);
+        EXECUTE format('REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM %I', role_name);
+      END IF;
+    END LOOP;
+
+    EXECUTE 'REVOKE ALL ON FUNCTION virki_security.lock_oidc_interaction_connection(text) FROM PUBLIC';
+    EXECUTE 'REVOKE ALL ON FUNCTION virki_security.lock_oidc_authorization(text, text) FROM PUBLIC';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_issuer';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_issuer';
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'virki_runtime_test') THEN
+      EXECUTE 'GRANT USAGE ON SCHEMA virki_security TO virki_runtime_test';
+      EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_interaction_connection(text) TO virki_runtime_test';
+      EXECUTE 'GRANT EXECUTE ON FUNCTION virki_security.lock_oidc_authorization(text, text) TO virki_runtime_test';
+    END IF;
+
+    IF to_regprocedure('virki_security.delete_expired_audit_logs()') IS NOT NULL THEN
+      EXECUTE 'REVOKE ALL ON FUNCTION virki_security.delete_expired_audit_logs() FROM virki_hub, virki_issuer, virki_session_cleanup';
+    END IF;
+    IF to_regprocedure('virki_security.enforce_audit_log_timestamp()') IS NOT NULL THEN
+      EXECUTE 'REVOKE ALL ON FUNCTION virki_security.enforce_audit_log_timestamp() FROM virki_hub, virki_issuer, virki_session_cleanup';
+    END IF;
+  END IF;
 END
 $$;
 

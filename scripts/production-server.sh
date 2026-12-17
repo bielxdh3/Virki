@@ -544,7 +544,7 @@ wait_for_virki_postgres() {
 }
 
 verify_first_install_role_contract() {
-  local container=${1:-} role_attributes privileges timestamp_policy sql
+  local container=${1:-} role_attributes privileges timestamp_policy oidc_lock_policy sql
   local audit_retention_days
   audit_retention_days=$(configured_audit_retention_days)
   sql="SELECT CASE WHEN count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) THEN 'valid' ELSE 'invalid' END FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')"
@@ -556,6 +556,9 @@ verify_first_install_role_contract() {
   sql="SELECT CASE WHEN has_column_privilege('virki_runtime', 'public.\"AuditLog\"', 'createdAt', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.\"AuditLog\"'::regclass AND tgname = 'virki_audit_log_created_at_guard' AND NOT tgisinternal AND tgenabled = 'O' AND tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND NOT routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] FROM pg_proc AS routine WHERE routine.oid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND NOT has_function_privilege('virki_runtime', 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE')) THEN 'valid' ELSE 'invalid' END"
   timestamp_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$timestamp_policy" == valid ]] || fail 'AuditLog timestamps are not enforced by the database-owned insert trigger.'
+  sql="SELECT CASE WHEN has_schema_privilege('virki_issuer', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND (has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') OR has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE'))) AND NOT has_function_privilege('virki_hub', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_session_cleanup', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_audit_maintenance', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_table_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_interaction_connection(text)'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_authorization(text,text)'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  oidc_lock_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
+  [[ "$oidc_lock_policy" == valid ]] || fail 'OIDC issuer row-lock functions do not match the restricted least-privilege contract.'
 }
 
 configured_audit_retention_days() {
@@ -986,8 +989,12 @@ SELECT CASE
       SELECT 1 FROM pg_proc AS routine JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace
       WHERE namespace.nspname = 'virki_security'
         AND (
-          routine.proname NOT IN ('delete_expired_audit_logs', 'enforce_audit_log_timestamp')
-          OR routine.pronargs <> 0
+          routine.proname NOT IN ('delete_expired_audit_logs', 'enforce_audit_log_timestamp', 'lock_oidc_interaction_connection', 'lock_oidc_authorization')
+          OR NOT (
+            (routine.proname IN ('delete_expired_audit_logs', 'enforce_audit_log_timestamp') AND routine.pronargs = 0)
+            OR (routine.proname = 'lock_oidc_interaction_connection' AND routine.pronargs = 1 AND routine.proargtypes[0] = 'text'::regtype)
+            OR (routine.proname = 'lock_oidc_authorization' AND routine.pronargs = 2 AND routine.proargtypes[0] = 'text'::regtype AND routine.proargtypes[1] = 'text'::regtype)
+          )
           OR routine.proowner <> (SELECT oid FROM pg_roles WHERE rolname = 'virki_migrator')
           OR routine.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog']
           OR routine.prokind <> 'f'
@@ -995,9 +1002,13 @@ SELECT CASE
             AND (NOT routine.prosecdef OR pg_get_function_result(routine.oid) IS DISTINCT FROM 'TABLE(deleted_count bigint, retention_days integer)'))
           OR (routine.proname = 'enforce_audit_log_timestamp'
             AND (routine.prosecdef OR pg_get_function_result(routine.oid) IS DISTINCT FROM 'trigger'))
+          OR (routine.proname = 'lock_oidc_interaction_connection'
+            AND (NOT routine.prosecdef OR pg_get_function_result(routine.oid) IS DISTINCT FROM 'TABLE(connection_id text)'))
+          OR (routine.proname = 'lock_oidc_authorization'
+            AND (NOT routine.prosecdef OR pg_get_function_result(routine.oid) IS DISTINCT FROM 'TABLE(grant_id text, redirect_uris jsonb)'))
         )
     )
-    OR (SELECT count(*) FROM pg_proc AS routine JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace WHERE namespace.nspname = 'virki_security') <> CASE WHEN to_regclass('public."AuditLog"') IS NULL THEN 0 ELSE 2 END
+    OR (SELECT count(*) FROM pg_proc AS routine JOIN pg_namespace AS namespace ON namespace.oid = routine.pronamespace WHERE namespace.nspname = 'virki_security') <> CASE WHEN to_regclass('public."AuditLog"') IS NULL THEN 0 ELSE 4 END
     OR (to_regclass('public."AuditLog"') IS NOT NULL AND (
       NOT EXISTS (
         SELECT 1 FROM pg_trigger AS audit_trigger

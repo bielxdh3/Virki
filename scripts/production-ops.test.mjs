@@ -529,7 +529,8 @@ test("partial first-install recovery is typed, exact-resource-only, and checkpoi
   assert.match(databaseGuard, /current_database\(\) <> 'virki'[\s\S]*?datname NOT IN[\s\S]*?migrated-candidate/u);
   assert.match(serverScript, /has_column_privilege[\s\S]*?createdAt[\s\S]*?virki_audit_log_created_at_guard[\s\S]*?timestamp_policy/u);
   assert.match(serverScript, /runtime_test\.rolname = 'virki_runtime_test'[\s\S]*?has_function_privilege\(runtime_test\.oid/u);
-  assert.match(databaseGuard, /routine\.proname NOT IN \('delete_expired_audit_logs', 'enforce_audit_log_timestamp'\)[\s\S]*?routine\.prosecdef OR pg_get_function_result\(routine\.oid\) IS DISTINCT FROM 'trigger'[\s\S]*?CASE WHEN to_regclass\('public\."AuditLog"'\) IS NULL THEN 0 ELSE 2 END/u);
+  assert.match(databaseGuard, /routine\.proname NOT IN \('delete_expired_audit_logs', 'enforce_audit_log_timestamp', 'lock_oidc_interaction_connection', 'lock_oidc_authorization'\)[\s\S]*?routine\.prosecdef OR pg_get_function_result\(routine\.oid\) IS DISTINCT FROM 'trigger'[\s\S]*?CASE WHEN to_regclass\('public\."AuditLog"'\) IS NULL THEN 0 ELSE 4 END/u);
+  assert.match(serverScript, /oidc_lock_policy[\s\S]*?lock_oidc_interaction_connection[\s\S]*?lock_oidc_authorization[\s\S]*?has_any_column_privilege\('virki_issuer'/u);
   assert.match(databaseGuard, /virki_audit_log_created_at_guard[\s\S]*?tgfoid = to_regprocedure\('virki_security\.enforce_audit_log_timestamp\(\)'\)/u);
   assert.match(recovery, /elif \[\[ "\$recovery_database_state" == migrated-candidate \]\]; then[\s\S]*?assert_backup_verified[\s\S]*?Recovery found migrations applied before the prior checkpoint/u);
   assert.match(recovery, /apply_first_install_database_roles[\s\S]*?verify_migrator_tcp_authentication[\s\S]*?if \[\[ "\$recovery_database_state" == empty-partial \]\]; then[\s\S]*?compose --profile migration run/u);
