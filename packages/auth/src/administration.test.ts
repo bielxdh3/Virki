@@ -312,8 +312,24 @@ test("project grant locks ProjectConnection before User to match OIDC token issu
   const userLock = grant.indexOf('FROM "User"');
   assert.ok(connectionLock >= 0 && userLock >= 0 && connectionLock < userLock,
     "grant must take the connection lock before the account lock, matching issuer adapter's lock order");
-  const adapter = readFileSync(new URL("../../../apps/issuer/src/adapter.ts", import.meta.url), "utf8");
-  assert.match(adapter, /WITH connection_record AS MATERIALIZED \([\s\S]*?FROM "ProjectConnection"[\s\S]*?FOR UPDATE\s*\)/u);
+  const migration = readFileSync(new URL("../../../packages/database/prisma/migrations/20261215190000_service_runtime_role_privileges/migration.sql", import.meta.url), "utf8");
+  const interactionStart = migration.indexOf("CREATE OR REPLACE FUNCTION virki_security.lock_oidc_interaction_connection(");
+  const interactionEnd = migration.indexOf("\n$function$;", interactionStart);
+  assert.ok(interactionStart >= 0 && interactionEnd > interactionStart, "the issuer interaction lock must be defined in the service-role migration");
+  const interactionFunction = migration.slice(interactionStart, interactionEnd);
+  assert.match(interactionFunction, /FROM public\."ProjectConnection" AS connection_record[\s\S]*WHERE connection_record\."clientId" = requested_client_id[\s\S]*connection_record\."enabled" IS TRUE[\s\S]*FOR UPDATE OF connection_record/u);
+  const authorizationStart = migration.indexOf("CREATE OR REPLACE FUNCTION virki_security.lock_oidc_authorization(");
+  const authorizationEnd = migration.indexOf("\n$function$;", authorizationStart);
+  assert.ok(authorizationStart >= 0 && authorizationEnd > authorizationStart, "the issuer authorization lock must be defined in the service-role migration");
+  const authorizationFunction = migration.slice(authorizationStart, authorizationEnd);
+  const oidcConnectionLock = authorizationFunction.indexOf("FOR UPDATE OF connection");
+  const oidcGrantAndUserLock = authorizationFunction.indexOf("FOR UPDATE OF grant_record, account_record");
+  assert.ok(oidcConnectionLock >= 0 && oidcGrantAndUserLock > oidcConnectionLock,
+    "OIDC authorization must lock the connection before the grant and account, matching ADMIN grant order");
+  assert.match(authorizationFunction, /WITH connection_record AS MATERIALIZED/u);
+  assert.match(authorizationFunction, /FROM public\."ProjectConnection" AS connection[\s\S]*connection\."clientId" = requested_client_id[\s\S]*connection\."enabled" IS TRUE/u);
+  assert.match(authorizationFunction, /FROM public\."UserProjectGrant" AS grant_record[\s\S]*INNER JOIN public\."User" AS account_record/u);
+  assert.match(authorizationFunction, /grant_record\."userId" = requested_account_id[\s\S]*grant_record\."revokedAt" IS NULL[\s\S]*account_record\."role" = 'USER'[\s\S]*account_record\."isActive" IS TRUE[\s\S]*account_record\."accountStatus" = 'ACTIVE'/u);
 });
 
 test("ADMIN server actions and passkey mutations keep a late authorization fence", () => {
