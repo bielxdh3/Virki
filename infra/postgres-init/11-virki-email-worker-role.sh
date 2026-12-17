@@ -10,11 +10,23 @@ set -eu
 : "${VIRKI_EMAIL_WORKER_DB_PASSWORD:?VIRKI_EMAIL_WORKER_DB_PASSWORD is required}"
 : "${VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:?Precomputed worker SCRAM verifier is required}"
 : "${VIRKI_RUNTIME_DB_PASSWORD:?VIRKI_RUNTIME_DB_PASSWORD is required}"
-: "${VIRKI_HUB_DB_PASSWORD:?VIRKI_HUB_DB_PASSWORD is required}"
-: "${VIRKI_ISSUER_DB_PASSWORD:?VIRKI_ISSUER_DB_PASSWORD is required}"
-: "${VIRKI_SESSION_CLEANUP_DB_PASSWORD:?VIRKI_SESSION_CLEANUP_DB_PASSWORD is required}"
 : "${VIRKI_MIGRATOR_DB_PASSWORD:?VIRKI_MIGRATOR_DB_PASSWORD is required}"
 : "${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD is required}"
+
+service_role_password_count=0
+for service_password in "${VIRKI_HUB_DB_PASSWORD:-}" "${VIRKI_ISSUER_DB_PASSWORD:-}" \
+  "${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}"; do
+  if [ -n "$service_password" ]; then
+    service_role_password_count=$((service_role_password_count + 1))
+  fi
+done
+case "$service_role_password_count" in
+  0|3) ;;
+  *)
+    echo 'Hub, issuer, and session-cleanup database passwords must be configured together.' >&2
+    exit 1
+    ;;
+esac
 
 if [ "${#VIRKI_EMAIL_WORKER_DB_PASSWORD}" -ne 64 ]; then
   echo 'Worker database password must be 64 hexadecimal characters.' >&2
@@ -26,10 +38,10 @@ case "$VIRKI_EMAIL_WORKER_DB_PASSWORD" in
     exit 1
     ;;
 esac
-for other in "$POSTGRES_PASSWORD" "$VIRKI_RUNTIME_DB_PASSWORD" "$VIRKI_HUB_DB_PASSWORD" \
-  "$VIRKI_ISSUER_DB_PASSWORD" "$VIRKI_SESSION_CLEANUP_DB_PASSWORD" \
+for other in "$POSTGRES_PASSWORD" "$VIRKI_RUNTIME_DB_PASSWORD" "${VIRKI_HUB_DB_PASSWORD:-}" \
+  "${VIRKI_ISSUER_DB_PASSWORD:-}" "${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}" \
   "$VIRKI_MIGRATOR_DB_PASSWORD" "$VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD"; do
-  if [ "$VIRKI_EMAIL_WORKER_DB_PASSWORD" = "$other" ]; then
+  if [ -n "$other" ] && [ "$VIRKI_EMAIL_WORKER_DB_PASSWORD" = "$other" ]; then
     echo 'Worker database password must differ from every existing database identity.' >&2
     exit 1
   fi
@@ -58,6 +70,28 @@ unset PGDATESTYLE PGTZ PGGEQO PGOAUTHDEBUG PGOAUTHCAFILE
 # Unsetting PGPASSFILE restores libpq's per-user ~/.pgpass default. Pin the
 # passfile to /dev/null so local peer authentication is the only credential.
 export PGPASSFILE=/dev/null
+if [ "$service_role_password_count" -eq 0 ]; then
+  if ! service_role_state=$(psql --no-psqlrc --no-password --quiet --tuples-only --no-align \
+    --host=/var/run/postgresql --port=5432 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+    --set ON_ERROR_STOP=1 --command "
+      SELECT CASE
+        WHEN inet_server_addr() IS NULL AND current_setting('port') = '5432' THEN 'local'
+        ELSE 'non-local'
+      END || '|' || (
+        SELECT count(*)::text
+        FROM pg_roles
+        WHERE rolname IN ('virki_hub', 'virki_issuer', 'virki_session_cleanup')
+          AND rolcanlogin
+      );
+    "); then
+    echo 'Could not verify disabled dedicated service-role state before worker provisioning.' >&2
+    exit 1
+  fi
+  if [ "$service_role_state" != 'local|0' ]; then
+    echo 'Dedicated service roles must be disabled when their passwords are omitted.' >&2
+    exit 1
+  fi
+fi
 psql --no-psqlrc --no-password --host=/var/run/postgresql --port=5432 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --set ON_ERROR_STOP=1 <<'SQL'
 \getenv database_name POSTGRES_DB
 \getenv worker_verifier VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER

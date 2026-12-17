@@ -206,6 +206,9 @@ const migrationFixture = `
 CREATE ROLE virki_migrator LOGIN;
 CREATE ROLE virki_runtime LOGIN;
 CREATE ROLE virki_audit_maintenance LOGIN;
+CREATE ROLE virki_hub NOLOGIN;
+CREATE ROLE virki_issuer NOLOGIN;
+CREATE ROLE virki_session_cleanup NOLOGIN;
 CREATE TYPE public."OutboxMessageStatus" AS ENUM ('QUEUED','PROCESSING','SENT','RETRYABLE_FAILURE','TERMINAL_FAILURE');
 CREATE TYPE public."EmailMessageKind" AS ENUM ('EMAIL_TWO_FACTOR','ACCOUNT_RECOVERY');
 CREATE TYPE public."DeliveryAttemptStatus" AS ENUM ('SENT','FAILED');

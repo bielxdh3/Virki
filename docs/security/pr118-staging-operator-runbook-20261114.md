@@ -136,6 +136,16 @@ shell command or print it. The restore procedure exports the runtime and
 migrator credentials before invoking the PGPASS binding helper, then requires
 the audit-maintenance credential and worker verifier before local provisioning.
 
+The isolated recovery may omit `VIRKI_HUB_DB_PASSWORD`,
+`VIRKI_ISSUER_DB_PASSWORD`, and `VIRKI_SESSION_CLEANUP_DB_PASSWORD` only as a
+complete trio when those database logins remain disabled. The role initializer
+sets those roles to `NOLOGIN` without the trio, and the worker initializer
+checks their login state before provisioning. If the staging inventory enables
+any of them, supply all three distinct credentials through the same protected
+secret manager; a partial set or an active login without the credentials is a
+block. Worker provisioning always requires its own password, verifier, and
+database URL and never falls back to `virki_runtime` or `virki_bootstrap`.
+
 The operator must also provide the signed inventory's exact database server
 hostname, resolved server address, port and database name as
 `VIRKI_STAGING_APPROVED_DB_HOST`,
@@ -1841,9 +1851,13 @@ pass_file="$PGPASSFILE"
 : "${VIRKI_MIGRATOR_DB_PASSWORD:?staging migrator role password required}"
 : "${VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD:?staging audit-maintenance password required}"
 : "${VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER:?staging email-worker SCRAM verifier required}"
+VIRKI_HUB_DB_PASSWORD=${VIRKI_HUB_DB_PASSWORD:-}
+VIRKI_ISSUER_DB_PASSWORD=${VIRKI_ISSUER_DB_PASSWORD:-}
+VIRKI_SESSION_CLEANUP_DB_PASSWORD=${VIRKI_SESSION_CLEANUP_DB_PASSWORD:-}
 export POSTGRES_USER POSTGRES_PASSWORD VIRKI_EMAIL_WORKER_DB_PASSWORD
 export VIRKI_RUNTIME_DB_PASSWORD VIRKI_MIGRATOR_DB_PASSWORD VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD
 export VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER
+export VIRKI_HUB_DB_PASSWORD VIRKI_ISSUER_DB_PASSWORD VIRKI_SESSION_CLEANUP_DB_PASSWORD
 export VIRKI_STAGING_APPROVED_DB_HOST VIRKI_STAGING_APPROVED_DB_PORT VIRKI_STAGING_APPROVED_DB_NAME VIRKI_STAGING_RESTORE_DB
 export VIRKI_STAGING_APPROVED_SOURCE_SHA
 export VIRKI_STAGING_EMAIL_WORKER_DATABASE_URL VIRKI_STAGING_HUB_DATABASE_URL
