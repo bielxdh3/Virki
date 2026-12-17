@@ -2167,6 +2167,9 @@ resume_prepared_tunnel_after_interruption() {
   verify_migration_schema '' '' '' ''
   verify_first_install_role_contract
   verify_email_worker_role_contract
+  # Failure cleanup stops the application services too; restore them behind the closed Tunnel before runtime checks.
+  compose up --detach --force-recreate "${application_services[@]}" >/dev/null || fail 'Could not restore application services before prepared Tunnel retry checks.'
+  assert_tunnel_stopped
   assert_revisions
   assert_loopback_ports
   assert_production_mail_worker_ready

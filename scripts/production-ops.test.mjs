@@ -1679,7 +1679,7 @@ test("pinned prepared recovery accepts a renewed backup proof while preserving t
   assert.match(result.stdout, /fresh-backup-proof-verified/u);
 });
 
-test("prepared handoff retry completes a VERIFIED guard after legitimate public writes", () => {
+test("prepared Tunnel failure cleanup leaves services stopped and its retry restores them before checks", () => {
   const sourceFunction = (name) => {
     const start = serverScript.indexOf(`${name}() {`);
     const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
@@ -1694,7 +1694,8 @@ test("prepared handoff retry completes a VERIFIED guard after legitimate public 
     sourceFunction("assert_original_migration_backup"),
     sourceFunction("assert_prepared_resume_pending"),
     sourceFunction("clear_prepared_resume_pending"),
-    sourceFunction("recover_interrupted_verified_resume"),
+    sourceFunction("stop_routed_services"),
+    sourceFunction("install_action_exit_trap"),
     sourceFunction("resume_prepared_tunnel_after_interruption"),
     sourceFunction("resume_prepared_services"),
   ].join("\n");
@@ -1710,6 +1711,9 @@ test("prepared handoff retry completes a VERIFIED guard after legitimate public 
   const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
   const pendingPath = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
   const composePath = path.join(temporaryDirectory, "compose-events");
+  const failureTracePath = path.join(temporaryDirectory, "failure-trace");
+  const retryTracePath = path.join(temporaryDirectory, "retry-trace");
+  const applicationServices = ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker"];
   mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
   writeFileSync(backupPath, backupContents, { mode: 0o600 });
   writeFileSync(guardPath, [
@@ -1717,8 +1721,11 @@ test("prepared handoff retry completes a VERIFIED guard after legitimate public 
     "snapshot_identity=1|2|3", `snapshot_recovery=${"b".repeat(64)}`,
     `origin_backup_name=${backupName}`, `origin_backup_sha256=${backupHash}`, "",
   ].join("\n"), { mode: 0o600 });
-  // This legacy marker was durably written after validation by the previous version.
-  writeFileSync(pendingPath, `revision=${targetRevision}\n`, { mode: 0o600 });
+  writeFileSync(pendingPath, `phase=VALIDATED\nrevision=${targetRevision}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, "cloudflared.state"), "stopped\n", { mode: 0o600 });
+  for (const service of applicationServices) {
+    writeFileSync(path.join(temporaryDirectory, `${service}.state`), "running\n", { mode: 0o600 });
+  }
 
   const shellCommand = [
     "set -euo pipefail",
@@ -1731,60 +1738,83 @@ test("prepared handoff retry completes a VERIFIED guard after legitimate public 
     "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
     "maintenance_path=\"$root/.virki-maintenance\"",
     "backup_dir=\"$root/backups\"",
-    "application_services=(public-site hub)",
-    "migration_guard_identity=",
-    "migration_guard_recovery=",
-    "TUNNEL_STATE=running",
+    "application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)",
     "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
     "id() { printf '1000\\n'; }",
     "sync() { :; }",
     "compose() {",
     "  printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"",
-    "  case \"$*\" in 'stop cloudflared') TUNNEL_STATE=stopped;; 'up --detach cloudflared') TUNNEL_STATE=running;; esac",
+    "  printf 'compose %s\\n' \"$*\" >> \"$TEST_TRACE\"",
+    "  case \"$*\" in",
+    "    'stop '*) printf 'stopped\\n' > \"$TEST_ROOT/$2.state\" ;;",
+    "    'up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker') for service in public-site hub oidc-issuer session-cleanup audit-maintenance email-worker; do printf 'running\\n' > \"$TEST_ROOT/$service.state\"; done ;;",
+    "    'up --detach cloudflared') [[ \"$FAIL_TUNNEL_START\" != 1 ]] || return 1; printf 'running\\n' > \"$TEST_ROOT/cloudflared.state\" ;;",
+    "  esac",
     "}",
-    "assert_tunnel_stopped() { [[ \"$TUNNEL_STATE\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
-    "assert_tunnel_running() { [[ \"$TUNNEL_STATE\" == running ]] || fail 'Tunnel is not running.'; printf 'tunnel-running\\n'; }",
+    "assert_tunnel_stopped() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
+    "assert_tunnel_running() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running ]] || fail 'Tunnel is not running.'; printf 'tunnel-running\\n'; }",
     "assert_active_source() { [[ \"$TEST_ACTIVE_REVISION\" == \"$revision\" ]] || fail 'Active release is not the pinned revision.'; }",
-    "install_action_exit_trap() { :; }",
     "run_migration_status() { printf 'migration-status-ok\\n'; }",
     "verify_migration_schema() { printf 'schema-ok\\n'; }",
     "verify_first_install_role_contract() { printf 'first-role-contract-ok\\n'; }",
     "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
-    "assert_revisions() { printf 'revisions-ok\\n'; }",
-    "assert_loopback_ports() { printf 'ports-ok\\n'; }",
-    "assert_production_mail_worker_ready() { printf 'worker-ready\\n'; }",
-    "assert_health() { printf 'health-ok\\n'; }",
-    `identity_snapshot() { printf '%s\\n' "$TEST_IDENTITY"; }`,
-    `recovery_snapshot() { printf '%s\\n' "$TEST_RECOVERY"; }`,
+    "assert_revisions() { for service in \"${application_services[@]}\"; do [[ \"$(cat -- \"$TEST_ROOT/$service.state\")\" == running ]] || fail \"Application service $service was not restored before retry checks.\"; done; [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before application checks completed.'; printf 'revisions-ok\\n' >> \"$TEST_TRACE\"; printf 'revisions-ok\\n'; }",
+    "assert_loopback_ports() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before port checks completed.'; printf 'ports-ok\\n' >> \"$TEST_TRACE\"; printf 'ports-ok\\n'; }",
+    "assert_production_mail_worker_ready() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before worker checks completed.'; printf 'worker-ready\\n' >> \"$TEST_TRACE\"; printf 'worker-ready\\n'; }",
+    "assert_health() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before health checks completed.'; printf 'health-ok\\n' >> \"$TEST_TRACE\"; printf 'health-ok\\n'; }",
     functions,
     "resume_prepared_services",
   ].join("\n");
 
-  try {
-    const result = spawnSync(bashExecutable, ["-s"], {
-      encoding: "utf8",
-      input: shellCommand,
-      timeout: 5_000,
-      env: {
-        ...process.env,
-        TEST_ROOT: temporaryDirectory,
-        TEST_COMPOSE_EVENTS: composePath,
-        TEST_ACTIVE_REVISION: targetRevision,
-        TEST_IDENTITY: "2|2|4",
-        TEST_RECOVERY: "c".repeat(64),
-      },
-    });
+  const attempt = (failTunnelStart, tracePath) => spawnSync(bashExecutable, ["-s"], {
+    encoding: "utf8",
+    input: shellCommand,
+    timeout: 5_000,
+    env: {
+      ...process.env,
+      TEST_ROOT: temporaryDirectory,
+      TEST_COMPOSE_EVENTS: composePath,
+      TEST_TRACE: tracePath,
+      TEST_ACTIVE_REVISION: targetRevision,
+      FAIL_TUNNEL_START: failTunnelStart ? "1" : "0",
+    },
+  });
 
-    assert.equal(result.error, undefined, String(result.error));
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(readFileSync(composePath, "utf8").trim().split(/\r?\n/u), [
-      "stop cloudflared", "up --detach cloudflared",
-    ]);
+  try {
+    const failed = attempt(true, failureTracePath);
+    assert.equal(failed.error, undefined, String(failed.error));
+    assert.equal(failed.status, 79, failed.stdout);
+    assert.match(failed.stderr, /Pinned Cloudflare Tunnel retry failed/u);
+    assert.deepEqual(readFileSync(composePath, "utf8").trim().split(/\r?\n/u).slice(-(applicationServices.length + 1)), [
+      "stop cloudflared", ...applicationServices.map((service) => `stop ${service}`),
+    ], "failure cleanup stops the Tunnel and every application service");
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains after Tunnel start failure");
+    assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after Tunnel start failure");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+
+    const retried = attempt(false, retryTracePath);
+    assert.equal(retried.error, undefined, String(retried.error));
+    assert.equal(retried.status, 0, retried.stderr);
+    const retryTrace = readFileSync(retryTracePath, "utf8").trim().split(/\r?\n/u);
+    const appStart = retryTrace.indexOf("compose up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker");
+    const revisionsCheck = retryTrace.indexOf("revisions-ok");
+    const healthCheck = retryTrace.indexOf("health-ok");
+    const tunnelStart = retryTrace.indexOf("compose up --detach cloudflared");
+    assert.ok(appStart >= 0 && appStart < revisionsCheck && revisionsCheck < healthCheck && healthCheck < tunnelStart, retryTrace.join("\n"));
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "running\n");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "running\n");
+    }
     assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
     assert.equal(existsSync(guardPath), false, "the VERIFIED guard is removed only after Tunnel confirmation");
     assert.equal(existsSync(pendingPath), false, "the validated handoff marker remains until recovery completes");
     assert.equal(readFileSync(backupPath, "utf8"), backupContents, "legitimate writes do not consume the original backup");
-    assert.match(result.stdout, /health-ok[\s\S]*tunnel-running/u);
+    assert.match(retried.stdout, /health-ok[\s\S]*tunnel-running/u);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -1860,7 +1890,11 @@ test("prepared resume retries the pinned Tunnel after its maintenance and checkp
     assert.equal(result.error, undefined, String(result.error));
     assert.equal(result.status, 0, result.stderr);
     const composeCalls = readFileSync(composeEvents, "utf8").trim().split(/\r?\n/u);
-    assert.deepEqual(composeCalls, ["stop cloudflared", "up --detach cloudflared"]);
+    assert.deepEqual(composeCalls, [
+      "stop cloudflared",
+      "up --detach --force-recreate public-site hub",
+      "up --detach cloudflared",
+    ]);
     assert.ok(result.stdout.indexOf("health-ok") < result.stdout.indexOf("tunnel-running"), result.stdout);
     assert.match(result.stdout, /resume-markers-cleared/u);
     assert.equal(existsSync(pendingMarker), false, "the pending marker is removed only after Tunnel confirmation");
