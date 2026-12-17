@@ -411,6 +411,25 @@ test("first-install recovery recognizes the extension provisioned before Prisma 
   assert.match(recovery, /WHEN NOT EXISTS \([\s\S]*?namespace\.nspname = 'public'[\s\S]*?THEN 'empty-partial'/u);
 });
 
+test("first-install recovery allowlists every role created by the initial bootstrap", () => {
+  const roleInitializer = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
+  const rolesStart = roleInitializer.indexOf("-- Disable every application login before schema preflight");
+  const rolesEnd = roleInitializer.indexOf("\\gexec", rolesStart);
+  const bootstrapRolesBlock = roleInitializer.slice(rolesStart, rolesEnd);
+  const bootstrapRoleNames = [...bootstrapRolesBlock.matchAll(/^\s+\('([^']+)'\)/gmu)].map((match) => match[1]);
+  const recoveryStart = serverScript.indexOf("verify_empty_first_install_recovery_database() {");
+  const recoveryEnd = serverScript.indexOf("\nverify_first_install_recovery_has_no_application_rows() {", recoveryStart);
+  const recovery = serverScript.slice(recoveryStart, recoveryEnd);
+  const allowlist = recovery.match(/rolname NOT IN \(([^)]*)\)/u)?.[1];
+
+  assert.ok(bootstrapRolesBlock.length > 0, "the initial application-role block must exist");
+  assert.ok(bootstrapRoleNames.length > 0, "the initial application-role block must create roles");
+  assert.ok(allowlist, "first-install recovery must keep an explicit role allowlist");
+  for (const roleName of bootstrapRoleNames) {
+    assert.ok(allowlist.includes(`'${roleName}'`), `first-install recovery must allow the bootstrap role ${roleName}`);
+  }
+});
+
 test("audit maintenance is restricted to the protected cleanup function and configured policy", () => {
   const roleInitializer = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
   const migration = readFileSync(new URL("../packages/database/prisma/migrations/20261019120000_runtime_audit_write_boundary/migration.sql", import.meta.url), "utf8");
