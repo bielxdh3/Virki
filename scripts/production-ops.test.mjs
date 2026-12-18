@@ -252,9 +252,12 @@ test("native shell probe emits the sanitized protected environment metadata cate
     chmodSync(marker, 0o600);
     for (const name of [".env", ".env.oidc", ".env.oidc-data", ".ghcr-read-token"]) {
       const file = path.join(root, name);
-      writeFileSync(file, "placeholder=must-not-be-returned\n", { mode: name === ".env.oidc-data" ? 0o644 : 0o600 });
-      chmodSync(file, name === ".env.oidc-data" ? 0o644 : 0o600);
+      writeFileSync(file, "placeholder=must-not-be-returned\n", { mode: 0o600 });
+      chmodSync(file, 0o600);
     }
+    const googleEnv = path.join(root, ".env.google-oidc");
+    writeFileSync(googleEnv, "placeholder=must-not-be-returned\n", { mode: 0o644 });
+    chmodSync(googleEnv, 0o644);
 
     const runProbe = () => runProductionPreflight({
       config: { ...config, root },
@@ -266,6 +269,13 @@ test("native shell probe emits the sanitized protected environment metadata cate
       },
     });
 
+    const unsafeGoogleMetadata = await runProbe();
+    assert.equal(unsafeGoogleMetadata.status, 1);
+    assert.deepEqual(unsafeGoogleMetadata.lines, ["SSH preflight failed on probe 1; Remote production Google OIDC environment file has unsafe ownership or permissions."]);
+    assert.doesNotMatch(unsafeGoogleMetadata.lines.join(" "), /placeholder|must-not-be-returned/u);
+
+    rmSync(googleEnv);
+    chmodSync(path.join(root, ".env.oidc-data"), 0o644);
     const unsafeMetadata = await runProbe();
     assert.equal(unsafeMetadata.status, 1);
     assert.deepEqual(unsafeMetadata.lines, ["SSH preflight failed on probe 1; protected production environment file .env.oidc-data has unsafe ownership or permissions."]);
@@ -309,6 +319,11 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.match(preflightScript, /for name in .env .env\.oidc .env\.oidc-data/u);
   assert.match(serverScript, /Remote production secret files are missing or have unsafe permissions/u);
   assert.match(serverScript, /run_clone_migrations/u);
+  assert.ok(serverScript.includes("validate_optional_google_oidc_env_file()"));
+  assert.ok(serverScript.includes('assert_optional_google_oidc_env_link "$source_dir"'));
+  assert.ok(serverScript.includes('ln -s "$root/.env.google-oidc" "$stage/.env.google-oidc"'));
+  assert.ok(serverScript.includes(".env.google-oidc"));
+  assert.doesNotMatch(preflightScript, /for name in [^\n]*\.env\.google-oidc/u);
   assert.match(serverScript, /source_dir=\$release/u);
   assert.match(serverScript, /assert_active_source/u);
   assert.match(serverScript, /activate_source/u);
@@ -2312,6 +2327,7 @@ test("pinned prepared proof renewal accepts the staged release while current sta
     return serverScript.slice(start, end + 2);
   };
   const functions = [
+    sourceFunction("assert_optional_google_oidc_env_link"),
     sourceFunction("verify_revision"),
     sourceFunction("assert_active_source"),
     sourceFunction("assert_backup_marker_integrity"),
@@ -2347,7 +2363,7 @@ test("pinned prepared proof renewal accepts the staged release while current sta
   mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
   mkdirSync(path.join(targetRelease, "infra"), { recursive: true, mode: 0o700 });
   mkdirSync(priorRelease, { recursive: true, mode: 0o700 });
-  for (const name of [".env", ".env.oidc", ".env.oidc-data"]) {
+  for (const name of [".env", ".env.oidc", ".env.oidc-data", ".env.google-oidc"]) {
     writeFileSync(path.join(temporaryDirectory, name), "synthetic protected configuration\n", { mode: 0o600 });
     symlinkSync(path.join(temporaryDirectory, name), path.join(targetRelease, name));
   }

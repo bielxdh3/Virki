@@ -427,6 +427,16 @@ test("development Hub and issuer receive only explicitly scoped environment vari
   ].sort());
 });
 
+test("production Google OAuth credentials are loaded only by the Hub", { timeout: 20_000 }, () => {
+  const hub = serviceBlock(productionCompose, "hub");
+  const issuer = serviceBlock(productionCompose, "oidc-issuer");
+  const migrator = serviceBlock(productionCompose, "migrate");
+
+  assert.match(hub, /path:\s*\.\.\/\.env\.google-oidc[\s\S]*?required:\s*false/u);
+  assert.doesNotMatch(`${issuer}\n${migrator}`, /\.env\.google-oidc/u);
+  assert.doesNotMatch(`${issuer}\n${migrator}`, /VIRKI_GOOGLE_OIDC_CLIENT_(?:ID|SECRET)/u);
+});
+
 test("production services use preloaded exact-revision images without remote builds or pulls", () => {
   for (const service of ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker", "first-admin-bootstrap"]) {
     const block = serviceBlock(productionCompose, service);

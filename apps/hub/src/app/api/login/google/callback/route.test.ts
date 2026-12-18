@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import test from "node:test";
+import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
 import { GET } from "./route";
 
-test("Google provider cancellation consumes state and a replay cannot restart it", async () => {
+after(async () => {
+  await prisma.$disconnect();
+});
+
+test("Google provider cancellation consumes state and a replay cannot restart it", { timeout: 20_000 }, async () => {
   const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalTransaction = prisma.$transaction;
@@ -30,10 +34,11 @@ test("Google provider cancellation consumes state and a replay cannot restart it
     stateHash: hashAttempt("state", material.state),
     nonceHash: hashAttempt("nonce", material.nonce),
     codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
-    intent: "LOGIN", userId: null, sessionId: null, returnTo: "/", reauth: false,
+    intent: "LOGIN", userId: null, sessionId: null, returnTo: "/workspace/goal?tab=review", reauth: true,
     expiresAt: new Date(now.getTime() + 60_000), consumedAt: null, createdAt: now
   };
   let consumeCount = 0;
+  let auditCreateCount = 0;
   prisma.$transaction = (async (operation: unknown) => {
     const transaction = {
       googleOidcAttempt: {
@@ -49,7 +54,7 @@ test("Google provider cancellation consumes state and a replay cannot restart it
     if (typeof operation !== "function") throw new Error("Expected callback transaction");
     return operation(transaction);
   }) as typeof originalTransaction;
-  prisma.auditLog.create = (async () => ({})) as unknown as typeof originalAuditCreate;
+  prisma.auditLog.create = (async () => { auditCreateCount += 1; return {}; }) as unknown as typeof originalAuditCreate;
   try {
     Object.assign(process.env, {
       NODE_ENV: "development",
@@ -57,15 +62,19 @@ test("Google provider cancellation consumes state and a replay cannot restart it
       VIRKI_PORTAL_HOSTNAME: "portal.example.test",
       VIRKI_HUB_HOSTNAME: "hub.example.test"
     });
-    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}`;
+    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
     const callback = new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
       headers: { host: "portal.example.test", cookie }
     });
     const cancelled = await GET(callback);
     assert.equal(cancelled.status, 303);
-    assert.equal(new URL(cancelled.headers.get("location")!).searchParams.get("error"), "google-login");
     assert.ok(attempt.consumedAt && attempt.consumedAt <= attempt.expiresAt);
     assert.equal(consumeCount, 1);
+    assert.equal(auditCreateCount, 1, "the failure audit must use the test stub");
+    const loginUrl = new URL(cancelled.headers.get("location")!);
+    assert.equal(loginUrl.searchParams.get("error"), "google-login");
+    assert.equal(loginUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+    assert.equal(loginUrl.searchParams.get("reauth"), "1", "an active session must stay in the requested reauthentication flow");
     assert.match(cancelled.headers.get("set-cookie") ?? "", /Max-Age=0/u);
 
     const replay = await GET(callback);
@@ -82,7 +91,7 @@ test("Google provider cancellation consumes state and a replay cannot restart it
   }
 });
 
-test("Google callback with invalid browser state fails before reading provider tokens", async () => {
+test("Google callback with invalid browser state fails before reading provider tokens", { timeout: 20_000 }, async () => {
   const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {

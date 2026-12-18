@@ -121,6 +121,14 @@ verify_linux_host() {
   [[ "$kernel" != *microsoft* && "$kernel" != *wsl* ]] || fail 'WSL is not an accepted production host.'
 }
 
+validate_optional_google_oidc_env_file() {
+  local file="$root/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && "$(stat -c '%a' -- "$file")" == 600 ]] || fail 'Remote production Google OIDC environment file has unsafe ownership or permissions.'
+    [[ "$(stat -c '%u' -- "$file")" == "$(id -u)" ]] || fail 'Remote production Google OIDC environment file owner does not match the SSH account.'
+  fi
+}
+
 verify_host() {
   verify_linux_host
   [[ -d "$root" && ! -L "$root" && "$(readlink -f -- "$root")" == "$root" ]] || fail 'Pre-provisioned production root does not match.'
@@ -142,6 +150,7 @@ verify_host() {
     [[ -f "$file" && ! -L "$file" && "$(stat -c '%a' -- "$file")" == 600 ]] || fail 'Remote production secret files are missing or have unsafe permissions.'
     [[ "$(stat -c '%u' -- "$file")" == "$(id -u)" ]] || fail 'Remote production secret file owner does not match the SSH account.'
   done
+  validate_optional_google_oidc_env_file
   if [[ -e "$current_link" || -L "$current_link" ]]; then
     [[ -L "$current_link" ]] || fail 'Production source path is not a managed release link.'
     local current_target
@@ -164,6 +173,19 @@ verify_cleanup_target() {
   grep -Fxq 'protocol=2' "$marker_path" || return 1
   grep -Fxq "hostname=$host" "$marker_path" || return 1
   grep -Fxq "path=$root" "$marker_path" || return 1
+}
+
+assert_optional_google_oidc_env_link() {
+  local source_dir=$1 file="$root/.env.google-oidc" source_file="$source_dir/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && -L "$source_file" && "$(readlink -- "$source_file")" == "$file" ]] || fail 'Production source does not use the protected Hub Google OIDC environment file.'
+  else
+    if [[ -L "$source_file" ]]; then
+      [[ "$(readlink -- "$source_file")" == "$file" ]] || fail 'Production source has an unexpected Hub Google OIDC environment file.'
+    else
+      [[ ! -e "$source_file" ]] || fail 'Production source has an unexpected Hub Google OIDC environment file.'
+    fi
+  fi
 }
 
 acquire_state_lock() {
@@ -195,6 +217,7 @@ verify_revision() {
   [[ -L "$source_dir/.env" && "$(readlink -- "$source_dir/.env")" == "$root/.env" ]] || fail 'Production source does not use the remote environment file.'
   [[ -L "$source_dir/.env.oidc" && "$(readlink -- "$source_dir/.env.oidc")" == "$root/.env.oidc" ]] || fail 'Production source does not use the remote OIDC environment file.'
   [[ -L "$source_dir/.env.oidc-data" && "$(readlink -- "$source_dir/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'Production source does not use the remote OIDC data-key file.'
+  assert_optional_google_oidc_env_link "$source_dir"
 }
 
 assert_active_source() {
@@ -451,6 +474,7 @@ verify_first_install_recovery_release() {
   [[ -L "$release_dir/$release_revision/.env" && "$(readlink -- "$release_dir/$release_revision/.env")" == "$root/.env" ]] || fail 'First-install recovery release does not use the protected production environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc" && "$(readlink -- "$release_dir/$release_revision/.env.oidc")" == "$root/.env.oidc" ]] || fail 'First-install recovery release does not use the protected OIDC environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc-data" && "$(readlink -- "$release_dir/$release_revision/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'First-install recovery release does not use the protected OIDC data-key file.'
+  assert_optional_google_oidc_env_link "$release_dir/$release_revision"
 }
 
 write_first_install_recovery_marker() {
@@ -547,7 +571,7 @@ verify_first_install_recovery_target() {
   for path in "$root"/.[!.]*; do
     [[ -e "$path" || -L "$path" ]] || continue
     case "${path##*/}" in
-      .env|.env.oidc|.env.oidc-data|.ghcr-read-token|.virki-production-host|.virki-deploy-revision|.virki-source-state|.virki-migration-verification|.virki-first-install-recovery|.virki-operations.lock|.deploy-tmp) ;;
+      .env|.env.oidc|.env.oidc-data|.env.google-oidc|.ghcr-read-token|.virki-production-host|.virki-deploy-revision|.virki-source-state|.virki-migration-verification|.virki-first-install-recovery|.virki-operations.lock|.deploy-tmp) ;;
       .env.pre-external-reuse.*)
         [[ -f "$path" && ! -L "$path" && "$(stat -c '%a' -- "$path")" == 600 && "$(stat -c '%u' -- "$path")" == "$(id -u)" ]] || fail 'First-install recovery found an unsafe protected backup file.'
         ;;
@@ -2098,6 +2122,7 @@ assert_first_admin_rescue_prepared_image() {
      -L "$source_dir/.env.oidc" && "$(readlink -- "$source_dir/.env.oidc")" == "$root/.env.oidc" &&
      -L "$source_dir/.env.oidc-data" && "$(readlink -- "$source_dir/.env.oidc-data")" == "$root/.env.oidc-data" ]] ||
      fail 'Approved first ADMIN rescue source is not bound to protected remote environment.'
+  assert_optional_google_oidc_env_link "$source_dir"
   cmp -- "$source_dir/$migration_schema" "$release_dir/$first_admin_rescue_predecessor/$migration_schema" >/dev/null ||
     fail 'First ADMIN rescue forbids Prisma schema changes.'
   diff --brief --recursive -- "$source_dir/$migration_directory" "$release_dir/$first_admin_rescue_predecessor/$migration_directory" >/dev/null ||
@@ -2754,13 +2779,17 @@ install_source() {
     mkdir -m 700 -- "$stage"
     tar --extract --file "$archive" --directory "$stage" --no-same-owner --no-same-permissions
     [[ -f "$stage/scripts/production-server.sh" && -f "$stage/infra/docker-compose.prod.yml" && -f "$stage/infra/docker-compose.cloudflare.yml" ]] || fail 'Source archive is incomplete.'
-    for reserved in .env .env.oidc .env.oidc-data backups releases current .virki-release .virki-production-host; do
+    for reserved in .env .env.oidc .env.oidc-data .env.google-oidc backups releases current .virki-release .virki-production-host; do
       [[ ! -e "$stage/$reserved" && ! -L "$stage/$reserved" ]] || fail 'Source archive contains a reserved production path.'
     done
     [[ -z "$(find "$stage" -type l -print -quit)" ]] || fail 'Source archive contains a symbolic link.'
     ln -s "$root/.env" "$stage/.env"
     ln -s "$root/.env.oidc" "$stage/.env.oidc"
     ln -s "$root/.env.oidc-data" "$stage/.env.oidc-data"
+    if [[ -e "$root/.env.google-oidc" || -L "$root/.env.google-oidc" ]]; then
+      validate_optional_google_oidc_env_file
+      ln -s "$root/.env.google-oidc" "$stage/.env.google-oidc"
+    fi
     {
       printf 'revision=%s\n' "$revision"
       printf 'archive_sha256=%s\n' "$archive_hash"

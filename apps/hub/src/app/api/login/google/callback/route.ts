@@ -111,6 +111,10 @@ export async function GET(request: Request) {
     } else {
       redirectUrl = new URL("/login", baseUrl);
       redirectUrl.searchParams.set("error", "google-login");
+      if (attempt?.intent === "LOGIN") {
+        if (attempt.returnTo) redirectUrl.searchParams.set("returnTo", attempt.returnTo);
+        if (attempt.reauth) redirectUrl.searchParams.set("reauth", "1");
+      }
     }
     if (attempt) {
       try {
