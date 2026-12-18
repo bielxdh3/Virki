@@ -2484,7 +2484,7 @@ test("Hub ADMIN recovery requires synthetic Access and exposes only eligible ind
     await expect(recoveryChoiceLocator(portal.page, "PASSKEY")).toHaveCount(
       process.env.VIRKI_E2E_PASSKEYS === "true" ? 1 : 0);
     await expect(portal.page.locator('input[type="hidden"][name="method"]')).toHaveValue("");
-    const portalSubmit = portal.page.getByRole("button", { name: "Solicitar recuperaÃ§Ã£o", exact: true });
+    const portalSubmit = portal.page.getByRole("button", { name: "Solicitar recuperação", exact: true });
     await expect(portalSubmit).toBeDisabled();
     const emailChoice = recoveryChoiceLocator(portal.page, "EMAIL");
     const totpChoice = recoveryChoiceLocator(portal.page, "TOTP");

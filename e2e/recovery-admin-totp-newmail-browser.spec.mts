@@ -556,7 +556,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(cancellationUrl.origin).toBe(portalUrl);
     expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
     expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
-    await expect(recoveryPage.getByRole("button", { name: "Finalize email change / Concluir troca de e-mail", exact: true }))
+    await expect(recoveryPage.getByRole("button", { name: "Concluir troca de e-mail", exact: true }))
       .toHaveCount(0);
     expect(await verifyPassword(changedUser.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(changedUser.passwordHash ?? "", normalPassword)).toBe(false);
@@ -664,7 +664,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     });
     await recoveryPage.reload();
     const finalizeEmailChange = recoveryPage.getByRole("button", {
-      name: "Finalize email change / Concluir troca de e-mail", exact: true
+      name: "Concluir troca de e-mail", exact: true
     });
     await expect(finalizeEmailChange).toBeVisible();
     const finalizePost = recoveryPage.waitForResponse((response) =>
