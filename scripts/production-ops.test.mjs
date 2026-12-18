@@ -1943,6 +1943,10 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
   const composePath = path.join(temporaryDirectory, "compose-events");
   const failureTracePath = path.join(temporaryDirectory, "failure-trace");
   const disconnectedTracePath = path.join(temporaryDirectory, "disconnected-trace");
+  const hungTracePath = path.join(temporaryDirectory, "hung-trace");
+  const timeoutTracePath = path.join(temporaryDirectory, "timeout-trace");
+  const probeStartedPath = path.join(temporaryDirectory, "readiness-probe-started");
+  const firstProbeFailedPath = path.join(temporaryDirectory, "readiness-first-probe-failed");
   const retryTracePath = path.join(temporaryDirectory, "retry-trace");
   const applicationServices = ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker"];
   mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
@@ -1998,9 +2002,48 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "docker() {",
     "  case \"$1\" in",
     "    inspect) [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running ]] && printf 'true\\n' || printf 'false\\n' ;;",
-    "    exec) printf 'docker %s\\n' \"$*\" >> \"$TEST_TRACE\"; [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running && \"$TEST_TUNNEL_CONNECTED\" == 1 ]] ;;",
+    "    exec)",
+    "      printf 'docker %s\\n' \"$*\" >> \"$TEST_TRACE\"",
+    "      if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && ! -e \"$TEST_PROBE_FIRST_FAILED\" ]]; then",
+    "        printf 'failed\\n' > \"$TEST_PROBE_FIRST_FAILED\"",
+    "        return 1",
+    "      fi",
+    "      if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && -e \"$TEST_PROBE_FIRST_FAILED\" && \"$*\" == *' ready' ]]; then",
+    "        printf 'started\\n' > \"$TEST_PROBE_STARTED\"",
+    "        while :; do :; done",
+    "      fi",
+    "      [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running && \"$TEST_TUNNEL_CONNECTED\" == 1 ]]",
+    "      ;;",
     "    *) return 1 ;;",
     "  esac",
+    "}",
+    "timeout() {",
+    "  local timeout_signal=$1 requested_timeout=$2 status",
+    "  [[ \"$timeout_signal\" == --signal=KILL && \"$requested_timeout\" =~ ^[1-9][0-9]*s$ ]] || fail 'Readiness probe did not receive the remaining-deadline timeout.'",
+    "  printf '%s\\n' \"$requested_timeout\" >> \"$TEST_TIMEOUT_TRACE\"",
+    "  local remaining_seconds=${requested_timeout%s}",
+    "  shift 2",
+    "  if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && -e \"$TEST_PROBE_FIRST_FAILED\" && \"$*\" == *' ready' ]]; then",
+    "    \"$@\" &",
+    "    local probe_pid=$! startup_spins",
+    "    for ((startup_spins = 0; startup_spins < 100000; startup_spins++)); do [[ -f \"$TEST_PROBE_STARTED\" ]] && break; done",
+    "    [[ -f \"$TEST_PROBE_STARTED\" ]] || { kill -KILL \"$probe_pid\" 2>/dev/null || :; wait \"$probe_pid\" 2>/dev/null || :; fail 'Readiness probe did not reach its hung state.'; }",
+    "    kill -KILL \"$probe_pid\" 2>/dev/null || :",
+    "    wait \"$probe_pid\" 2>/dev/null || :",
+    "    SECONDS=$((SECONDS + remaining_seconds))",
+    "    return 124",
+    "  fi",
+    "  if \"$@\"; then",
+    "    return 0",
+    "  else",
+    "    status=$?",
+    "    if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first ]]; then",
+    "      SECONDS=$((SECONDS + remaining_seconds - 1))",
+    "    else",
+    "      SECONDS=$((SECONDS + remaining_seconds))",
+    "    fi",
+    "    return \"$status\"",
+    "  fi",
     "}",
     "sleep() { :; }",
     "assert_tunnel_stopped() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
@@ -2017,18 +2060,21 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     "resume_prepared_services",
   ].join("\n");
 
-  const attempt = (failTunnelStart, tunnelConnected, tracePath) => spawnSync(bashExecutable, ["-s"], {
+  const attempt = (failTunnelStart, tunnelConnected, tracePath, timeoutMs = 5_000) => spawnSync(bashExecutable, ["-s"], {
     encoding: "utf8",
     input: shellCommand,
-    timeout: 5_000,
+    timeout: timeoutMs,
     env: {
       ...process.env,
       TEST_ROOT: temporaryDirectory,
       TEST_COMPOSE_EVENTS: composePath,
       TEST_TRACE: tracePath,
+      TEST_TIMEOUT_TRACE: timeoutTracePath,
+      TEST_PROBE_STARTED: probeStartedPath,
+      TEST_PROBE_FIRST_FAILED: firstProbeFailedPath,
       TEST_ACTIVE_REVISION: targetRevision,
       FAIL_TUNNEL_START: failTunnelStart ? "1" : "0",
-      TEST_TUNNEL_CONNECTED: tunnelConnected ? "1" : "0",
+      TEST_TUNNEL_CONNECTED: typeof tunnelConnected === "string" ? tunnelConnected : tunnelConnected ? "1" : "0",
     },
   });
 
@@ -2050,6 +2096,7 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
     assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after Tunnel start failure");
 
+    writeFileSync(timeoutTracePath, "");
     const disconnected = attempt(false, false, disconnectedTracePath);
     assert.equal(disconnected.error, undefined, String(disconnected.error));
     assert.equal(disconnected.status, 79, disconnected.stdout);
@@ -2067,6 +2114,28 @@ test("prepared Tunnel failure cleanup leaves services stopped and its retry rest
     assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
     assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after readiness failure");
     assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available for another retry");
+    assert.deepEqual(readFileSync(timeoutTracePath, "utf8").trim().split(/\r?\n/u), ["60s"],
+      "a disconnected Tunnel is probed only within the total readiness deadline");
+
+    writeFileSync(timeoutTracePath, "");
+    const timedOut = attempt(false, "hang-after-first", hungTracePath);
+    assert.equal(timedOut.error, undefined, String(timedOut.error));
+    assert.equal(timedOut.status, 79, timedOut.stdout);
+    assert.match(timedOut.stderr, /Cloudflare Tunnel connection was not confirmed/u);
+    const hungTimeouts = readFileSync(timeoutTracePath, "utf8").trim().split(/\r?\n/u);
+    assert.deepEqual(hungTimeouts, ["60s", "1s"], "each readiness probe is capped at the time remaining in the overall deadline");
+    assert.match(readFileSync(hungTracePath, "utf8"), /docker exec test-cloudflared cloudflared tunnel --metrics 127\.0\.0\.1:20241 ready/u);
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n",
+      "timeout cleanup stops the Tunnel whose readiness probe hung");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains after readiness timeout");
+    assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after readiness timeout");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available after readiness timeout");
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after readiness timeout");
 
     const retried = attempt(false, true, retryTracePath);
     assert.equal(retried.error, undefined, String(retried.error));

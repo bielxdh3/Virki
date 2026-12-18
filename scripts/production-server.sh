@@ -2621,14 +2621,19 @@ assert_tunnel_running() {
 
 assert_tunnel_connected() {
   local -a containers=()
-  local attempt
+  local deadline=$((SECONDS + 60))
+  local remaining status
   mapfile -t containers < <(compose ps -q cloudflared)
   ((${#containers[@]} == 1)) || fail 'Cloudflare Tunnel connector is not running exactly once.'
   [[ "$(docker inspect --format '{{.State.Running}}' "${containers[0]}")" == true ]] || fail 'Cloudflare Tunnel connector is not running.'
-  for attempt in {1..60}; do
-    if docker exec "${containers[0]}" cloudflared tunnel --metrics 127.0.0.1:20241 ready >/dev/null 2>&1; then
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if timeout --signal=KILL "${remaining}s" docker exec "${containers[0]}" cloudflared tunnel --metrics 127.0.0.1:20241 ready >/dev/null 2>&1; then
       return 0
+    else
+      status=$?
     fi
+    if (( status == 124 )); then break; fi
+    (( SECONDS < deadline )) || break
     sleep 1
   done
   fail 'Cloudflare Tunnel connection was not confirmed.'
