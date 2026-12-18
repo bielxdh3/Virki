@@ -18,7 +18,10 @@ export default function PublicLandingPage() {
   return (
     <main className="public-page">
       <section className="public-panel" aria-labelledby="virki-title">
-        <div className="public-brand"><img src="/virki-mark.svg" alt="" /><div><p className="eyebrow">Identidade e acesso</p><h1 id="virki-title">Virki</h1></div></div>
+        <div className="public-brand">
+          <img src="/virki-escuro.svg" alt="" aria-hidden="true" width={113} height={44} />
+          <div><p className="eyebrow">Identidade e acesso</p><h1 id="virki-title" className="sr-only">Virki</h1></div>
+        </div>
         <p>Identidade e acesso para projetos privados.</p>
         {portalUrl ? <a className="button-primary" href={portalUrl}>Entrar</a> : <p className="muted" role="status">A entrada ao portal está temporariamente indisponível. Tente novamente mais tarde.</p>}
       </section>
