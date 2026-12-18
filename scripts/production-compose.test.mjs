@@ -413,7 +413,8 @@ test("development Hub and issuer receive only explicitly scoped environment vari
     "VIRKI_AUDIT_HASH_SECRET", "VIRKI_CSRF_SIGNING_KEY", "VIRKI_CSRF_SIGNING_KEY_PREVIOUS",
     "VIRKI_EMAIL_FROM", "VIRKI_EMAIL_OUTBOX_KEY", "VIRKI_EMAIL_REPLY_TO", "VIRKI_EMAIL_SMTP_HOST",
     "VIRKI_EMAIL_SMTP_PASSWORD", "VIRKI_EMAIL_SMTP_PORT", "VIRKI_EMAIL_SMTP_SECURE", "VIRKI_EMAIL_SMTP_USER",
-    "VIRKI_EMAIL_TRANSPORT", "VIRKI_HUB_HOSTNAME", "VIRKI_HUB_URL", "VIRKI_OIDC_ADAPTER_KEY",
+    "VIRKI_EMAIL_TRANSPORT", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET",
+    "VIRKI_HUB_HOSTNAME", "VIRKI_HUB_URL", "VIRKI_OIDC_ADAPTER_KEY",
     "VIRKI_OIDC_ADAPTER_KEY_PREVIOUS",
     "VIRKI_OIDC_PROXY_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_PORTAL_URL", "VIRKI_RATE_LIMIT_HASH_SECRET",
     "VIRKI_TOTP_ENCRYPTION_KEY", "VIRKI_TOTP_ENCRYPTION_KEY_PREVIOUS", "CLOUDFLARE_ACCESS_JWT_REQUIRED", "DATABASE_URL", "NODE_ENV"
@@ -508,7 +509,7 @@ test("staging application services cannot implicitly activate the email worker a
 test("runtime DELETE grants are explicit and default to denied", () => {
   assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
   assert.match(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO virki_runtime/u);
-  assert.match(databaseRoleSetup, /ARRAY\[\s*'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',\s*'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',\s*'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'\s*\]/u);
+  assert.match(databaseRoleSetup, /ARRAY\[\s*'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'GoogleOidcAttempt',\s*'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',\s*'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'\s*\]/u);
   assert.match(databaseRoleSetup, /format\('GRANT DELETE ON TABLE public\.%I TO virki_runtime'/u);
   assert.doesNotMatch(databaseRoleSetup, /GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO virki_runtime/u);
   assert.match(productionServer, /NOT has_table_privilege\('virki_runtime', 'public\.\\"User\\"', 'DELETE'\)/u);
