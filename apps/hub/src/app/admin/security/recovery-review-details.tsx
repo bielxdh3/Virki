@@ -9,12 +9,13 @@ type RecoveryReviewDetailsData = {
 
 const proofLabels: Record<string, string> = {
   EMAIL: "E-mail",
-  PASSKEY: "Passkey",
-  TOTP: "Aplicativo autenticador"
+  PASSKEY: "Chave de acesso",
+  TOTP: "Aplicativo autenticador",
+  RECOVERY_CODE: "Código de reserva"
 };
 
 export function recoveryNeedsAdministrativeReview(request: RecoveryReviewDetailsData): boolean {
-  // Explicit two/three-factor requests are handled by their own complete-proof path.
+  // Approval is the second method when one explicit owner proof was selected.
   // Empty-policy legacy requests still require the original review.
   if (request.recoveryProofs?.length) {
     return request.recoveryAdminReview === true && request.recoveryProofs.length === 1 &&

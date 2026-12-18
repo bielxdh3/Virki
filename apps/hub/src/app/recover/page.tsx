@@ -62,14 +62,12 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
   // Method availability is global, never account-specific, to prevent enrollment enumeration.
   // ADMIN credentials are enrolled separately under the hub relying party.
   const passkeysAvailable = passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, expectedRole);
-  const availableMethods: RecoveryRequestMethod[] = expectedRole === "USER"
-    ? ["RECOVERY_CODE", "TOTP_EMAIL",
-      ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
-      ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])]
-    : ["RECOVERY_CODE", "TOTP_EMAIL", ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
-      ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])];
+  const availableMethods: RecoveryRequestMethod[] = [
+    "TOTP_EMAIL", "EMAIL_RECOVERY_CODE", "TOTP_RECOVERY_CODE",
+    ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_RECOVERY_CODE"] as const : []),
+    ...(hasOtherActiveAdmin ? ["EMAIL_ADMIN", "TOTP_ADMIN", "RECOVERY_CODE_ADMIN"] as const : []),
+    ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])
+  ];
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
   const now = new Date();
   const candidate = params?.switch === "1" && params.requestId && candidateKey
@@ -142,7 +140,8 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
           verifiedProofs={[
             ...(multiState.emailVerified ? ["EMAIL" as const] : []),
             ...(multiState.totpVerified ? ["TOTP" as const] : []),
-            ...(multiState.passkeyVerified ? ["PASSKEY" as const] : [])
+            ...(multiState.passkeyVerified ? ["PASSKEY" as const] : []),
+            ...(multiState.recoveryCodeVerified ? ["RECOVERY_CODE" as const] : [])
           ]}
           needsAdminReview={multiState.adminReview} adminReviewed={false}
           verifyEmailAction={verifySelectedRecoveryEmailAction}

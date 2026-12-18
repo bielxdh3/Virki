@@ -4,6 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PasskeyManager } from "./passkey-manager";
+import { PasskeyLogin } from "../../login/passkey-login";
 
 const base = { csrfToken: "test-csrf", initialPasskeys: [], requiresTotp: true };
 
@@ -19,6 +20,10 @@ function renderPasskeys(role: "USER" | "ADMIN", nativePerimeter: boolean, adminM
     if (previous) Object.defineProperty(globalThis, "React", previous);
     else Reflect.deleteProperty(globalThis, "React");
   }
+}
+
+function visibleText(html: string): string {
+  return html.replace(/<[^>]+>/gu, " ");
 }
 
 test("ADMIN passkey copy distinguishes Access and native trust boundaries", () => {
@@ -39,15 +44,36 @@ test("ADMIN passkey copy distinguishes Access and native trust boundaries", () =
 
 test("USER passkey copy is independent of the ADMIN perimeter", () => {
   const user = renderPasskeys("USER", true);
-  assert.match(user, /Use passkeys no portal/u);
+  const copy = visibleText(user);
+  assert.match(copy, /Use chaves de acesso no portal/u);
+  assert.match(copy, /Nenhuma chave de acesso cadastrada/u);
+  assert.doesNotMatch(copy, /passkeys?/iu);
   assert.doesNotMatch(user, /Cloudflare Access|perímetro externo de rede/u);
 });
 
 test("restricted ADMIN enrollment exposes a passkey setup path without ordinary ADMIN elevation", () => {
   const html = renderPasskeys("ADMIN", false, true);
-  assert.match(html, /Cadastre uma passkey deste Hub para entrar na conta ADMIN/u);
-  assert.match(html, /Cadastrar passkey para o Hub/u);
+  const copy = visibleText(html);
+  assert.match(copy, /Cadastre uma chave de acesso neste Hub para entrar na conta ADMIN/u);
+  assert.match(copy, /Cadastrar chave de acesso para o Hub/u);
+  assert.doesNotMatch(copy, /passkeys?/iu);
   assert.doesNotMatch(html, /ADMIN_CREDENTIAL_CHANGE|credencial administrativa/u);
+});
+
+test("login offers Portuguese only copy for the access key", () => {
+  const globals = globalThis as typeof globalThis & { React?: typeof React };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "React");
+  globals.React = React;
+  try {
+    for (const role of ["USER", "ADMIN"] as const) {
+      const copy = visibleText(renderToStaticMarkup(React.createElement(PasskeyLogin, { role, returnTo: "/" })));
+      assert.match(copy, /Entrar com chave de acesso|Entrar no Hub com chave de acesso/u);
+      assert.doesNotMatch(copy, /passkeys?/iu);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "React", previous);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
 });
 
 test("restricted ADMIN passkey enrollment receives the Hub security CSRF scope", () => {

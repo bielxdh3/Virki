@@ -124,6 +124,14 @@ export function getSurfaceBaseUrl(headers: Pick<Headers, "get">, fallback: strin
   }
 }
 
+export function getPortalAdminLoginHref(surface: Surface, env: SurfaceEnvironment = process.env): string | null {
+  if (surface !== "portal") return null;
+  const hubHostname = configuredSurfaceHostname("hub", env);
+  if (!hubHostname) return null;
+  const baseUrl = getSurfaceBaseUrl(new Headers({ host: hubHostname }), `http://${hubHostname}`, env);
+  return baseUrl ? new URL("/login", baseUrl).toString() : null;
+}
+
 export function configuredSurfaceHostname(surface: "hub" | "portal", env: SurfaceEnvironment = process.env): string | null {
   return configuredSurfaceHostnames(env)[surface];
 }

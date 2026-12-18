@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { prisma } from "@virki/database";
 import type { Prisma } from "@virki/database";
-import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
+import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, isRecoveryCapabilityAuthorized, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
@@ -358,16 +358,17 @@ test("existing and nonexistent recovery IDs have identical public formats and un
   }
 });
 
-test("explicit recovery methods require independent factors or one independent recovery code", () => {
+test("recovery methods require exactly two distinct proofs or one proof plus independent ADMIN approval", () => {
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "TOTP"], adminReview: false }), { proofs: ["PASSKEY", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["TOTP", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "PASSKEY"], adminReview: false });
-  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["RECOVERY_CODE"], adminReview: false }), { proofs: ["RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }), { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false });
   assert.equal(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL", "TOTP"], adminReview: false }), null, "an undocumented three-factor combination must not be accepted through the backend");
-  for (const proof of ["PASSKEY", "TOTP"]) assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }), { proofs: [proof], adminReview: true });
+  for (const proof of ["EMAIL", "PASSKEY", "TOTP", "RECOVERY_CODE"]) assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }), { proofs: [proof], adminReview: true });
   for (const policy of [
     { proofs: ["EMAIL"], adminReview: false },
     { proofs: ["TOTP"], adminReview: false },
+    { proofs: ["RECOVERY_CODE"], adminReview: false },
     { proofs: ["PASSKEY", "TOTP"], adminReview: true },
     { proofs: ["EMAIL", "EMAIL"], adminReview: false },
     { proofs: ["EMAIL", "PASSWORD"], adminReview: false },
@@ -376,14 +377,92 @@ test("explicit recovery methods require independent factors or one independent r
   ]) assert.equal(normalizeRecoveryPolicy(policy), null);
 });
 
-test("proof checks never substitute a missing factor or a missing independent reviewer", () => {
+test("recovery policy accepts exactly two distinct methods, counting independent ADMIN approval", () => {
+  const pairs: Array<{ proofs: Array<"EMAIL" | "PASSKEY" | "TOTP" | "RECOVERY_CODE">; adminReview: boolean }> = [
+    { proofs: ["EMAIL", "PASSKEY"], adminReview: false },
+    { proofs: ["EMAIL", "TOTP"], adminReview: false },
+    { proofs: ["PASSKEY", "TOTP"], adminReview: false },
+    { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false },
+    { proofs: ["PASSKEY", "RECOVERY_CODE"], adminReview: false },
+    { proofs: ["TOTP", "RECOVERY_CODE"], adminReview: false },
+    { proofs: ["EMAIL"], adminReview: true },
+    { proofs: ["PASSKEY"], adminReview: true },
+    { proofs: ["TOTP"], adminReview: true },
+    { proofs: ["RECOVERY_CODE"], adminReview: true }
+  ];
+  const at = new Date();
+  for (const pair of pairs) {
+    assert.deepEqual(normalizeRecoveryPolicy(pair), { proofs: [...pair.proofs].sort(), adminReview: pair.adminReview });
+    assert.equal(isRecoveryProofSatisfied(pair.proofs, pair.adminReview, {
+      emailVerifiedAt: pair.proofs.includes("EMAIL") ? at : null,
+      recoveryPasskeyVerifiedAt: pair.proofs.includes("PASSKEY") ? at : null,
+      recoveryTotpVerifiedAt: pair.proofs.includes("TOTP") ? at : null,
+      recoveryCodeVerifiedAt: pair.proofs.includes("RECOVERY_CODE") ? at : null,
+      reviewedByUserId: pair.adminReview ? "independent-reviewer" : null
+    }), true, `the server completion gate must accept ${pair.proofs.join("+")}${pair.adminReview ? "+ADMIN_REVIEW" : ""}`);
+  }
+  for (const policy of [
+    { proofs: ["EMAIL"], adminReview: false },
+    { proofs: ["RECOVERY_CODE"], adminReview: false },
+    { proofs: ["EMAIL", "TOTP", "PASSKEY"], adminReview: false },
+    { proofs: ["EMAIL", "TOTP"], adminReview: true }
+  ]) assert.equal(normalizeRecoveryPolicy(policy), null);
+});
+
+test("proof checks require both selected methods, including email plus an independent ADMIN", () => {
   const at = new Date();
   assert.equal(isRecoveryProofSatisfied(["PASSKEY", "TOTP"], false, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: null, reviewedByUserId: null }), false);
   assert.equal(isRecoveryProofSatisfied(["PASSKEY", "TOTP"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: null }), true);
   assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: null }), false);
-  assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: "other-admin" }), false);
-  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }), true);
+  assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: "other-admin" }), true);
+  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }), false);
   assert.equal(isRecoveryProofSatisfied([], false, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: "other-admin" }), false);
+});
+
+test("an already-started recovery with only a recovery code cannot authorize password completion", () => {
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const at = new Date();
+  const allowed = isRecoveryCapabilityAuthorized({
+    recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false,
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    requestKeyHash: hashRecoveryRequestKey(requestKey), emailVerifiedAt: null,
+    recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null,
+    recoveryCodeVerifiedAt: at, reviewedByUserId: null
+  }, requestKey, browserToken);
+
+  assert.equal(allowed, false);
+});
+
+test("verified recovery-code state remains visible while its selected sibling proof is pending", async (context) => {
+  const now = new Date();
+  const userId = "recovery-code-pair-state-owner";
+  const email = "recovery-code-pair-state@integration.invalid";
+  const requestId = generateRecoveryPublicRequestId();
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const row = {
+    id: requestId, userId, purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
+    recoveryProofs: ["EMAIL", "RECOVERY_CODE"], recoveryAdminReview: false,
+    expiresAt: new Date(now.getTime() + 30 * 60_000),
+    emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    emailVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null,
+    recoveryCodeVerifiedAt: now, recoveryCodeId: "used-recovery-code", reviewedByUserId: null,
+    recoveryNewEmail: null, recoveryNewEmailExpiresAt: null, recoveryNewEmailVerifiedAt: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+  };
+  const originalFind = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findUnique");
+  assert.ok(originalFind);
+  Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", { ...originalFind, value: async () => row });
+  context.after(() => Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", originalFind));
+
+  const state = await getMultiMethodRecoveryState(requestId, requestKey, browserToken, "USER",
+    { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }, now);
+
+  assert.equal(state.status, "PENDING");
+  assert.equal(state.recoveryCodeVerified, true);
+  assert.equal(state.emailVerified, false);
 });
 
 test("optional recovery comment rejects oversized and control-laden content", () => {

@@ -32,13 +32,9 @@ export function normalizeRecoveryPolicy(candidate: { proofs?: unknown; adminRevi
   if (!Array.isArray(candidate?.proofs) || typeof candidate.adminReview !== "boolean") return null;
   const proofs = candidate.proofs;
   if (!proofs.every((proof): proof is RecoveryProof => PROOFS.includes(proof as RecoveryProof)) || new Set(proofs).size !== proofs.length) return null;
-  // The public contract exposes exactly the three independent pairs, or one
-  // factor with a different eligible ADMIN. Reject undocumented combinations
-  // even when an HTTP caller bypasses the UI method selector.
-  const recoveryCodeOnly = proofs.length === 1 && proofs[0] === "RECOVERY_CODE" && candidate.adminReview === false;
-  const oneStrongFactorWithAdminReview = proofs.length === 1 && candidate.adminReview === true &&
-    (proofs[0] === "TOTP" || proofs[0] === "PASSKEY");
-  if (!recoveryCodeOnly && !oneStrongFactorWithAdminReview && (proofs.length !== 2 || candidate.adminReview !== false)) return null;
+  // ADMIN review is one of the two methods. A request must always contain two
+  // distinct choices, including when one choice is another ADMIN's approval.
+  if (proofs.length + (candidate.adminReview ? 1 : 0) !== 2) return null;
   return { proofs: [...proofs].sort(), adminReview: candidate.adminReview };
 }
 
@@ -742,7 +738,7 @@ export async function getMultiMethodRecoveryState(
 ) {
   const policy = normalizeRecoveryPolicy(selected);
   if (!policy || !isRequestId(requestId) || !isRequestKey(key) || !isBrowserToken(browserToken)) throw FAILURE;
-  const empty = { status: "PENDING" as const, proofs: policy.proofs, adminReview: policy.adminReview, emailVerified: false, passkeyVerified: false, totpVerified: false,
+  const empty = { status: "PENDING" as const, proofs: policy.proofs, adminReview: policy.adminReview, emailVerified: false, passkeyVerified: false, totpVerified: false, recoveryCodeVerified: false,
     newMailboxRequired: needsRecoveryNewMailbox(policy.proofs), newMailboxChallengeSent: false, newMailboxVerified: false };
   if (policy.proofs.includes("PASSKEY") && process.env.VIRKI_PASSKEYS_ENABLED !== "true") return empty;
   const row = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
@@ -750,7 +746,7 @@ export async function getMultiMethodRecoveryState(
       row.recoveryProofs.join(",") !== policy.proofs.join(",") || row.recoveryAdminReview !== policy.adminReview ||
       row.emailAddressHash !== hashEmailAddress(row.user.emailNormalized ?? row.user.email) ||
       !isAccountRecoveryEligible(row.user, expectedRole)) return empty;
-  const hasProven = Boolean(row.emailVerifiedAt || row.recoveryPasskeyVerifiedAt || row.recoveryTotpVerifiedAt);
+  const hasProven = Boolean(row.emailVerifiedAt || row.recoveryPasskeyVerifiedAt || row.recoveryTotpVerifiedAt || row.recoveryCodeVerifiedAt);
   if (!hasProven) return empty;
   return {
     status: row.expiresAt > now ? row.status : "EXPIRED" as const,

@@ -35,22 +35,23 @@ test("EMAIL + TOTP request renders exactly its required proof forms with bound r
   assert.doesNotMatch(html, /aprovação de outro administrador ativo/u);
 });
 
-test("PASSKEY + TOTP request offers both proofs without an email verification dependency", () => {
+test("passkey + TOTP request offers both proofs without an email verification dependency", () => {
   const html = render(["PASSKEY", "TOTP"], []);
-  assert.match(html, /Confirmar com passkey/u);
+  assert.match(html, /Confirmar chave de acesso/u);
   assert.match(html, /Aplicativo autenticador/u);
   assert.match(html, /confirme primeiro o e-mail ou o autenticador/u, "legacy non-discoverable keys require the other verified factor first");
   assert.doesNotMatch(html, /E-mail cadastrado/u);
 });
 
-test("RECOVERY_CODE request renders a bounded, accessible proof form with request and CSRF binding", () => {
-  const html = render(["RECOVERY_CODE"], []);
-  assert.match(html, /Recovery code \/ C\u00f3digo de recupera\u00e7\u00e3o/u);
+test("EMAIL + RECOVERY_CODE request renders a bounded, accessible reserve-code form", () => {
+  const html = render(["EMAIL", "RECOVERY_CODE"], []);
+  assert.match(html, /Código de reserva/u);
   assert.match(html, /name="csrfToken" value="csrf-value"/u);
   assert.match(html, /name="requestId" value="request-value"/u);
-  assert.match(html, /aria-label="Recovery code \/ Código de recuperação"/u);
+  assert.match(html, /aria-label="Código de reserva"/u);
   assert.match(html, /maxLength="32"/u);
-  const codeInput = html.match(/<input[^>]*name="code"[^>]*>/u)?.[0];
+  const codeInput = [...html.matchAll(/<input[^>]*name="code"[^>]*>/gu)]
+    .map((match) => match[0]).find((input) => input.includes('maxLength="32"'));
   const pattern = codeInput?.match(/pattern="([^"]+)"/u)?.[1];
   assert.ok(pattern);
   assert.match(pattern, /\{18,32\}/u);
@@ -63,7 +64,16 @@ test("RECOVERY_CODE request renders a bounded, accessible proof form with reques
   assert.equal(validator?.test("A1B2" + String.fromCharCode(92) + "C3D4E5F6071829"), false,
     "backslashes must not become valid code characters");
   assert.equal(validator?.test("G1B2C3D4E5F6071829"), false, "non-hex characters must fail client validation");
-  assert.match(html, /aria-label="Recovery code \/ Código de recuperação"/u);
+  assert.match(html, /aria-label="Código de reserva"/u);
+});
+
+test("a verified recovery code stays confirmed and recovery proof copy is Portuguese only", () => {
+  const html = render(["EMAIL", "RECOVERY_CODE"], ["RECOVERY_CODE"]);
+
+  assert.doesNotMatch(html, / \/ /u);
+  assert.match(html, /Código confirmado\./u);
+  assert.equal([...html.matchAll(/name="code"/gu)].length, 1,
+    "the already-verified recovery code is not requested again while email remains pending");
 });
 
 test("recovery-code validation errors keep an announced, correctly encoded message", async () => {
@@ -75,7 +85,7 @@ test("recovery-code validation errors keep an announced, correctly encoded messa
   try {
     const html = renderToStaticMarkup(React.createElement(ErrorMessage!));
     assert.match(html, /role="alert"/u);
-    assert.match(html, /Não foi possível validar o código\./u);
+    assert.match(html, /Não foi possível validar o código de reserva\./u);
     assert.doesNotMatch(html, /CÃ|NÃ/u);
   } finally {
     if (descriptor) Object.defineProperty(globalThis, "React", descriptor);
@@ -83,10 +93,10 @@ test("recovery-code validation errors keep an announced, correctly encoded messa
   }
 });
 
-test("PASSKEY + independent ADMIN review does not promise legacy-key fallback before the reviewer", () => {
+test("passkey + independent ADMIN review does not promise legacy-key fallback before the reviewer", () => {
   const html = render(["PASSKEY"], [], true);
   assert.doesNotMatch(html, /chave de segurança antiga/u);
-  assert.match(html, /<button\b(?=[^>]*disabled="")[^>]*>Confirmar com passkey<\/button>/u,
+  assert.match(html, /<button\b(?=[^>]*disabled="")[^>]*>Confirmar chave de acesso<\/button>/u,
     "server-rendered passkey controls must remain disabled until the client WebAuthn handler hydrates");
 });
 
@@ -103,5 +113,5 @@ test("completed server-confirmed proofs and approval permit the next password st
   const html = render(["PASSKEY"], ["PASSKEY"], true, true);
   assert.match(html, /Aprovação administrativa confirmada/u);
   assert.match(html, /etapa de definição da nova senha/u);
-  assert.doesNotMatch(html, /Confirmar com passkey/u);
+  assert.doesNotMatch(html, /Confirmar chave de acesso/u);
 });

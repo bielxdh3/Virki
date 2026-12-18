@@ -3,7 +3,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { parseRecoveryStartMethod, recoveryMethodFromPolicy, recoveryPolicyFromMethod, RECOVERY_RESTART_METHOD_SUFFIX } from "./recovery-method-selection";
+import { parseRecoveryStartMethod, recoveryMethodFromChoices, recoveryMethodFromPolicy, recoveryPolicyFromMethod, RECOVERY_RESTART_METHOD_SUFFIX } from "./recovery-method-selection";
 import { RecoveryRequestForm, truncateRecoveryComment, type RecoveryRequestMethod } from "./recovery-request-form";
 
 function renderForm(availableMethods: RecoveryRequestMethod[], hasOtherActiveAdmin: boolean, initialMethod?: RecoveryRequestMethod, hasExistingBrowserRecovery = false): string {
@@ -26,6 +26,47 @@ function renderForm(availableMethods: RecoveryRequestMethod[], hasOtherActiveAdm
   }
 }
 
+const allPairMethods: RecoveryRequestMethod[] = [
+  "PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP", "EMAIL_RECOVERY_CODE", "PASSKEY_RECOVERY_CODE",
+  "TOTP_RECOVERY_CODE", "EMAIL_ADMIN", "PASSKEY_ADMIN", "TOTP_ADMIN", "RECOVERY_CODE_ADMIN"
+];
+
+test("the server recognizes every pair of two distinct recovery methods and no single or three-method selector", () => {
+  const pairs: Array<[RecoveryRequestMethod, Parameters<typeof recoveryMethodFromPolicy>[0]]> = [
+    ["PASSKEY_EMAIL", { proofs: ["PASSKEY", "EMAIL"], adminReview: false }],
+    ["TOTP_EMAIL", { proofs: ["TOTP", "EMAIL"], adminReview: false }],
+    ["PASSKEY_TOTP", { proofs: ["PASSKEY", "TOTP"], adminReview: false }],
+    ["EMAIL_RECOVERY_CODE", { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }],
+    ["PASSKEY_RECOVERY_CODE", { proofs: ["PASSKEY", "RECOVERY_CODE"], adminReview: false }],
+    ["TOTP_RECOVERY_CODE", { proofs: ["TOTP", "RECOVERY_CODE"], adminReview: false }],
+    ["EMAIL_ADMIN", { proofs: ["EMAIL"], adminReview: true }],
+    ["PASSKEY_ADMIN", { proofs: ["PASSKEY"], adminReview: true }],
+    ["TOTP_ADMIN", { proofs: ["TOTP"], adminReview: true }],
+    ["RECOVERY_CODE_ADMIN", { proofs: ["RECOVERY_CODE"], adminReview: true }]
+  ];
+
+  for (const [method, policy] of pairs) {
+    assert.deepEqual(recoveryPolicyFromMethod(method), policy, `${method} must be accepted`);
+    assert.equal(recoveryMethodFromPolicy(policy), method, `${method} must survive intent restoration`);
+  }
+  for (const invalid of ["EMAIL", "RECOVERY_CODE", "EMAIL_EMAIL", "EMAIL_TOTP_RECOVERY_CODE", "EMAIL_ADMIN_TOTP"]) {
+    assert.equal(recoveryPolicyFromMethod(invalid), null, `${invalid} must not authorize a recovery request`);
+  }
+});
+
+test("recovery request shows one concise checkbox list and requires exactly two selections", () => {
+  const html = renderForm(allPairMethods, true);
+
+  assert.match(html, /Marque 2/u);
+  assert.equal([...html.matchAll(/<input type="checkbox"/gu)].length, 5);
+  assert.doesNotMatch(html, /<fieldset|<legend/u);
+  assert.doesNotMatch(html, / \/ /u);
+  assert.doesNotMatch(html, /recuperacion/iu);
+  const submit = html.match(/<button\b[^>]*type="submit"[^>]*>/u)?.[0];
+  assert.ok(submit);
+  assert.match(submit, /\bdisabled=""/u, "the submit control starts disabled until two methods are selected");
+});
+
 async function renderCompletionForm(): Promise<string> {
   const { RecoveryCompletionForm } = await import("./recovery-completion-form");
   const original = Object.getOwnPropertyDescriptor(globalThis, "React");
@@ -46,35 +87,36 @@ async function renderCompletionForm(): Promise<string> {
 
 test("normal password recovery offers all supported independent factor pairs without asking for admin", () => {
   const html = renderForm(["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP"], false);
-  for (const method of ["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP"]) {
-    assert.match(html, new RegExp(`value="${method}"`, "u"));
+  for (const choice of ["EMAIL", "TOTP", "PASSKEY"]) {
+    assert.match(html, new RegExp(`<input type="checkbox"[^>]*value="${choice}"`, "u"));
   }
+  assert.equal([...html.matchAll(/<input type="checkbox"/gu)].length, 3);
   assert.match(html, /name="csrfToken" value="csrf-test"/u);
   assert.match(html, /name="email"/u);
   assert.doesNotMatch(html, /_ADMIN|name="comment"/u);
-  assert.match(html, /disabled=""/u, "the submit button requires an explicit method choice");
+  assert.match(html, /<button class="button-primary" type="submit" disabled=""/u,
+    "the submit button requires an explicit two-method choice");
 });
 
-test("recovery method group name includes one-factor recovery codes", () => {
-  const html = renderForm(["RECOVERY_CODE", "PASSKEY_EMAIL"], false);
-  const group = html.match(/<fieldset>[\s\S]*?<\/fieldset>/u)?.[0] ?? "";
-
-  // A fieldset's legend supplies the accessible name for its native radio group.
-  assert.match(group, /<legend>Confirmar com um ou dois fatores<\/legend>/u);
-  assert.match(group, /<input type="radio"[^>]*name="method"[^>]*value="RECOVERY_CODE"/u);
+test("recovery-code selection appears with another method in the same list", () => {
+  const html = renderForm(["EMAIL_RECOVERY_CODE", "TOTP_RECOVERY_CODE", "PASSKEY_RECOVERY_CODE"], false);
+  assert.match(html, /<div class="recovery-method-list" role="group" aria-labelledby="recovery-method-prompt">/u);
+  assert.match(html, /<p id="recovery-method-prompt">Marque 2<\/p>/u);
+  assert.match(html, /<input type="checkbox"[^>]*value="RECOVERY_CODE"/u);
+  assert.doesNotMatch(html, /<fieldset|<legend|value="RECOVERY_CODE"[^>]*name=/u);
 });
 
-test("ADMIN-assisted recovery requires an independent factor and never offers email-only approval", () => {
-  const html = renderForm(["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "PASSKEY_ADMIN");
-  for (const method of ["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"]) {
-    assert.match(html, new RegExp(`value="${method}"`, "u"));
-  }
-  assert.doesNotMatch(html, /EMAIL_ADMIN|E-mail \+ outro administrador/u);
-  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE"), { proofs: ["RECOVERY_CODE"], adminReview: false });
-  assert.equal(recoveryPolicyFromMethod("EMAIL_ADMIN"), null);
+test("ADMIN approval is a selectable second method only when another active ADMIN exists", () => {
+  const html = renderForm(allPairMethods, true, "TOTP_ADMIN");
+  const adminCheckbox = html.match(/<input type="checkbox"[^>]*value="ADMIN_REVIEW"[^>]*>/u)?.[0];
+  assert.ok(adminCheckbox);
+  assert.match(adminCheckbox, /checked=""/u);
+  assert.deepEqual(recoveryPolicyFromMethod("EMAIL_ADMIN"), { proofs: ["EMAIL"], adminReview: true });
+  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE_ADMIN"), { proofs: ["RECOVERY_CODE"], adminReview: true });
   assert.match(html, /name="comment" maxLength="600"/u);
-  assert.match(html, /outro administrador ativo/u);
-  assert.doesNotMatch(html, /value="PASSKEY_TOTP"/u);
+  assert.match(html, /Aprovação de outro administrador/u);
+  const withoutAdmin = renderForm(allPairMethods, false);
+  assert.doesNotMatch(withoutAdmin, /value="ADMIN_REVIEW"/u);
 });
 
 test("the same explicit replacement acknowledgement appears for synthetic and real browser pairs only", () => {
@@ -90,20 +132,19 @@ test("the same explicit replacement acknowledgement appears for synthetic and re
   assert.match(active, /type="submit"/u);
 });
 
-test("recovery method radios stay disabled until hydration can register their state change handlers", () => {
+test("recovery method checkboxes stay disabled until hydration can register their state change handlers", () => {
   const html = renderForm(["TOTP_EMAIL", "TOTP_ADMIN"], true, undefined, true);
-  const radios = [...html.matchAll(/<input type="radio"[^>]*>/gu)].map(match => match[0]);
-  for (const method of ["TOTP_EMAIL", "TOTP_ADMIN"]) {
-    const radio = radios.find(tag => tag.includes(`value="${method}"`));
-    assert.ok(radio, `the ${method} radio must exist`);
-    assert.match(radio, /disabled=""/u, `the ${method} radio must await hydration`);
+  const checkboxes = [...html.matchAll(/<input type="checkbox"[^>]*>/gu)].map(match => match[0]);
+  for (const choice of ["EMAIL", "TOTP", "ADMIN_REVIEW"]) {
+    const checkbox = checkboxes.find(tag => tag.includes(`value="${choice}"`));
+    assert.ok(checkbox, `the ${choice} checkbox must exist`);
+    assert.match(checkbox, /disabled=""/u, `the ${choice} checkbox must await hydration`);
   }
-  // Without this gate a pre-hydration click can check a visible radio without
-  // setting React's `method` state, leaving a valid ADMIN restart button disabled.
+  // Without this gate a pre-hydration click could submit a stale hidden method.
 });
 
 test("only fixed recovery methods accept the explicit restart suffix; malformed variants never authorize replacing a pair", () => {
-  for (const method of ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "RECOVERY_CODE", "TOTP_ADMIN", "PASSKEY_ADMIN"] as const) {
+  for (const method of allPairMethods) {
     assert.deepEqual(parseRecoveryStartMethod(method), { method, confirmedRestart: false });
     assert.deepEqual(parseRecoveryStartMethod(method + RECOVERY_RESTART_METHOD_SUFFIX),
       { method, confirmedRestart: true });
@@ -123,16 +164,18 @@ test("review comment counts 300 Unicode characters including emoji, while trunca
 });
 
 test("no other active admin never exposes assisted request or comment even if backend lists assisted methods", () => {
-  const html = renderForm(["TOTP_ADMIN"], false);
-  assert.doesNotMatch(html, /value="TOTP_ADMIN"|name="comment"/u);
+  const html = renderForm(["TOTP_EMAIL", "TOTP_ADMIN"], false);
+  assert.doesNotMatch(html, /value="ADMIN_REVIEW"|name="comment"/u);
+  assert.match(html, /value="TOTP"/u);
   assert.match(html, /disabled=""/u);
-  assert.match(html, /Nenhum método de recuperação está disponível/u);
 });
 
 test("server capability list hides unsupported proof combinations", () => {
   const html = renderForm(["TOTP_EMAIL"], true);
-  assert.match(html, /value="TOTP_EMAIL"/u);
-  assert.doesNotMatch(html, /PASSKEY_|_ADMIN|name="comment"/u);
+  assert.match(html, /name="method" value=""/u);
+  assert.match(html, /value="EMAIL"/u);
+  assert.match(html, /value="TOTP"/u);
+  assert.doesNotMatch(html, /value="PASSKEY"|value="RECOVERY_CODE"|value="ADMIN_REVIEW"|name="comment"/u);
 });
 
 test("recovery method choices use stylesheet classes instead of CSP-blocked inline styles", () => {
@@ -159,16 +202,28 @@ test("server-facing policies bind each selected method to exactly its required i
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_EMAIL"), { proofs: ["PASSKEY", "EMAIL"], adminReview: false });
   assert.deepEqual(recoveryPolicyFromMethod("TOTP_EMAIL"), { proofs: ["TOTP", "EMAIL"], adminReview: false });
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_TOTP"), { proofs: ["PASSKEY", "TOTP"], adminReview: false });
-  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE"), { proofs: ["RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(recoveryPolicyFromMethod("EMAIL_RECOVERY_CODE"), { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_RECOVERY_CODE"), { proofs: ["PASSKEY", "RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(recoveryPolicyFromMethod("TOTP_RECOVERY_CODE"), { proofs: ["TOTP", "RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(recoveryPolicyFromMethod("EMAIL_ADMIN"), { proofs: ["EMAIL"], adminReview: true });
   assert.deepEqual(recoveryPolicyFromMethod("PASSKEY_ADMIN"), { proofs: ["PASSKEY"], adminReview: true });
   assert.deepEqual(recoveryPolicyFromMethod("TOTP_ADMIN"), { proofs: ["TOTP"], adminReview: true });
-  assert.equal(recoveryPolicyFromMethod("EMAIL_ADMIN"), null);
+  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE_ADMIN"), { proofs: ["RECOVERY_CODE"], adminReview: true });
+  assert.equal(recoveryPolicyFromMethod("RECOVERY_CODE"), null);
   assert.equal(recoveryPolicyFromMethod("EMAIL_ONLY"), null);
   assert.equal(recoveryPolicyFromMethod("__proto__"), null);
   assert.equal(recoveryPolicyFromMethod({ proofs: ["EMAIL"] }), null);
-  for (const method of ["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP", "RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"] as const) {
+  for (const method of allPairMethods) {
     assert.equal(recoveryMethodFromPolicy(recoveryPolicyFromMethod(method)!), method,
       "restoring a UI hint must map only a fixed independent proof policy");
   }
   assert.equal(recoveryMethodFromPolicy({ proofs: ["EMAIL"], adminReview: false }), null);
+});
+
+test("the checkbox selector derives only an exact pair and rejects one, three, duplicate, or unknown choices", () => {
+  assert.equal(recoveryMethodFromChoices(["EMAIL", "TOTP"]), "TOTP_EMAIL");
+  assert.equal(recoveryMethodFromChoices(["RECOVERY_CODE", "ADMIN_REVIEW"]), "RECOVERY_CODE_ADMIN");
+  for (const choices of [["EMAIL"], ["EMAIL", "TOTP", "PASSKEY"], ["EMAIL", "EMAIL"], ["EMAIL", "UNKNOWN"]]) {
+    assert.equal(recoveryMethodFromChoices(choices), null);
+  }
 });
