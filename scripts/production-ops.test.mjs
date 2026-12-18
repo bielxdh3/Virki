@@ -211,6 +211,24 @@ test("preflight reports a sanitized remote host-check category", async () => {
   assert.doesNotMatch(result.lines.join(" "), /private-value|must-not-be-returned/u);
 });
 
+test("preflight reports unsafe optional Google OIDC metadata without exposing values", async () => {
+  let remoteCalls = 0;
+  const result = await runProductionPreflight({
+    config,
+    sleep: async () => {},
+    execute: (command, args) => {
+      if (args[0] === "-G") return { status: 0, stdout: `user deploy\nhostname ${config.host}\nport ${config.port}\n` };
+      remoteCalls += 1;
+      return { status: 1, stdout: "VIRKI_PROBE_FAILURE=GOOGLE_OIDC_FILE_METADATA_INVALID\n", stderr: "secret=must-not-be-returned" };
+    },
+  });
+
+  assert.equal(result.status, 1);
+  assert.equal(remoteCalls, 1);
+  assert.deepEqual(result.lines, ["SSH preflight failed on probe 1; Remote production Google OIDC environment file has unsafe ownership or permissions."]);
+  assert.doesNotMatch(result.lines.join(" "), /secret|must-not-be-returned/u);
+});
+
 test("preflight treats inherited remote category names as unknown", async () => {
   const result = await runProductionPreflight({
     config,
@@ -323,6 +341,8 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.ok(serverScript.includes('assert_optional_google_oidc_env_link "$source_dir"'));
   assert.ok(serverScript.includes('ln -s "$root/.env.google-oidc" "$stage/.env.google-oidc"'));
   assert.ok(serverScript.includes(".env.google-oidc"));
+  assert.match(preflightScript, /google_env="\$root\/\.env\.google-oidc"/u);
+  assert.match(preflightScript, /GOOGLE_OIDC_FILE_METADATA_INVALID/u);
   assert.doesNotMatch(preflightScript, /for name in [^\n]*\.env\.google-oidc/u);
   assert.match(serverScript, /source_dir=\$release/u);
   assert.match(serverScript, /assert_active_source/u);
