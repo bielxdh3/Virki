@@ -1,0 +1,155 @@
+import { NextResponse } from "next/server";
+import {
+  exchangeGoogleAuthorizationCode,
+  GOOGLE_OIDC_ATTEMPT_COOKIE_NAME,
+  parseGoogleOidcAttemptCookie,
+  readGoogleOidcCredentials,
+  readGoogleOidcMetadata,
+  verifyGoogleIdToken
+} from "@virki/auth/google-oidc";
+import {
+  completeGoogleIdentityLink,
+  consumeGoogleOidcAttempt,
+  findGoogleFederatedLoginUserId
+} from "@virki/auth/google-federation";
+import { createAuditRequestMetadata, hashAuditIdentifier, writeAuditLog, writeAuditLogRequired } from "@virki/auth";
+import { startLoginCeremony, DEVICE_COOKIE_NAME } from "@virki/auth/security";
+import { createLoginResponseAfterRequiredAudit } from "../../../../../lib/login-audit";
+import { getSurface, getSurfaceBaseUrl } from "../../../../../lib/surface";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request) {
+  const surface = getSurface(request.headers);
+  if (surface !== "portal" && surface !== "local") return new NextResponse("Not found", { status: 404 });
+  const baseUrl = getSurfaceBaseUrl(request.headers, request.url);
+  if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } });
+
+  const callbackUrl = new URL(request.url);
+  const attemptCookie = readCookie(request.headers.get("cookie"), GOOGLE_OIDC_ATTEMPT_COOKIE_NAME);
+  const material = parseGoogleOidcAttemptCookie(attemptCookie);
+  const stateValues = callbackUrl.searchParams.getAll("state");
+  let attempt: Awaited<ReturnType<typeof consumeGoogleOidcAttempt>> | null = null;
+  let redirectUrl: URL;
+
+  try {
+    if (!material || stateValues.length !== 1 || stateValues[0] !== material.state) throw new Error("invalid-callback");
+    attempt = await consumeGoogleOidcAttempt(material);
+
+    const providerErrors = callbackUrl.searchParams.getAll("error");
+    const codes = callbackUrl.searchParams.getAll("code");
+    if (providerErrors.length > 1 || codes.length > 1 || (providerErrors.length && codes.length)) throw new Error("invalid-callback");
+    if (providerErrors.length === 1) throw new Error(providerErrors[0] === "access_denied" ? "cancelled" : "provider-error");
+    if (codes.length !== 1 || !codes[0]) throw new Error("invalid-callback");
+
+    const credentials = readGoogleOidcCredentials();
+    if (!credentials) throw new Error("provider-unavailable");
+    const metadata = await readGoogleOidcMetadata();
+    const redirectUri = new URL("/api/login/google/callback", baseUrl).href;
+    const { idToken } = await exchangeGoogleAuthorizationCode(credentials, metadata, {
+      code: codes[0], redirectUri, codeVerifier: material.codeVerifier
+    });
+    const identity = await verifyGoogleIdToken(idToken, credentials.clientId, material.nonce, metadata);
+
+    if (attempt.intent === "LINK") {
+      await completeGoogleIdentityLink({ attemptId: attempt.id, issuer: identity.issuer, subject: identity.subject });
+      redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
+      redirectUrl.searchParams.set("status", "google-linked");
+      return clearAttemptCookie(noStoreRedirect(redirectUrl));
+    }
+
+    const userId = await findGoogleFederatedLoginUserId(identity.issuer, identity.subject);
+    if (!userId) throw new Error("identity-not-linked");
+    const ceremony = await startLoginCeremony(
+      userId,
+      undefined,
+      "pt-BR",
+      new Date(),
+      true,
+      "USER",
+      request.headers.get("cf-connecting-ip")?.trim(),
+      "REGISTERED",
+      undefined,
+      () => new Date(),
+      "federated"
+    );
+    if (ceremony.kind !== "CEREMONY") throw new Error("fresh-factor-required");
+
+    const auditMetadata = createAuditRequestMetadata(request.headers, "portal-google-login");
+    const verifyUrl = new URL("/login/verify", baseUrl);
+    verifyUrl.searchParams.set("ceremony", ceremony.ceremonyId);
+    verifyUrl.searchParams.set("factor", ceremony.factor.toLowerCase());
+    if (attempt.returnTo) verifyUrl.searchParams.set("returnTo", attempt.returnTo);
+    if (attempt.reauth) verifyUrl.searchParams.set("reauth", "1");
+    const response = await createLoginResponseAfterRequiredAudit(
+      () => writeAuditLogRequired({
+        eventType: "AUTH_LOGIN_SUCCESS",
+        result: "INFO",
+        actorUserId: userId,
+        resource: "portal",
+        message: "Google identity verified; Virki second-factor verification is pending.",
+        metadata: { ...auditMetadata, provider: "google", ceremonyRef: hashAuditIdentifier(ceremony.ceremonyId) }
+      }),
+      () => {
+        const pending = noStoreRedirect(verifyUrl);
+        pending.cookies.set(DEVICE_COOKIE_NAME, ceremony.deviceToken, {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 180 * 24 * 60 * 60
+        });
+        return pending;
+      },
+      () => new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } })
+    );
+    return clearAttemptCookie(response);
+  } catch {
+    if (attempt?.intent === "LINK") {
+      redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
+      redirectUrl.searchParams.set("error", "google-link");
+    } else {
+      redirectUrl = new URL("/login", baseUrl);
+      redirectUrl.searchParams.set("error", "google-login");
+    }
+    if (attempt) {
+      try {
+        await writeAuditLog({
+          eventType: "AUTH_LOGIN_FAILURE",
+          result: "FAILURE",
+          actorUserId: attempt.intent === "LINK" ? attempt.userId ?? undefined : undefined,
+          resource: attempt.intent === "LINK" ? "identity.federated" : "portal",
+          message: "Google authentication could not be completed.",
+          metadata: { source: "google-oidc-callback", attemptRef: hashAuditIdentifier(attempt.id) }
+        });
+      } catch { /* Authentication failures remain generic when audit storage is unavailable. */ }
+    }
+    return clearAttemptCookie(noStoreRedirect(redirectUrl));
+  }
+}
+
+function noStoreRedirect(url: URL): NextResponse {
+  const response = NextResponse.redirect(url, { status: 303 });
+  response.headers.set("cache-control", "no-store");
+  return response;
+}
+
+function clearAttemptCookie(response: NextResponse): NextResponse {
+  response.cookies.set(GOOGLE_OIDC_ATTEMPT_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/api/login/google",
+    maxAge: 0
+  });
+  return response;
+}
+
+function readCookie(header: string | null, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const pair of header.split(";")) {
+    const separator = pair.indexOf("=");
+    if (separator >= 0 && pair.slice(0, separator).trim() === name) return pair.slice(separator + 1).trim();
+  }
+  return undefined;
+}

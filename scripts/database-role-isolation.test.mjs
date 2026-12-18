@@ -471,6 +471,15 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND NOT has_table_privilege('virki_hub', 'public."User"', 'DELETE')
       AND NOT has_table_privilege('virki_hub', 'public."User"', 'TRUNCATE')
       AND has_table_privilege('virki_hub', 'public."Session"', 'DELETE')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'INSERT')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'UPDATE')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'DELETE')
+      AND has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'INSERT')
+      AND NOT has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'UPDATE')
+      AND NOT has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'DELETE')
+      AND has_type_privilege('virki_hub', 'public."GoogleOidcAttemptIntent"', 'USAGE')
       AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'UPDATE')
       AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'DELETE')
       AND has_any_column_privilege('virki_hub', 'public."AuditLog"', 'INSERT')
@@ -490,6 +499,11 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'INSERT')
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'UPDATE')
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'DELETE')
+      AND has_column_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'expiresAt', 'SELECT')
+      AND has_table_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'DELETE')
+      AND NOT has_column_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'stateHash', 'SELECT')
+      AND NOT has_table_privilege('virki_issuer', 'public."FederatedIdentity"', 'SELECT')
+      AND NOT has_table_privilege('virki_issuer', 'public."FederatedIdentity"', 'DELETE')
       AND NOT has_table_privilege('virki_issuer', 'public."Session"', 'DELETE')
       AND NOT has_table_privilege('virki_issuer', 'public."User"', 'TRUNCATE')
       AND NOT has_table_privilege('virki_issuer', 'public."AuditLog"', 'SELECT')
@@ -571,6 +585,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     }
     runPsql(name, "virki_hub", hubPassword, `DELETE FROM public."Session" WHERE false;`, "verify Hub's required cleanup delete grant");
     runPsql(name, "virki_issuer", issuerPassword, `DELETE FROM public."OidcArtifact" WHERE false;`, "verify issuer's expiring OIDC artifact delete grant");
+    runPsql(name, "virki_issuer", issuerPassword, `DELETE FROM public."GoogleOidcAttempt" WHERE "expiresAt" <= CURRENT_TIMESTAMP AND false;`, "verify issuer's expired Google attempt cleanup grant");
     runPsql(name, "virki_session_cleanup", sessionCleanupPassword, `DELETE FROM public."Session" WHERE false; DELETE FROM public."LoginRateLimit" WHERE false;`, "verify session-cleanup's narrow delete grants");
 
     const publicConnect = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT NOT has_database_privilege('virki_connect_probe', current_database(), 'CONNECT') AND NOT has_table_privilege('virki_connect_probe', 'public."User"', 'TRUNCATE') AND NOT EXISTS (SELECT 1 FROM pg_database AS db_entry CROSS JOIN LATERAL aclexplode(COALESCE(db_entry.datacl, acldefault('d', db_entry.datdba))) AS privilege WHERE db_entry.datname = current_database() AND privilege.grantee = 0 AND privilege.privilege_type = 'CONNECT');`, "inspect public database connectivity");

@@ -250,6 +250,55 @@ test("an EMAIL-factor user keeps a remembered browser for 7 days", integrationOp
   assert.equal(remembered.kind, "SESSION");
 });
 
+test("Google primary login persists its method and waits for the USER email second factor", integrationOptions, async () => {
+  const user = await createTestUser({ label: "google-primary-email-factor" });
+  const now = new Date();
+  await assert.rejects(
+    startLoginCeremony(user.id, undefined, "pt-BR", now, false, "USER", undefined, "REGISTERED", undefined, () => now, "federated"),
+    SecurityMutationError,
+    "federated primary auth cannot use a remembered-browser bypass"
+  );
+  await assert.rejects(
+    startLoginCeremony(user.id, undefined, "pt-BR", now, true, "ADMIN", undefined, "REGISTERED", undefined, () => now, "federated"),
+    SecurityMutationError,
+    "federated primary auth is restricted to USER accounts"
+  );
+
+  const ceremony = ceremonyOf(await startLoginCeremony(
+    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now, "federated"
+  ));
+  assert.equal(ceremony.factor, "EMAIL");
+  assert.equal(await prisma.session.count({ where: { userId: user.id } }), 0, "Google identity alone must not create a Virki session");
+  const persisted = await prisma.deviceChallenge.findUniqueOrThrow({
+    where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony.ceremonyId) },
+    select: { primaryAuthenticationMethod: true, status: true, factorChoice: true }
+  });
+  assert.deepEqual(persisted, { primaryAuthenticationMethod: "federated", status: "PENDING", factorChoice: "EMAIL" });
+
+  const verified = await verifyLoginEmailCode(ceremony.ceremonyId, await latestLoginCode(user.email), ceremony.deviceToken, now, "USER");
+  assert.equal(verified.requiresTotp, false);
+  assert.ok(verified.session);
+  const session = await prisma.session.findUniqueOrThrow({ where: { id: verified.session!.id } });
+  assert.deepEqual(session.authenticationMethods, ["federated", "otp", "mfa"]);
+});
+
+test("Google primary login still completes a registered USER TOTP factor", integrationOptions, async () => {
+  const secret = createTotpSecret();
+  const user = await createTestUser({ totpSecret: secret, label: "google-primary-totp-factor" });
+  const now = new Date();
+  const ceremony = ceremonyOf(await startLoginCeremony(
+    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now, "federated"
+  ));
+  assert.equal(ceremony.factor, "TOTP");
+  const persisted = await prisma.deviceChallenge.findUniqueOrThrow({
+    where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony.ceremonyId) },
+    select: { primaryAuthenticationMethod: true, status: true, factorChoice: true }
+  });
+  assert.deepEqual(persisted, { primaryAuthenticationMethod: "federated", status: "VERIFIED", factorChoice: "TOTP" });
+  const session = await verifyLoginTotpCode(ceremony.ceremonyId, totpAt(secret, now), ceremony.deviceToken, now, "USER");
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
+});
+
 test("HTTP REGISTERED login preserves a password-only session for a remembered USER TOTP browser", integrationOptions, async () => {
   const user = await createTestUser({ totpSecret: createTotpSecret(), label: "registered-remembered-user" });
   const now = new Date();

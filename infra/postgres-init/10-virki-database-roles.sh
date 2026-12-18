@@ -235,7 +235,7 @@ BEGIN
         'AdministrativeRecoveryCode', 'AuditLog', 'DeviceChallenge', 'EmailDeliveryAttempt',
         'EmailOutboxMessage', 'LoginRateLimit', 'OidcArtifact', 'OidcPairwiseSubject', 'PasskeyChallenge',
         'PasskeyCredential', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailChange', 'RecoveryEmailRebind',
-        'SanitizedAuditReference', 'SecurityElevation', 'Session',
+        'SanitizedAuditReference', 'SecurityElevation', 'Session', 'FederatedIdentity', 'GoogleOidcAttempt',
         'TotpFactor', 'TrustedDevice', 'User', 'UserProjectGrant'
       )
       AND NOT EXISTS (
@@ -253,7 +253,7 @@ BEGIN
       AND type.typtype IN ('d', 'e', 'm', 'r')
       AND type.typname NOT IN (
         'AccountStatus', 'AdministrativeCredentialStatus', 'DeliveryAttemptStatus',
-        'DeviceChallengeStatus', 'EmailMessageKind', 'LoginChallengeFactor', 'OutboxMessageStatus',
+        'DeviceChallengeStatus', 'EmailMessageKind', 'GoogleOidcAttemptIntent', 'LoginChallengeFactor', 'OutboxMessageStatus',
         'RecoveryRequestPurpose', 'RecoveryRequestStatus', 'SecondFactorMethod', 'SecurityElevationStatus',
         'SecurityFactorStatus', 'TrustedDeviceStatus', 'UserRole'
       )
@@ -407,7 +407,7 @@ DECLARE
   table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
-    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',
+    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'GoogleOidcAttempt',
     'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',
     'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'
   ] LOOP
@@ -415,6 +415,7 @@ BEGIN
       EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_runtime', table_name);
     END IF;
   END LOOP;
+
 END
 $$;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO virki_runtime;
@@ -879,7 +880,7 @@ BEGIN
   END LOOP;
 
   FOREACH table_name IN ARRAY ARRAY[
-    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge',
+    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'GoogleOidcAttempt',
     'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',
     'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'
   ] LOOP
@@ -887,6 +888,11 @@ BEGIN
       EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_hub', table_name);
     END IF;
   END LOOP;
+
+  IF to_regclass('public."FederatedIdentity"') IS NOT NULL THEN
+    EXECUTE 'REVOKE UPDATE, DELETE ON TABLE public."FederatedIdentity" FROM virki_hub';
+    EXECUTE 'GRANT SELECT, INSERT ON TABLE public."FederatedIdentity" TO virki_hub';
+  END IF;
 
   IF to_regclass('public."SanitizedAuditReference"') IS NOT NULL THEN
     EXECUTE 'REVOKE INSERT, UPDATE, DELETE ON TABLE public."SanitizedAuditReference" FROM virki_hub';
@@ -917,12 +923,16 @@ BEGIN
 
   FOREACH table_name IN ARRAY ARRAY[
     'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'DeviceChallenge',
-    'AccountRecoveryRequest', 'RecoveryEmailRebind', 'TrustedDevice', 'SecurityElevation'
+    'AccountRecoveryRequest', 'RecoveryEmailRebind', 'TrustedDevice', 'SecurityElevation', 'GoogleOidcAttempt'
   ] LOOP
     IF to_regclass(format('public.%I', table_name)) IS NOT NULL THEN
       EXECUTE format('GRANT DELETE ON TABLE public.%I TO virki_issuer', table_name);
     END IF;
   END LOOP;
+
+  IF to_regclass('public."GoogleOidcAttempt"') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT ("expiresAt"), DELETE ON TABLE public."GoogleOidcAttempt" TO virki_issuer';
+  END IF;
 
   IF to_regclass('public."SecurityElevation"') IS NOT NULL THEN
     EXECUTE 'GRANT UPDATE ON TABLE public."SecurityElevation" TO virki_issuer';
