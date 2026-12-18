@@ -5,7 +5,8 @@ import { randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import React from "react";
 import { prisma } from "@virki/database";
-import { hashSessionToken, SESSION_COOKIE_NAME } from "./index";
+import { hashPassword, hashSessionToken, SESSION_COOKIE_NAME } from "./index";
+import { ELEVATION_PROTOCOL_VERSION } from "./administration";
 import { integrationOptions, createTestUser } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
 import { createSessionCsrfTokenFor } from "../../../apps/hub/src/lib/session-csrf";
@@ -31,6 +32,18 @@ async function invokeAdminAction(token: string, form: FormData): Promise<void> {
     () => workUnitAsyncStorage.run(store, () => revokeOtherSessionsAction(form)));
 }
 
+async function seedActiveAdminElevation(userId: string, sessionId: string): Promise<void> {
+  const credential = await prisma.administrativeCredential.create({
+    data: { userId, passwordHash: await hashPassword("admin-session-stepup-fixture"), status: "ACTIVE" },
+    select: { keyVersion: true }
+  });
+  await prisma.securityElevation.create({ data: {
+    userId, sessionId, requestKeyHash: randomBytes(32).toString("hex"), protocolVersion: ELEVATION_PROTOCOL_VERSION,
+    credentialKeyVersion: credential.keyVersion, scope: "ACCOUNT_STATE_CHANGE", challengeHash: "test-step-up",
+    status: "ACTIVE", manualUntilRevoked: false, expiresAt: new Date(Date.now() + 10 * 60_000), activatedAt: new Date()
+  } });
+}
+
 test("ADMIN bulk revoke denies an actor who expires during target-row UPDATE lock wait", integrationOptions, async () => {
   const oldHost = process.env.VIRKI_HUB_HOSTNAME;
   const oldAccess = process.env.CLOUDFLARE_ACCESS_JWT_REQUIRED;
@@ -43,6 +56,7 @@ test("ADMIN bulk revoke denies an actor who expires during target-row UPDATE loc
     const current = await prisma.session.create({
       data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) }
     });
+    await seedActiveAdminElevation(admin.id, current.id);
     const victim = await prisma.session.create({
       data: { userId: admin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), expiresAt: new Date(Date.now() + 60_000) }
     });
@@ -51,6 +65,9 @@ test("ADMIN bulk revoke denies an actor who expires during target-row UPDATE loc
     });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));
+    form.append("proofMethod", "ADMIN_PASSWORD");
+    form.append("proofMethod", "TOTP");
+    form.set("alreadyElevated", "true");
     // Prime Next.js request-context module imports before setting expiry.
     await import("../../../apps/hub/src/app/admin/security/actions");
     const expiry = new Date(Date.now() + 3_200);
@@ -99,8 +116,8 @@ test("ADMIN bulk revoke denies an actor who expires during target-row UPDATE loc
     }
     const result = await outcome;
     assert.equal(result.kind, "rejected", "the stale ADMIN action must reject, not return successfully");
-    assert.match(result.detail, /Administrative session revocation rejected\./u,
-      "the final in-transaction authorization guard must deny, not a Prisma timeout or unrelated error");
+    assert.match(result.detail, /Administrative security mutation rejected\./u,
+      "the fresh in-transaction authorization guard must deny the stale session");
     assert.doesNotMatch(result.detail, /NEXT_REDIRECT;[^;]*;\/admin\/security\?status=sessions/u,
       "an expired ADMIN must not complete a successful protected redirect");
     assert.equal((await prisma.session.findUniqueOrThrow({ where: { id: victim.id }, select: { revokedAt: true } })).revokedAt, null,
@@ -125,9 +142,13 @@ test("ADMIN bulk revoke rejects a session revoked by another transaction before 
     const admin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "admin-revoke-race" });
     const token = randomBytes(32).toString("base64url");
     const current = await prisma.session.create({ data: { userId: admin.id, tokenHash: hashSessionToken(token), authenticationMethods: ["pwd", "otp", "mfa"], expiresAt: new Date(Date.now() + 60_000) } });
+    await seedActiveAdminElevation(admin.id, current.id);
     const other = await prisma.session.create({ data: { userId: admin.id, tokenHash: hashSessionToken(randomBytes(32).toString("base64url")), expiresAt: new Date(Date.now() + 60_000) } });
     const form = new FormData();
     form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(token, "admin-security"));
+    form.append("proofMethod", "ADMIN_PASSWORD");
+    form.append("proofMethod", "TOTP");
+    form.set("alreadyElevated", "true");
     await import("../../../apps/hub/src/app/admin/security/actions");
     let ready!: () => void;
     let release!: () => void;

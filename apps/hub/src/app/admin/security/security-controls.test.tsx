@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import test from "node:test";
+
+async function loadSecurityControls() {
+  const module = await import("./security-fields");
+  const controls = module as unknown as Record<string, unknown>;
+  assert.equal(typeof controls.AdminSecurityTaskFields, "function", "the task panel must render fields for one selected task");
+  assert.equal(typeof controls.AdminSecurityProofSelection, "function", "the factor selector must be independently renderable");
+  return controls as unknown as {
+    AdminSecurityTaskFields: (props: { task: string; recoveryCount?: number }) => React.ReactNode;
+    AdminSecurityProofSelection: (props: { selectedMethods: string[] }) => React.ReactNode;
+  };
+}
+
+test("only the selected ADMIN security task renders its task-specific fields", async () => {
+  const controls = await loadSecurityControls();
+  const cases = [
+    { task: "access", required: /name="scope"/u, forbidden: /name="newPassword"|name="requestId"|name="passkeyAction"/u },
+    { task: "recovery", required: /name="requestId"/u, forbidden: /name="scope"|name="newPassword"|name="passkeyAction"/u },
+    { task: "credential", required: /name="newPassword"/u, forbidden: /name="scope"|name="requestId"|name="passkeyAction"/u },
+    { task: "passkeys", required: /name="passkeyAction"/u, forbidden: /name="scope"|name="newPassword"|name="requestId"/u },
+    { task: "sessions", required: /Sair dos outros aparelhos/u, forbidden: /name="scope"|name="newPassword"|name="requestId"|name="passkeyAction"/u }
+  ];
+
+  for (const item of cases) {
+    const markup = renderToStaticMarkup(React.createElement(controls.AdminSecurityTaskFields, { task: item.task, recoveryCount: 2 }));
+    assert.match(markup, item.required, `${item.task} must show its own fields`);
+    assert.doesNotMatch(markup, item.forbidden, `${item.task} must not render fields from another task`);
+  }
+});
+
+test("ADMIN factor inputs stay hidden until exactly two distinct methods are selected", async () => {
+  const controls = await loadSecurityControls();
+  for (const selectedMethods of [[], ["ADMIN_PASSWORD"], ["ADMIN_PASSWORD", "ADMIN_PASSWORD"]]) {
+    const markup = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, { selectedMethods }));
+    assert.match(markup, /de 2/u);
+    assert.doesNotMatch(markup, /name="administrativePassword"|name="totpCode"|name="emailCode"/u);
+  }
+
+  const completeSelection = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
+    selectedMethods: ["ADMIN_PASSWORD", "TOTP"]
+  }));
+  assert.match(completeSelection, /name="administrativePassword"/u);
+  assert.match(completeSelection, /name="totpCode"/u);
+  assert.doesNotMatch(completeSelection, /name="emailCode"/u);
+});

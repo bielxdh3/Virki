@@ -103,3 +103,18 @@ test("project connection update drafts keep oversized launch URLs non-empty and 
     && launchUrl.initializer.arguments[1]?.getText(sourceFile) === '"launchUrl"',
   "draft launchUrl must use the bounded raw value instead of turning an oversized value into an empty string");
 });
+
+test("account creation validates input before feedback and keeps the write behind the elevation guard", () => {
+  const action = functionNamed("createAccountAction");
+  const body = action.getText(sourceFile);
+  const validate = callsNamed(action, "validateAccountInvitationInput")[0];
+  const elevation = callsNamed(action, "hasActiveSecurityElevation")[0];
+  const create = callsNamed(action, "provisionInvitedUserAccount")[0];
+  assert.ok(validate && elevation && create, "account creation must validate, authorize, then provision");
+  assert.ok(validate.end < elevation.pos, "invalid input must be classified before the elevation check");
+  assert.ok(elevation.end < create.pos, "the account action must check for a current elevation before attempting the write");
+  assert.match(body, /classifyAccountCreationFailure\(error\)/u);
+  const invitationSource = readFileSync(new URL("../../../../../packages/auth/src/account-invitation.ts", import.meta.url), "utf8");
+  assert.match(invitationSource, /requireSecurityElevationInTransaction\(transaction, actor\.id, sessionId, "ACCOUNT_STATE_CHANGE"/u,
+    "the database transaction must keep the original security elevation guard");
+});

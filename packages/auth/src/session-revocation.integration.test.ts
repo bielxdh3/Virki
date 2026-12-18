@@ -10,6 +10,7 @@ import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { CSRF_FORM_FIELD_NAME } from "./csrf";
 import { createSessionCsrfTokenFor } from "../../../apps/hub/src/lib/session-csrf";
 import { createTotpSecret } from "./security";
+import { ELEVATION_PROTOCOL_VERSION } from "./administration";
 
 Object.assign(globalThis, { AsyncLocalStorage, React });
 after(() => prisma.$disconnect());
@@ -21,6 +22,18 @@ const expiry = () => new Date(Date.now() + 86_400_000);
 async function addSession(userId: string, token = randomBytes(32).toString("base64url"), authenticationMethods: string[] = []) {
   const session = await prisma.session.create({ data: { userId, tokenHash: auth.hashSessionToken(token), authenticationMethods, expiresAt: expiry() } });
   return { session, token };
+}
+
+async function seedAdminSessionElevation(userId: string, sessionId: string): Promise<void> {
+  const credential = await prisma.administrativeCredential.create({
+    data: { userId, passwordHash: await auth.hashPassword("admin-session-stepup-fixture"), status: "ACTIVE" },
+    select: { keyVersion: true }
+  });
+  await prisma.securityElevation.create({ data: {
+    userId, sessionId, requestKeyHash: randomBytes(32).toString("hex"), protocolVersion: ELEVATION_PROTOCOL_VERSION,
+    credentialKeyVersion: credential.keyVersion, scope: "ACCOUNT_STATE_CHANGE", challengeHash: "test-step-up",
+    status: "ACTIVE", manualUntilRevoked: false, expiresAt: expiry(), activatedAt: new Date()
+  } });
 }
 
 async function requestContext<T>(host: string, token: string, origin: string, operation: () => Promise<T>, pathname = "/account/security"): Promise<T> {
@@ -161,12 +174,16 @@ test("ADMIN revokeOtherSessionsAction preserves the current session, revokes onl
   const differentAdmin = await createTestUser({ role: "ADMIN", totpSecret: createTotpSecret(), label: "other-admin-bulk-regression" });
   const user = await createTestUser({ role: "USER", label: "user-bulk-regression" });
   const current = await addSession(admin.id, undefined, ["pwd", "otp", "mfa"]);
+  await seedAdminSessionElevation(admin.id, current.session.id);
   const otherFirst = await addSession(admin.id);
   const otherSecond = await addSession(admin.id);
   const differentAdminSession = await addSession(differentAdmin.id, undefined, ["pwd", "otp", "mfa"]);
   const userSession = await addSession(user.id);
   const form = new FormData();
   form.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(current.token, "admin-security"));
+  form.append("proofMethod", "ADMIN_PASSWORD");
+  form.append("proofMethod", "TOTP");
+  form.set("alreadyElevated", "true");
   const invoke = () => requestContext("hub.example.invalid", current.token, "https://hub.example.invalid", () => revokeOtherSessionsAction(form), "/admin/security");
   const expectSuccessfulRedirect = async () => assert.rejects(invoke(), (error: unknown) => {
     const digest = error && typeof error === "object" && "digest" in error ? String(error.digest) : "";
