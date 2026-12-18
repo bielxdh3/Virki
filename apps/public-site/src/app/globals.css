@@ -17,8 +17,13 @@ a { color: inherit; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .public-page { display: grid; min-height: 100vh; place-items: center; padding: 1.25rem; }
 .public-panel { width: min(100%, 600px); }
-.public-panel::before { content: ""; display: block; width: 64px; height: 64px; margin: 0 0 1rem; background: url("/virki-mark.svg") center / contain no-repeat; filter: brightness(0) invert(1); }
+.public-brand { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem; }
+.public-brand img { width: 113px; height: 44px; flex: 0 0 113px; }
+.public-brand .eyebrow { margin-bottom: 0; }
+.public-panel-logo { display: block; width: 64px; height: 64px; margin: 0 0 1rem; }
 .public-panel h1 { margin: 0 0 0.5rem; font-size: clamp(2rem, 7vw, 3.5rem); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.public-brand .sr-only { font-size: 1px; line-height: 1px; }
 .public-panel p:not(.eyebrow) { margin: 0 0 1.5rem; color: var(--muted); font-size: 1.1rem; }
 .eyebrow { margin: 0 0 0.5rem; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; }
 .button-primary { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; padding: 0.55rem 0.9rem; border: 1px solid var(--accent); border-radius: 0.35rem; color: #061b17; background: var(--accent); font-weight: 700; text-decoration: none; }

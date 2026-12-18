@@ -74,7 +74,7 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .auth-panel { width: min(100%, 420px); padding: clamp(1.2rem, 4vw, 2rem); border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); }
 .auth-panel::before { content: ""; display: block; width: 48px; height: 48px; margin: 0 0 1rem; background: url("/hub-mark.svg") center / contain no-repeat; }
 .portal-brand { display: flex; align-items: center; gap: 0.75rem; }
-.portal-brand > img { width: 42px; height: 42px; flex: 0 0 42px; }
+.portal-brand > img { width: 113px; height: 44px; flex: 0 0 113px; }
 .portal-brand h1 { margin-bottom: 0; }
 .login-screen { display: grid; min-height: 100vh; place-items: center; padding: 1.25rem; }
 .login-window { width: min(100%, 460px); padding: clamp(1.2rem, 4vw, 2rem); border: 1px solid var(--line); border-radius: 0.5rem; background: var(--surface); }

@@ -37,7 +37,7 @@ export default async function HomePage() {
       <a className="skip-link" href="#main-content">Ir para o conteúdo</a>
       <main className="admin-main" data-protected-page-content>
       <header className="page-header">
-        <div className="portal-brand"><img src="/hub-mark.svg" alt="" /><div><p className="eyebrow">Virki</p><h1>Projetos</h1></div></div>
+        <div className="portal-brand"><img src="/virki-escuro.svg" alt="Virki" width={113} height={44} /><h1>Projetos</h1></div>
         <div><a className="text-link" href="/account/security">Minha conta</a>
           <form action="/api/logout" method="post"><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><button type="submit">Sair</button></form>
         </div>
