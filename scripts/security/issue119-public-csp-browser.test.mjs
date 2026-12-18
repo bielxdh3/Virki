@@ -74,6 +74,22 @@ async function assertDocument(page, response, status, origin, stylesheets) {
   return nonce;
 }
 
+async function assertPublicBrandLayout(page) {
+  const panel = page.locator('main.public-page .public-panel');
+  const logos = panel.locator('img');
+  assert.equal(await logos.count(), 1, 'each public panel must show exactly one logo image');
+  const pseudoBackground = await panel.evaluate((element) => getComputedStyle(element, '::before').backgroundImage);
+  assert.equal(pseudoBackground, 'none', 'the public panel must not draw a second logo with a pseudo-element');
+
+  const panelBox = await panel.boundingBox();
+  const logoBox = await logos.boundingBox();
+  const viewport = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+  assert.ok(panelBox && logoBox, 'the panel and its logo must be visible');
+  assert.ok(Math.abs(logoBox.x - panelBox.x) < 1, 'the logo must align with the panel content');
+  assert.ok(logoBox.x + logoBox.width <= panelBox.x + panelBox.width + 1, 'the logo must fit inside the panel');
+  assert.ok(viewport.scrollWidth <= viewport.width, `the page must not overflow horizontally at ${viewport.width}px`);
+}
+
 test('public production 200/404 execute Next bootstrap, load CSS and preserve navigation under CSP', { timeout: 90000 }, async () => {
   const port = await reservePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -135,6 +151,17 @@ test('public production 200/404 execute Next bootstrap, load CSS and preserve na
         const response = await page.goto(origin + path, { waitUntil: 'networkidle' });
         nonces.push(await assertDocument(page, response, status, origin, stylesheets));
         assert.equal(await page.getByRole('heading', { level: 1 }).innerText(), heading);
+        if (path === '/') {
+          assert.equal(await page.getByRole('heading', { level: 1, name: 'Virki', exact: true }).count(), 1,
+            'the brand heading must remain available to assistive technology');
+        }
+        for (const colorScheme of ['light', 'dark']) {
+          for (const width of [375, 1280]) {
+            await page.emulateMedia({ colorScheme });
+            await page.setViewportSize({ width, height: 900 });
+            await assertPublicBrandLayout(page);
+          }
+        }
         const link = page.getByRole('link', { name: linkName, exact: true });
         assert.equal(await link.getAttribute('href'), href);
         assert.ok(await link.isVisible(), 'expected navigation link is not visible');
