@@ -4,6 +4,7 @@ import { recordSecurityDenial, recordSessionCsrfDenial } from "../../../lib/audi
 import { isNativeHubPerimeterEnabled } from "../../../lib/hub-perimeter";
 import { writePreauthDenialAudit } from "../../../lib/preauth-denial-audit";
 import { shouldBoundNativePasskeyDenial } from "../../../lib/native-passkey-denial";
+import { passkeyElevationResponse } from "./elevation-response";
 import { adminMfaReady } from "../../../lib/admin-mfa-state";
 import { isAdminMfaEnrollmentSession } from "../../../lib/admin-policy";
 import { requestHost, getSurface, sameOriginFailureReason } from "../../../lib/surface";
@@ -192,9 +193,7 @@ export async function POST(request: Request) {
         scope: property(body, "scope", 80) as ElevationScope | "ADMIN_SUPER_ELEVATION" | typeof ADMIN_CREDENTIAL_SETUP_SCOPE,
         duration: elevationDuration(body), locale: "pt-BR"
       });
-      const response = guardedJson(result.status === "email-sent"
-        ? { status: result.status, requestKey: result.requestKey }
-        : { status: result.status });
+      const response = guardedJson(passkeyElevationResponse(result));
       discardBrowserCookie(response);
       return response;
     }

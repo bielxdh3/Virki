@@ -40,6 +40,7 @@ export function AdminSecurityProofSelection({
   emailPending = false,
   proofComplete = false,
   setupMode = false,
+  proofLocked = false,
   onToggle
 }: {
   selectedMethods: string[];
@@ -47,6 +48,7 @@ export function AdminSecurityProofSelection({
   emailPending?: boolean;
   proofComplete?: boolean;
   setupMode?: boolean;
+  proofLocked?: boolean;
   onToggle?: (method: ProofMethod) => void;
 }) {
   const validPair = isPair(selectedMethods);
@@ -62,7 +64,7 @@ export function AdminSecurityProofSelection({
           type="button"
           key={method.id}
           aria-pressed={selected}
-          disabled={unavailable || (!selected && selectedCount >= 2)}
+          disabled={proofLocked || unavailable || (!selected && selectedCount >= 2)}
           onClick={() => onToggle?.(method.id)}
         >
           <strong>{method.title}</strong><span>{unavailable ? "Ainda não configurado" : method.hint}</span>
@@ -80,19 +82,20 @@ export function AdminSecurityProofSelection({
   </section>;
 }
 
-export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialReady, recoveryRequests = [] }: {
+export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialReady, recoveryRequests = [], continuationLocked = false }: {
   task: string;
   recoveryCount?: number;
   credentialReady?: boolean;
   recoveryRequests?: RecoveryRequest[];
+  continuationLocked?: boolean;
 }) {
   if (task === "access") return <div className="form-stack admin-security-task-fields">
-    <label>O que você vai fazer<select name="scope" defaultValue="ACCOUNT_STATE_CHANGE" required>{ELEVATION_SCOPES.map((scope) => <option value={scope} key={scope}>{scopeLabels[scope]}</option>)}</select></label>
-    <label>Por quanto tempo<select name="duration" defaultValue="60"><option value="15">15 minutos</option><option value="60">1 hora</option><option value="240">4 horas</option><option value="1440">24 horas</option><option value="manual">Até encerrar manualmente</option></select></label>
-    <label className="admin-security-confirm"><input type="checkbox" name="manualConfirmed" value="true" /> Confirmo acesso até encerrar manualmente</label>
+    <label>O que você vai fazer<select name="scope" defaultValue="ACCOUNT_STATE_CHANGE" required disabled={continuationLocked}>{ELEVATION_SCOPES.map((scope) => <option value={scope} key={scope}>{scopeLabels[scope]}</option>)}</select></label>
+    <label>Por quanto tempo<select name="duration" defaultValue="60" disabled={continuationLocked}><option value="15">15 minutos</option><option value="60">1 hora</option><option value="240">4 horas</option><option value="1440">24 horas</option><option value="manual">Até encerrar manualmente</option></select></label>
+    <label className="admin-security-confirm"><input type="checkbox" name="manualConfirmed" value="true" disabled={continuationLocked} /> Confirmo acesso até encerrar manualmente</label>
   </div>;
   if (task === "recovery") return <div className="form-stack admin-security-task-fields">
-    <label>Pedido para aprovar<select name="requestId" required defaultValue="">{recoveryRequests.length === 0 ? <option value="" disabled>Nenhum pedido pendente ({recoveryCount})</option> : <><option value="" disabled>Escolha um pedido</option>{recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <option value={request.id} key={request.id}>{request.user.displayName || request.user.emailNormalized} · {request.user.emailNormalized}</option>)}</>}</select></label>
+    <label>Pedido para aprovar<select name="requestId" required defaultValue="" disabled={continuationLocked}>{recoveryRequests.length === 0 ? <option value="" disabled>Nenhum pedido pendente ({recoveryCount})</option> : <><option value="" disabled>Escolha um pedido</option>{recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <option value={request.id} key={request.id}>{request.user.displayName || request.user.emailNormalized} · {request.user.emailNormalized}</option>)}</>}</select></label>
     {recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <article className="list-row" key={request.id}><div className="row-main"><strong>{request.user.displayName || request.user.emailNormalized}</strong><span>{request.user.role === "ADMIN" ? "Administrador" : "Usuário"} · {request.user.emailNormalized} · expira {formatDateTime(request.expiresAt)}</span><RecoveryReviewDetails request={request} /></div></article>)}
   </div>;
   if (task === "credential") return <div className="form-stack admin-security-task-fields">

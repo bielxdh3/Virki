@@ -14,6 +14,12 @@ import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 type ActiveElevation = { id: string; scope: string; manualUntilRevoked: boolean; expiresAt: Date | string };
 type PasskeyRow = { id: string; name: string; createdAt: string; lastUsedAt: string | null; backupEligible: boolean; backupState: boolean };
 
+function retainContinuation(result: AdminSecurityTaskState, fallbackRequestKey?: string): AdminSecurityTaskState {
+  if (result.status === "complete") return result;
+  const requestKey = result.requestKey ?? fallbackRequestKey;
+  return requestKey ? { ...result, requestKey } : result;
+}
+
 const taskChoices: Array<{ id: AdminTask; title: (recoveryCount: number, credentialReady: boolean) => string; hint: string }> = [
   { id: "access", title: () => "Liberar acesso", hint: "Para mudanças importantes, por tempo limitado" },
   { id: "recovery", title: (count) => `Aprovar recuperação (${count})`, hint: "Alguém perdeu o acesso" },
@@ -48,6 +54,7 @@ export function AdminSecurityWorkspace({
   const [task, setTask] = useState<AdminTask>("access");
   const [selectedMethods, setSelectedMethods] = useState<ProofMethod[]>([]);
   const [result, setResult] = useState<AdminSecurityTaskState>({ status: "idle" });
+  const [continuationValues, setContinuationValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
   const accessReleased = active.length > 0;
@@ -59,6 +66,7 @@ export function AdminSecurityWorkspace({
   ] : [];
 
   function toggleMethod(method: ProofMethod) {
+    if (pending || result.requestKey) return;
     setResult({ status: "idle" });
     setSelectedMethods((current) => current.includes(method)
       ? current.filter((item) => item !== method)
@@ -84,11 +92,17 @@ export function AdminSecurityWorkspace({
     setPending(true);
     setResult({ status: "idle" });
     const formData = new FormData(event.currentTarget);
+    const continuation = result.requestKey;
+    const submittedTaskFields = {
+      scope: String(formData.get("scope") ?? ""),
+      duration: String(formData.get("duration") ?? ""),
+      manualConfirmed: formData.get("manualConfirmed") === "true" ? "true" : "false",
+      requestId: String(formData.get("requestId") ?? "")
+    };
     formData.set("task", task);
     formData.delete("proofMethod");
     for (const method of selectedMethods) formData.append("proofMethod", method);
     try {
-      const continuation = result.requestKey;
       if (selectedMethods.includes("PASSKEY") && !continuation) {
         let scope = "ACCOUNT_STATE_CHANGE";
         if (task === "access") scope = String(formData.get("scope") || "ACCOUNT_STATE_CHANGE");
@@ -106,39 +120,46 @@ export function AdminSecurityWorkspace({
         const assertion = await startAuthentication({ optionsJSON: ceremony.options });
         const finished = await postPasskey("admin-security-verify", { ...factorPayload, response: assertion });
         if (finished.status === "email-sent" || finished.status === "setup-ready") {
+          if (!finished.requestKey) throw new Error("Passkey continuation is missing.");
           setResult({ status: finished.status, requestKey: finished.requestKey });
+          setContinuationValues(submittedTaskFields);
           return;
         }
         if (task === "passkeys") {
           setPasskeysUnlocked(true);
           setResult({ status: "complete" });
+          setContinuationValues({});
           return;
         }
         formData.set("alreadyElevated", "true");
         const completed = await executeAdminSecurityTaskAction({ status: "idle" }, formData);
-        setResult(completed);
+        const next = retainContinuation(completed, continuation);
+        setResult(next);
+        setContinuationValues(next.requestKey ? submittedTaskFields : {});
         if (completed.status === "complete") window.location.reload();
         return;
       }
 
       if (continuation) formData.set("requestKey", continuation);
       const completed = await executeAdminSecurityTaskAction(result, formData);
-      setResult(completed);
+      const next = retainContinuation(completed, continuation);
+      setResult(next);
+      setContinuationValues(next.requestKey ? submittedTaskFields : {});
       if (completed.status === "complete") {
         if (task === "passkeys") setPasskeysUnlocked(true);
         else window.location.reload();
       }
     } catch {
-      setResult({ status: "error" });
+      setResult({ status: "error", ...(continuation ? { requestKey: continuation } : {}) });
+      setContinuationValues(continuation ? submittedTaskFields : {});
     } finally {
       setPending(false);
     }
   }
 
   const credentialSetup = task === "credential" && !credentialReady;
-  const emailPending = result.status === "email-sent";
-  const hasEmailCode = emailPending && selectedMethods.includes("EMAIL");
-  const primaryLabel = pending ? "Aguarde…" : emailPending ? "Confirmar código e continuar" : "Confirmar ação";
+  const hasEmailCode = Boolean(result.requestKey && selectedMethods.includes("EMAIL") && result.status !== "complete");
+  const primaryLabel = pending ? "Aguarde…" : hasEmailCode ? "Confirmar código e continuar" : "Confirmar ação";
   const selectedTask = taskChoices.find((choice) => choice.id === task)!;
 
   return <section className="admin-security-workspace" aria-label="Tarefas de segurança do administrador">
@@ -150,7 +171,7 @@ export function AdminSecurityWorkspace({
           className={`admin-security-task-button${choice.id === task ? " is-selected" : ""}`}
           aria-pressed={choice.id === task}
           disabled={pending}
-          onClick={() => { setTask(choice.id); setSelectedMethods([]); setResult({ status: "idle" }); setPasskeysUnlocked(false); }}
+          onClick={() => { setTask(choice.id); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
         ><strong>{choice.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
       </div>
       <p className="admin-security-status" aria-live="polite">
@@ -165,7 +186,13 @@ export function AdminSecurityWorkspace({
       <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
-        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} />
+        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey)} />
+        {result.requestKey && task === "access" && <>
+          <input type="hidden" name="scope" value={continuationValues.scope || "ACCOUNT_STATE_CHANGE"} />
+          <input type="hidden" name="duration" value={continuationValues.duration || "60"} />
+          <input type="hidden" name="manualConfirmed" value={continuationValues.manualConfirmed || "false"} />
+        </>}
+        {result.requestKey && task === "recovery" && <input type="hidden" name="requestId" value={continuationValues.requestId || ""} />}
         {!emailVerified && <p className="form-error" role="alert">Confirme o e-mail da conta antes de liberar ações de segurança do administrador.</p>}
         {!passkeysUnlocked && <AdminSecurityProofSelection
           selectedMethods={selectedMethods}
@@ -173,6 +200,7 @@ export function AdminSecurityWorkspace({
           emailPending={hasEmailCode}
           proofComplete={Boolean(result.requestKey) && !hasEmailCode}
           setupMode={credentialSetup}
+          proofLocked={pending || Boolean(result.requestKey)}
           onToggle={toggleMethod}
         />}
         {task === "passkeys" && passkeysUnlocked && <PasskeyManager
@@ -184,7 +212,7 @@ export function AdminSecurityWorkspace({
         {result.status === "error" && <p className="form-error" role="alert">Não foi possível concluir. Confira os dados e escolha dois meios válidos.</p>}
         {result.status === "password-reuse" && <p className="form-error" role="alert">Use uma senha administrativa diferente da senha da conta.</p>}
         {result.status === "password-mismatch" && <p className="form-error" role="alert">As duas senhas precisam ser iguais.</p>}
-        {result.status === "email-sent" && !hasEmailCode && <p className="form-success" role="status">Um código de confirmação foi enviado ao e-mail verificado.</p>}
+        {result.status === "email-sent" && <p className="form-success" role="status">Um código de confirmação foi enviado ao e-mail verificado.</p>}
         {result.status === "setup-ready" && <p className="form-success" role="status">Os dois meios foram confirmados. Defina sua senha administrativa.</p>}
       </form>
       {task === "access" && active.length > 0 && <section className="admin-security-active"><h3>Acessos liberados nesta sessão</h3>{active.map((item) => <article className="list-row" key={item.id}><div className="row-main"><strong>{item.scope === SUPER_ELEVATION_SCOPE ? "Acesso administrativo completo" : scopeLabels[item.scope as ElevationScope] ?? "Acesso de segurança"}</strong><span>{item.manualUntilRevoked ? "Até encerrar" : `Expira ${formatDateTime(item.expiresAt)}`}</span></div><form action={revokeElevationAction}><input type="hidden" name="csrfToken" value={csrf} /><input type="hidden" name="requestId" value={item.id} /><button className="button-secondary" type="submit">Encerrar</button></form></article>)}</section>}

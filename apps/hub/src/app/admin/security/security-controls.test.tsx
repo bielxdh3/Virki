@@ -9,8 +9,8 @@ async function loadSecurityControls() {
   assert.equal(typeof controls.AdminSecurityTaskFields, "function", "the task panel must render fields for one selected task");
   assert.equal(typeof controls.AdminSecurityProofSelection, "function", "the factor selector must be independently renderable");
   return controls as unknown as {
-    AdminSecurityTaskFields: (props: { task: string; recoveryCount?: number }) => React.ReactNode;
-    AdminSecurityProofSelection: (props: { selectedMethods: string[] }) => React.ReactNode;
+    AdminSecurityTaskFields: (props: { task: string; recoveryCount?: number; continuationLocked?: boolean }) => React.ReactNode;
+    AdminSecurityProofSelection: (props: { selectedMethods: string[]; emailPending?: boolean; proofLocked?: boolean }) => React.ReactNode;
   };
 }
 
@@ -45,4 +45,27 @@ test("ADMIN factor inputs stay hidden until exactly two distinct methods are sel
   assert.match(completeSelection, /name="administrativePassword"/u);
   assert.match(completeSelection, /name="totpCode"/u);
   assert.doesNotMatch(completeSelection, /name="emailCode"/u);
+});
+
+test("pending proof keeps the email code retryable and locks the selected factors", async () => {
+  const controls = await loadSecurityControls();
+  const markup = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
+    selectedMethods: ["ADMIN_PASSWORD", "EMAIL"], emailPending: true, proofLocked: true
+  }));
+  assert.match(markup, /name="emailCode"/u);
+  assert.match(markup, /aria-pressed="true" disabled=""/u);
+});
+
+test("pending proof disables task selectors whose original values are bound to the ceremony", async () => {
+  const controls = await loadSecurityControls();
+  const access = renderToStaticMarkup(React.createElement(controls.AdminSecurityTaskFields, {
+    task: "access", continuationLocked: true
+  }));
+  const recovery = renderToStaticMarkup(React.createElement(controls.AdminSecurityTaskFields, {
+    task: "recovery", continuationLocked: true, recoveryCount: 1
+  }));
+  assert.match(access, /name="scope"[^>]*disabled=""/u);
+  assert.match(access, /name="duration"[^>]*disabled=""/u);
+  assert.match(access, /disabled="" name="manualConfirmed"/u);
+  assert.match(recovery, /name="requestId"[^>]*disabled=""/u);
 });
