@@ -298,10 +298,11 @@ test("database privilege transition guide documents the dedicated email-worker r
   assert.match(guide, /VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER/u);
   assert.match(guide, /VIRKI_GENERATE_EMAIL_WORKER_SCRAM=operator-approved node scripts\/staging-email-worker-scram\.mjs/u);
   for (const table of [
-    "AdministrativeRecoveryCode", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
-    "ProjectConnection", "RecoveryCode", "Session"
+    "AccountRecoveryRequest", "AdministrativeRecoveryCode", "DeviceChallenge", "GoogleOidcAttempt",
+    "LoginRateLimit", "OidcArtifact", "PasskeyChallenge", "ProjectConnection", "RecoveryCode",
+    "RecoveryEmailRebind", "SecurityElevation", "Session", "TrustedDevice"
   ]) assert.match(guide, new RegExp(`\\b${table}\\b`, "u"));
-  assert.match(guide, /runtime[\s\S]{0,120}DELETE[\s\S]{0,160}seven/u);
+  assert.match(guide, /runtime[\s\S]{0,120}DELETE[\s\S]{0,160}explicit table allowlist/u);
   assert.doesNotMatch(guide.split("## Initialization and legacy volumes")[0], /email worker `DATABASE_URL` for `virki_runtime`/u);
 });
 
