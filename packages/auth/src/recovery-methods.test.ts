@@ -585,7 +585,10 @@ test("administrator queue accepts one proven factor only when reviewer is still 
   const pending = { recoveryProofs: ["PASSKEY", "TOTP"], recoveryAdminReview: false, emailVerifiedAt: null, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: null };
   assert.equal(recoveryReviewReady(pending), false);
   assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["PASSKEY"], recoveryAdminReview: true }), true);
-  assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["EMAIL"], recoveryAdminReview: true }), false);
+  assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["EMAIL"], recoveryAdminReview: true }), false,
+    "unverified email must not enter the independent ADMIN queue");
+  assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["EMAIL"], recoveryAdminReview: true, emailVerifiedAt: at }), true);
+  assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: true, recoveryCodeVerifiedAt: at }), true);
 });
 
 test("verified old mailbox alone cannot veto independent recovery; approved rivals remain protected", async (context) => {
