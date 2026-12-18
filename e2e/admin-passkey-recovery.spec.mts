@@ -8,6 +8,7 @@ import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { recoveryChoiceLocator, selectRecoveryMethod } from "./recovery-methods.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety guard is intentionally a JavaScript module.
@@ -215,9 +216,10 @@ async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, d
 async function startPasskeyAdminRecovery(page: Page, email: string) {
   await page.goto(`${hub}/recover`);
   await expect(page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-  await expect(page.locator('input[name="method"][value="PASSKEY_ADMIN"]')).toBeVisible();
+  await expect(recoveryChoiceLocator(page, "PASSKEY")).toBeVisible();
+  await expect(recoveryChoiceLocator(page, "ADMIN_REVIEW")).toBeVisible();
   await page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-  await page.locator('input[name="method"][value="PASSKEY_ADMIN"]').check();
+  await selectRecoveryMethod(page, "PASSKEY_ADMIN");
   const post = page.waitForResponse(response => new URL(response.url()).pathname === "/recover" &&
     response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
   await page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
@@ -297,7 +299,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await target.context.clearCookies(); // Recovery is unauthenticated but Hub Access still required.
     await target.page.goto(`${hub}/recover`);
     await target.page.getByLabel("E-mail da conta", { exact: true }).fill(owner.email);
-    await target.page.locator('input[name="method"][value="PASSKEY_ADMIN"]').check();
+    await selectRecoveryMethod(target.page, "PASSKEY_ADMIN");
     await target.page.locator('form input[name="csrfToken"]').first().evaluate(input => {
       (input as HTMLInputElement).value = "invalid-test-only-csrf";
     });

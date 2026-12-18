@@ -7,6 +7,7 @@ import { decryptEmailPayload } from "@virki/auth/email";
 import { hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
+import { selectRecoveryMethod } from "./recovery-methods.mts";
 
 // @ts-expect-error The shared safety helper is JavaScript without a declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
@@ -63,7 +64,7 @@ test("NATIVE HUB: unauthenticated login/recovery reachable but admin data denied
     // An unknown identity gets the non-enumerating synthetic flow without
     // creating an actual account recovery in the disposable PostgreSQL.
     await page.getByLabel("E-mail da conta", { exact: true }).fill(`${randomUUID()}@unknown.e2e.invalid`);
-    await page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(page, "TOTP_EMAIL");
     const recoveryPost = page.waitForResponse((response) => new URL(response.url()).origin === hubUrl &&
       new URL(response.url()).pathname === "/recover" && response.request().method() === "POST" &&
       Boolean(response.request().headers()["next-action"]));
