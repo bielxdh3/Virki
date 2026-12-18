@@ -298,6 +298,9 @@ test("project grant locks ProjectConnection before User to match OIDC token issu
 
 test("ADMIN server actions and passkey mutations keep a late authorization fence", () => {
   const source = readFileSync(new URL("../../../apps/hub/src/app/admin/actions.ts", import.meta.url), "utf8");
+  const securityActions = readFileSync(new URL("../../../apps/hub/src/app/admin/security/actions.ts", import.meta.url), "utf8");
+  assert.match(securityActions, /assertSecurityElevationCurrentAfterWrite\(transaction,\s*userId,\s*sessionId,\s*"ACCOUNT_STATE_CHANGE",\s*undefined,\s*null,\s*proofId\)/u,
+    "session revocation must recheck the exact still-active proof, not treat it as revoked by this write");
   const actions = [
     "setAccountStateAction", "createProjectConnectionAction",
     "updateProjectConnectionAction", "rotateProjectClientSecretAction",

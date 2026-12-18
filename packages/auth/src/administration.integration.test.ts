@@ -30,6 +30,11 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 const NORMAL_PASSWORD = "integration-normal-login-1";
 const ADMIN_PASSWORD = "integration-admin-separate-1";
+
+function boundAdminEmailChallengeHash(code: string, scope: string): string {
+  const binding = JSON.stringify(["admin-elevation-proof-v2", scope, ["ADMIN_PASSWORD", "EMAIL"]]);
+  return hashSecurityCode(`${code}:${binding}`);
+}
 const LOCALE = "pt-BR" as const;
 
 async function setupAdmin(options: { adminPassword?: string; credential?: boolean; accountStatus?: "ACTIVE" | "BLOCKED"; totpSecret?: string } = {}) {
@@ -181,7 +186,7 @@ test("ADMIN proof and elevation-start quotas count both valid and failed operati
       protocolVersion: ELEVATION_PROTOCOL_VERSION,
       credentialKeyVersion: credential.keyVersion,
       scope: "PROJECT_ACCESS_CHANGE",
-      challengeHash: hashSecurityCode(code),
+      challengeHash: boundAdminEmailChallengeHash(code, "PROJECT_ACCESS_CHANGE"),
       status: "PENDING",
       manualUntilRevoked: false,
       expiresAt: new Date(now.getTime() + 60 * MINUTE),
@@ -210,7 +215,7 @@ test("ADMIN proof and elevation-start quotas count both valid and failed operati
       protocolVersion: ELEVATION_PROTOCOL_VERSION,
       credentialKeyVersion: 1,
       scope: "PROJECT_ACCESS_CHANGE",
-      challengeHash: hashSecurityCode(failedProofCode),
+      challengeHash: boundAdminEmailChallengeHash(failedProofCode, "PROJECT_ACCESS_CHANGE"),
       status: "PENDING",
       manualUntilRevoked: false,
       expiresAt: new Date(now.getTime() + 60 * MINUTE),
