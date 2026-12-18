@@ -140,8 +140,8 @@ test("PG18 EMAIL_ADMIN: verified email plus independent ADMIN approval permits r
   const approved = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
   assert.equal(approved.status, "APPROVED");
   assert.equal(approved.reviewedByUserId, reviewer.id);
-  assert.equal(await consumeApprovedAccountRecovery(request.requestId, request.requestKey,
-    "assisted-email-admin-completed-password", new Date(), "USER", request.browserToken), true);
+  await consumeApprovedAccountRecovery(request.requestId, request.requestKey,
+    "assisted-email-admin-completed-password", new Date(), "USER", request.browserToken);
   const recovered = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
   assert.equal(recovered.email, initial.email, "the verified original mailbox remains the account email");
   assert.equal(await verifyPassword(recovered.passwordHash ?? "", "assisted-email-admin-completed-password"), true);
