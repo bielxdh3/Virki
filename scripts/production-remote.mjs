@@ -5,6 +5,7 @@ import {
   inspectProductionSource,
   normalizeRevision,
   ProductionRevisionError,
+  processExitCodeForCommandStatus,
   runCommand,
 } from "./lib/production-revision.mjs";
 import { verifyExactShaCi } from "./lib/production-ci.mjs";
@@ -13,6 +14,7 @@ import { readProductionConfig, isValidProductionConfig } from "./lib/production-
 
 const repositoryRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const serverScript = readFileSync(new URL("./production-server.sh", import.meta.url), "utf8");
+const preparedRecoveryRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
 const allowedCommands = new Set([
   "start",
   "stage",
@@ -28,19 +30,31 @@ const allowedCommands = new Set([
   "health",
   "logs",
   "backup-verify",
+  "backup-verify-prepared",
   "migration-status",
   "audit-recent",
   "audit-cleanup",
   "sessions-cleanup",
   "config",
+  "rehearse-prepared",
+  "recover-prepared",
+  "maintenance-off-prepared",
 ]);
+
+const revisionTargetCommands = new Set(["rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]);
+const requiredRevisionCommands = new Set(["health", "rehearse-prepared", "recover-prepared", "maintenance-off-prepared", "backup-verify-prepared"]);
 
 export function parseRemoteProductionCommand(args) {
   if (args.length === 3 && args[0] === "health" && args[1] === "--expected") {
     normalizeRevision(args[2]);
     return "health";
   }
-  if (args.length !== 1 || !allowedCommands.has(args[0])) {
+  if (args.length === 3 && revisionTargetCommands.has(args[0]) && args[1] === "--revision") {
+    if (!/^[0-9a-f]{40}$/u.test(args[2])) throw new ProductionRevisionError("REVISION_INVALID");
+    if (args[2] !== preparedRecoveryRevision) throw new ProductionRevisionError("REVISION_INVALID");
+    return args[0];
+  }
+  if (args.length !== 1 || !allowedCommands.has(args[0]) || requiredRevisionCommands.has(args[0])) {
     throw new ProductionRevisionError("ARGUMENT_INVALID");
   }
   return args[0];
@@ -93,23 +107,28 @@ export function runRemoteProductionCommand(
 
   let source;
   try {
-    source = inspectSource({ repositoryRoot, execute, ...(args.length === 3 ? { expectedRevision: normalizeRevision(args[2]) } : {}) });
+    source = inspectSource({
+      repositoryRoot,
+      execute,
+      ...(command === "health" ? { expectedRevision: normalizeRevision(args[2]) } : {}),
+    });
   } catch (error) {
     return { status: 1, lines: [error instanceof ProductionRevisionError ? error.message : "Production source state could not be verified."] };
   }
   const ci = verifyCi({ revision: source.revision, execute, repositoryRoot });
   if (!ci.ok) return { status: 1, lines: ci.lines };
+  const targetRevision = args[1] === "--revision" ? args[2] : source.revision;
 
   const preflightResult = preflight({ execute, config });
   if (preflightResult instanceof Promise) {
-    return preflightResult.then((result) => finishRemoteCommand(command, source.revision, result, execute, config));
+    return preflightResult.then((result) => finishRemoteCommand(command, targetRevision, result, execute, config));
   }
-  return finishRemoteCommand(command, source.revision, preflightResult, execute, config);
+  return finishRemoteCommand(command, targetRevision, preflightResult, execute, config);
 }
 
-function finishRemoteCommand(command, revision, preflightResult, execute, config) {
+function finishRemoteCommand(command, targetRevision, preflightResult, execute, config) {
   if (preflightResult.status !== 0) return preflightResult;
-  const result = runRemoteAction(command, revision, execute, config);
+  const result = runRemoteAction(command, targetRevision, execute, config);
   return {
     status: result.status,
     lines: [...preflightResult.lines, ...result.lines],
@@ -128,7 +147,7 @@ if (isMainModule()) {
         if (result.status === 0) console.log(line);
         else console.error(line);
       }
-      process.exitCode = result.status;
+      process.exitCode = processExitCodeForCommandStatus(result.status);
     })
     .catch((error) => {
       const message =

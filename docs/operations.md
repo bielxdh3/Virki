@@ -59,6 +59,8 @@ The deploy command creates a `git archive` from that exact commit with Git repla
 
 ## Useful commands
 
+`health:prod` requires the full 40-character SHA of the approved deployment. Set `APPROVED_REVISION` to that SHA before using the command.
+
 | Command | Purpose |
 |---|---|
 | `npm run preflight:prod` | Verify the native Linux target, stable SSH identity, pre-provisioned marker, remote private-file metadata, Docker/Compose, disk, `flock`, and report the deManage container-name count. |
@@ -75,7 +77,7 @@ The deploy command creates a `git archive` from that exact commit with Git repla
 | `npm run status:prod` | Show container status. |
 | `npm run revision:prod` | Verify application image revision labels. |
 | `npm run status:ports` | Verify application ports bind only to loopback. |
-| `npm run health:prod` | Check public and Hub health, portal OIDC discovery, and mode-specific ADMIN boundary: `access` rejects invalid Access JWT; `native` serves login but redirects anonymous ADMIN to Virki login. |
+| `npm run health:prod -- "$APPROVED_REVISION"` | Check public and Hub health, portal OIDC discovery, and mode-specific ADMIN boundary at the full approved revision SHA: `access` rejects invalid Access JWT; `native` serves login but redirects anonymous ADMIN to Virki login. |
 | `npm run logs:prod` | Return only sanitized log-line availability; log contents are withheld. |
 | `node scripts/production-remote.mjs start-tunnel` | Start the Cloudflare Tunnel connector after the routed applications are healthy. |
 | `node scripts/production-remote.mjs maintenance-on` | Stop public, Hub, OIDC, worker, and Tunnel services while leaving PostgreSQL and its persistent volume available. |
@@ -95,6 +97,43 @@ After the restore and migration checks pass, deployment applies the same committ
 After the verified restore passes migration-history, schema, identity, recovery-outbox, status, and cleanup checks, the live step may repeat the exact transition-to-baseline reconciliation while maintenance is active and the verified backup is still protected. Routine deploys do not rewrite migration history. **Before the first live migration or database-role change**, the remote runner persists and syncs `.virki-migration-integrity-guard` with the exact revision, verified backup name and SHA-256, **immutable original pre-migration backup name/SHA-256**, ADMIN/USER count baseline, and recovery-outbox snapshot digest. The original dump and its **own backup filesystem directory** are synced before publishing backup verification. Only successful live migration-status, schema/role checks, and matching post-migration invariants promote its state from `PREPARED` to `VERIFIED`. `maintenance-on` stops and verifies the Tunnel and all application writers **before** persisting the maintenance marker or invalidating backup evidence. `maintenance-off` rejects pending, corrupt, symlinked, mismatched or unverified checkpoints; `start`, `restart`, `start-tunnel`, `install-source` and repeat deployments cannot bypass a surviving checkpoint. After verified application health, the maintenance marker is cleared and synced **before** clearing the stronger guard and finally starting the public Tunnel; an interrupted transition must fail closed.
 
 A plain `maintenance-on` still invalidates any previously verified backup when maintenance first begins. Repeating `maintenance-on` while already in maintenance preserves the current backup verification, but `maintenance-off` **always** requires a recent verified backup even when no migration occurred. For a lengthy maintenance window after a **VERIFIED** migration, `backup-verify` stops routed writers, checks the original pre-migration backup SHA-256 and current data invariants, restores/validates a **new** disposable backup, and atomically rebinds the checkpoint to the newly verified backup; the immutable original backup identity is retained and required for every subsequent renewal. An interrupted renewal is repeatable only while this original backup and current data invariants still match. If the process crashes after deleting the maintenance marker but before deleting the stronger VERIFIED guard, the next `maintenance-on`, `maintenance-off` or `backup-verify` safely stops routed services, rechecks the original backup and live invariants, and idempotently restores the maintenance marker; it never treats this as permission to open the public Tunnel. A **PREPARED**/failed migration cannot renew its checkpoint or use `maintenance-off`. If a migration or invariant fails, **do not** remove the guard or maintenance marker, retry a deploy, or rely on schema-current alone. The guard intentionally has no automatic reset: operators must investigate in an isolated restored PostgreSQL environment, preserve the exact original backup, and obtain independently reviewed restoration/reconciliation evidence before any specifically authorized recovery implementation. Until then the release is **NO-GO**, routed services remain stopped, and production data is preserved. The scripts never call `prisma db push`, delete persistent volumes, or alter Cloudflare configuration.
+
+### Owner-authorized recovery of a stopped deploy with a PREPARED checkpoint
+
+Use this only after the merged recovery tool has green exact-SHA CI and its normal production preflight succeeds. The tool SHA checked by CI is independent of the accepted staged release SHA: set the latter to the full lowercase SHA in the approved incident record. The remote runner verifies that staged release against the source markers and the PREPARED checkpoint, then uses its migration files. Recovery does not replace source markers, activate a release, or require a normal deploy.
+
+From the trusted operator checkout on `main`, set the accepted staged revision and rehearse first:
+
+```sh
+RECOVERY_RELEASE_SHA='<accepted-staged-release-sha>'
+node scripts/production-remote.mjs rehearse-prepared --revision "$RECOVERY_RELEASE_SHA"
+```
+
+Review the rehearsal result. It restores the original pre-migration backup into a disposable internal-network database, replays committed migrations and role setup there, and compares the result with the existing install, including account and recovery-outbox invariants, migration history, row counts, and schema. It requires maintenance mode and stopped application writers and Tunnel. A pending or partial production migration, mismatched schema, role contract, checkpoint, or backup identity fails closed.
+
+Only after the owner separately authorizes recovery, run:
+
+```sh
+node scripts/production-remote.mjs recover-prepared --revision "$RECOVERY_RELEASE_SHA"
+```
+
+This repeats the rehearsal, reconciles the database roles, verifies account and outbox invariants and role contracts again, refreshes the verified-backup marker for the backup just proved, and promotes the matching checkpoint to `VERIFIED`. It never applies production migrations, changes the source marker or `current` link, clears the guard or maintenance marker, or starts services. A failure before promotion leaves `PREPARED` and can be safely retried. If interruption happens after the atomic promotion, rerunning the command checks the `VERIFIED` state without making changes. The original backup is retained.
+
+If owner authorization is delayed until that `VERIFIED` proof is older than 24 hours, keep maintenance active and renew it with the pinned recovery action before resuming:
+
+```sh
+node scripts/production-remote.mjs backup-verify-prepared --revision "$RECOVERY_RELEASE_SHA"
+```
+
+This action accepts only the fixed staged release, requires the matching `VERIFIED` checkpoint and active maintenance, stops and verifies all routed services, rechecks the original pre-migration backup and data invariants, then binds a fresh disposable-backup proof while retaining the immutable original identity. It does not accept a `PREPARED` checkpoint or start services.
+
+Service resume is a separate owner-authorized action after recovery has returned `VERIFIED`:
+
+```sh
+node scripts/production-remote.mjs maintenance-off-prepared --revision "$RECOVERY_RELEASE_SHA"
+```
+
+This runs the verified-resume checks through the incident-pinned action for that accepted staged release. It starts the application services for health checks while keeping the public Tunnel stopped, writes a durable pinned Tunnel-pending marker, clears maintenance, and starts the Tunnel while the `VERIFIED` guard remains. A running connector alone does not confirm the public handoff: the script gives `cloudflared tunnel --metrics 127.0.0.1:20241 ready` up to 60 seconds overall to confirm an active connection to Cloudflare, with each readiness probe limited to the time remaining in that deadline. The metrics and readiness endpoint bind only to the connector's loopback interface. The guard and retry marker are removed only after that connection is confirmed. If the Tunnel does not connect in time, the command fails, exit cleanup stops the Tunnel and application services, and the pending marker, any remaining `VERIFIED` guard, and original backup remain available. Rerun this same dedicated command: after the pinned migration-status, schema and role checks, it recreates the application services with the Tunnel still stopped before checking their revisions, ports, worker readiness and health. It then waits for the Tunnel connection again. This retry also works when maintenance and the `VERIFIED` guard have already been removed, as long as the pending marker remains; only this pinned command can use it to recheck the active release and protected contracts before retrying the Tunnel. The ordinary `start-tunnel` action remains blocked while that marker exists. If recovery remains `PREPARED` or any state is uncertain, stop and keep maintenance active. Recovery regression coverage is run with `node --test scripts/production-prepared-recovery.test.mjs scripts/production-remote.test.mjs scripts/production-ops.test.mjs`.
 
 For a **local, opt-in PostgreSQL 18** adversarial migration-guard regression (not a production recovery tool), run on Linux or WSL with an owned, non-root PostgreSQL 18 user-space binary installation: `VIRKI_V01_PG_BIN_DIR=/absolute/path/to/postgresql/18/bin LD_LIBRARY_PATH=/absolute/path/to/required/pg/libs npm run test:production:migration:pg18`. The test creates its own mode-0700 cluster and private Unix socket, applies all ten committed migrations, executes the real `apply_production_migrations` and `resume_services` functions against four independently corrupted database fields, validates an independent `pg_dump`/`pg_restore`, and removes its own resources. Only Docker orchestration and remote health calls are simulated: no production host, Docker daemon, network listener, or external database is touched. The opt-in command **fails** if PostgreSQL 18 is unavailable. Ordinary unit tests report a **named skip** when the required physical lab is missing; hosted CI cannot claim this physical coverage without provisioning PostgreSQL 18 and explicitly running the opt-in command.
 

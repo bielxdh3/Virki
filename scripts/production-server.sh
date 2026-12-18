@@ -9,17 +9,42 @@ archive_hash=${4:-}
 archive_id=${5:-}
 image_hash=${6:-}
 image_id=${7:-}
+deploy_diagnostics_enabled=false
+deploy_diagnostic_phase=deploy_setup
+deploy_migrator_log_path=
+deploy_tunnel_stop_result=not_attempted
+if [[ "$action" == deploy ]]; then deploy_diagnostics_enabled=true; fi
+
+report_deploy_diagnostic() {
+  [[ "$deploy_diagnostics_enabled" == true ]] || return 0
+  local status=$1
+  [[ "$status" =~ ^[1-9][0-9]{0,2}$ ]] && ((status <= 255)) || status=1
+  case "$deploy_diagnostic_phase" in
+    deploy_setup|compose_config|maintenance|backup|prepared_checkpoint|postgres_restart|postgres_readiness|database_role_transition|migration_history|migrator|migration_status|schema_verification|role_reconciliation|role_contract|invariant_verification|verified_checkpoint|service_resume) ;;
+    *) deploy_diagnostic_phase=deploy_setup ;;
+  esac
+  printf 'VIRKI_DEPLOY_DIAGNOSTIC phase=%s primary_status=%s\n' "$deploy_diagnostic_phase" "$status" >&2
+}
 
 fail() {
-  printf '%s\n' "$1" >&2
-  exit 1
+  local status=$?
+  local message=$1
+  if (($# > 1)); then status=$2; fi
+  [[ "$status" =~ ^[1-9][0-9]{0,2}$ ]] && ((status <= 255)) || status=1
+  printf '%s\n' "$message" >&2
+  report_deploy_diagnostic "$status"
+  exit "$status"
 }
 
 [[ "$root" =~ ^/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$ ]] || fail 'Production root is invalid.'
 [[ "$root" != '/' && ! "$root" =~ (^|/)\.\.?(/|$) ]] || fail 'Production root is invalid.'
 
-allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify migration-status audit-recent audit-cleanup sessions-cleanup config '
+allowed_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue deploy stage first-admin-bootstrap start restart start-tunnel stop maintenance-on maintenance-off status ports revision health logs backup-verify backup-verify-prepared migration-status audit-recent audit-cleanup sessions-cleanup config rehearse-prepared recover-prepared maintenance-off-prepared '
 [[ "$allowed_actions" == *" $action "* ]] || fail 'Production action is not allowed.'
+if [[ "$action" == deploy ]]; then
+  trap 'report_deploy_diagnostic "$?"' ERR
+  printf 'VIRKI_REMOTE_DEPLOY_STARTED=1\n'
+fi
 
 if [[ "$action" == cleanup-deploy-staging ]]; then
   archive_id=$archive_hash
@@ -47,6 +72,9 @@ readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly recovery_path="$root/.virki-first-install-recovery"
 readonly maintenance_path="$root/.virki-maintenance"
+readonly prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
+maintenance_transition_started=false
+deploy_resume_confirmed=false
 readonly first_install_path="$root/.virki-first-install"
 readonly first_install_volume='virki-prod_virki_postgres_data'
 # Exceptional one-time bridge for the proven October 2026 no-ADMIN install.
@@ -57,10 +85,12 @@ readonly migration_directory='packages/database/prisma/migrations'
 readonly transition_migration_name='20260922090000_total_identity_security_rebaseline'
 readonly migration_status_args=(--profile migration run --rm --no-deps migrate npm run prisma:migrate:status --workspace @virki/database)
 readonly application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)
+# One-time prepared recovery is authorized only for this verified incident target.
+readonly prepared_recovery_revision='3ff3b82dae97d3f34724e4fecff36db873e9c4db'
 # Staging cannot drain queued OTPs until an independent operator has approved
 # the SMTP relay, recipients, quota, and worker-specific database credentials.
 readonly staging_application_services=(public-site hub oidc-issuer session-cleanup)
-readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup '
+readonly state_changing_actions=' install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify backup-verify-prepared audit-cleanup sessions-cleanup rehearse-prepared recover-prepared maintenance-off-prepared '
 readonly -a legacy_transition_migrations=(
   20260624190000_initial_schema
   20260624203000_add_login_rate_limit
@@ -284,6 +314,25 @@ compose_with_override() {
   args+=(-f "$override")
   docker compose "${args[@]}" "$@"
 }
+
+prepared_tunnel_compose_override() {
+  printf '%s\n' \
+    'services:' \
+    '  cloudflared:' \
+    '    command: ["tunnel", "--metrics", "127.0.0.1:20241", "--no-autoupdate", "run"]'
+}
+
+start_prepared_tunnel() (
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" &&
+    "$source_dir" == "$release_dir/$prepared_recovery_revision" ]] ||
+    fail 'Prepared Tunnel start is restricted to the pinned accepted release.'
+  local override
+  override=$(mktemp "$temp_dir/.prepared-tunnel-compose.XXXXXXXX") || fail 'Prepared Tunnel Compose override could not be created.'
+  trap 'rm -f -- "$override"' EXIT
+  chmod 600 -- "$override" || fail 'Prepared Tunnel Compose override permissions could not be set.'
+  prepared_tunnel_compose_override > "$override" || fail 'Prepared Tunnel Compose override could not be written.'
+  compose_with_override "$override" up --detach cloudflared
+)
 
 assert_revisions() {
   local service container observed
@@ -544,21 +593,86 @@ wait_for_virki_postgres() {
 }
 
 verify_first_install_role_contract() {
-  local container=${1:-} role_attributes privileges timestamp_policy oidc_lock_policy sql
+  local container=${1:-} allow_legacy_prepared_oidc_locks=${2:-false}
+  local role_attributes privileges timestamp_policy oidc_lock_policy sql
+  [[ "$allow_legacy_prepared_oidc_locks" == true || "$allow_legacy_prepared_oidc_locks" == false ]] ||
+    fail 'Prepared recovery OIDC compatibility option is invalid.'
+  if [[ "$allow_legacy_prepared_oidc_locks" == true && "$revision" != "$prepared_recovery_revision" ]]; then
+    fail 'Legacy OIDC row-lock absence is allowed only for the pinned prepared release.'
+  fi
   local audit_retention_days
   audit_retention_days=$(configured_audit_retention_days)
   sql="SELECT CASE WHEN count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) THEN 'valid' ELSE 'invalid' END FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')"
   role_attributes=$(if [[ -n "$container" ]]; then clone_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$role_attributes" == valid ]] || fail 'Fresh Virki database role attributes do not match the least-privilege contract.'
-  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"User\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"RecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"AdministrativeRecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"PasskeyChallenge\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"ProjectConnection\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"Session\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"LoginRateLimit\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"OidcArtifact\"', 'DELETE') AND NOT EXISTS (SELECT 1 FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p', 'v', 'm', 'f') AND relation.relname NOT IN ('AdministrativeRecoveryCode', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'Session') AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')) AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"User\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"RecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"AdministrativeRecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"PasskeyChallenge\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"ProjectConnection\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"Session\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"LoginRateLimit\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"OidcArtifact\"', 'DELETE') AND NOT EXISTS (SELECT 1 FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p', 'v', 'm', 'f') AND relation.relname NOT IN ('AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice') AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')) AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
   privileges=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$privileges" == valid ]] || fail 'Fresh Virki database grants do not match the least-privilege contract.'
   sql="SELECT CASE WHEN has_column_privilege('virki_runtime', 'public.\"AuditLog\"', 'createdAt', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.\"AuditLog\"'::regclass AND tgname = 'virki_audit_log_created_at_guard' AND NOT tgisinternal AND tgenabled = 'O' AND tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND NOT routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] FROM pg_proc AS routine WHERE routine.oid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND NOT has_function_privilege('virki_runtime', 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE')) THEN 'valid' ELSE 'invalid' END"
   timestamp_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$timestamp_policy" == valid ]] || fail 'AuditLog timestamps are not enforced by the database-owned insert trigger.'
-  sql="SELECT CASE WHEN has_schema_privilege('virki_issuer', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND has_function_privilege('virki_issuer', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND (has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') OR has_function_privilege(runtime_test.oid, 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE'))) AND NOT has_function_privilege('virki_hub', 'virki_security.lock_oidc_interaction_connection(text)', 'EXECUTE') AND NOT has_function_privilege('virki_session_cleanup', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_function_privilege('virki_audit_maintenance', 'virki_security.lock_oidc_authorization(text,text)', 'EXECUTE') AND NOT has_table_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"ProjectConnection\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"UserProjectGrant\"', 'UPDATE') AND NOT has_table_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND NOT has_any_column_privilege('virki_issuer', 'public.\"User\"', 'UPDATE') AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_interaction_connection(text)'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.lock_oidc_authorization(text,text)'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  sql=$(cat <<'SQL'
+SELECT CASE
+  WHEN to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NULL
+    AND to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NULL
+  THEN 'legacy-absent'
+  WHEN to_regprocedure('virki_security.lock_oidc_interaction_connection(text)') IS NULL
+    OR to_regprocedure('virki_security.lock_oidc_authorization(text, text)') IS NULL
+  THEN 'invalid'
+  WHEN has_schema_privilege('virki_issuer', 'virki_security', 'USAGE')
+    AND NOT has_schema_privilege('virki_issuer', 'virki_security', 'CREATE')
+    AND has_function_privilege('virki_issuer', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND has_function_privilege('virki_issuer', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_issuer', 'virki_security.delete_expired_audit_logs()', 'EXECUTE')
+    AND NOT has_function_privilege('virki_runtime', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_runtime', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_roles AS runtime_test
+      WHERE runtime_test.rolname = 'virki_runtime_test'
+        AND (
+          has_function_privilege(runtime_test.oid, to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+          OR has_function_privilege(runtime_test.oid, to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+        )
+    )
+    AND NOT has_function_privilege('virki_hub', to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_session_cleanup', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_function_privilege('virki_audit_maintenance', to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid, 'EXECUTE')
+    AND NOT has_table_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."ProjectConnection"', 'UPDATE')
+    AND NOT has_table_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."UserProjectGrant"', 'UPDATE')
+    AND NOT has_table_privilege('virki_issuer', 'public."User"', 'UPDATE')
+    AND NOT has_any_column_privilege('virki_issuer', 'public."User"', 'UPDATE')
+    AND (
+      SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator'
+        AND routine.prosecdef
+        AND routine.proconfig = ARRAY['search_path=pg_catalog']
+        AND pg_get_function_result(routine.oid) = 'TABLE(connection_id text)'
+      FROM pg_proc AS routine
+      WHERE routine.oid = to_regprocedure('virki_security.lock_oidc_interaction_connection(text)')::oid
+    )
+    AND (
+      SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator'
+        AND routine.prosecdef
+        AND routine.proconfig = ARRAY['search_path=pg_catalog']
+        AND pg_get_function_result(routine.oid) = 'TABLE(grant_id text, redirect_uris jsonb)'
+      FROM pg_proc AS routine
+      WHERE routine.oid = to_regprocedure('virki_security.lock_oidc_authorization(text, text)')::oid
+    )
+  THEN 'valid'
+  ELSE 'invalid'
+END
+SQL
+)
   oidc_lock_policy=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
-  [[ "$oidc_lock_policy" == valid ]] || fail 'OIDC issuer row-lock functions do not match the restricted least-privilege contract.'
+  case "$oidc_lock_policy" in
+    valid) ;;
+    legacy-absent)
+      [[ "$allow_legacy_prepared_oidc_locks" == true ]] ||
+        fail 'OIDC issuer row-lock functions are missing outside the pinned prepared release.'
+      ;;
+    *) fail 'OIDC issuer row-lock functions do not match the restricted least-privilege contract.' ;;
+  esac
 }
 
 configured_audit_retention_days() {
@@ -1724,27 +1838,38 @@ assert_backup_encryption_ready() {
 }
 
 assert_backup_verified() {
-  [[ -f "$verification_path" && ! -L "$verification_path" && "$(stat -c '%a' -- "$verification_path")" == 600 && "$(stat -c '%u' -- "$verification_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
-  local marked_revision backup_name backup_hash verified_at backup_path actual_hash verified_epoch now_epoch
-  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$verification_path")
+  assert_backup_marker_integrity "$verification_path"
+  local verified_at verified_epoch now_epoch
   verified_at=$(awk -F= '$1 == "verified_at" { print substr($0, index($0, "=") + 1) }' "$verification_path")
-  [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
-  backup_path="$backup_dir/$backup_name"
-  [[ -f "$backup_path" && ! -L "$backup_path" && "$(stat -c '%a' -- "$backup_path")" == 600 && "$(stat -c '%u' -- "$backup_path")" == "$(id -u)" ]] || fail 'Verified production backup file is missing or unsafe.'
-  actual_hash=$(sha256sum -- "$backup_path" | awk '{print $1}')
-  [[ "$actual_hash" == "$backup_hash" ]] || fail 'Verified production backup changed after restore validation.'
   verified_epoch=$(date -u -d "$verified_at" +%s 2>/dev/null) || fail 'Verified backup timestamp is invalid.'
   now_epoch=$(date -u +%s)
   ((now_epoch - verified_epoch <= 86400 && verified_epoch <= now_epoch + 300)) || fail 'Verified backup is stale.'
 }
 
+assert_backup_marker_integrity() {
+  local marker_file_path=$1 marked_revision backup_name backup_hash backup_path actual_hash
+  [[ -f "$marker_file_path" && ! -L "$marker_file_path" && "$(stat -c '%a' -- "$marker_file_path")" == 600 && "$(stat -c '%u' -- "$marker_file_path")" == "$(id -u)" ]] || fail 'Verified production backup marker is missing or unsafe.'
+  marked_revision=$(awk -F= '$1 == "revision" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
+  backup_name=$(awk -F= '$1 == "backup_name" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
+  backup_hash=$(awk -F= '$1 == "backup_sha256" { print substr($0, index($0, "=") + 1) }' "$marker_file_path")
+  [[ "$marked_revision" == "$revision" && "$backup_name" =~ ^virki-[0-9]{8}-[0-9]{6}-[a-f0-9]{6}\.dump\.enc$ && "$backup_hash" =~ ^[a-f0-9]{64}$ ]] || fail 'Verified backup marker does not match this source revision.'
+  backup_path="$backup_dir/$backup_name"
+  [[ -f "$backup_path" && ! -L "$backup_path" && "$(stat -c '%a' -- "$backup_path")" == 600 && "$(stat -c '%u' -- "$backup_path")" == "$(id -u)" ]] || fail 'Verified production backup file is missing or unsafe.'
+  actual_hash=$(sha256sum -- "$backup_path" | awk '{print $1}')
+  [[ "$actual_hash" == "$backup_hash" ]] || fail 'Verified production backup changed after restore validation.'
+}
+
 # The checkpoint is durable BEFORE the migration changes DB state. Failure,
 # interruption or a changed backup leaves services unavailable until explicit
 # independent recovery; maintenance-off is never a reconciliation procedure.
+assert_prepared_resume_pending_absent() {
+  [[ ! -e "$prepared_resume_pending_path" && ! -L "$prepared_resume_pending_path" ]] ||
+    fail 'A pinned prepared Tunnel resume is pending; use maintenance-off-prepared to retry it.'
+}
+
 assert_migration_guard_absent() {
   [[ ! -e "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Migration integrity checkpoint exists: recovery review is required before migration or service start.'
+  assert_prepared_resume_pending_absent
 }
 
 read_migration_guard() {
@@ -1872,6 +1997,28 @@ rebind_verified_migration_guard() {
   mv -f -- "$checkpoint_tmp" "$migration_guard_path" || fail 'Renewed checkpoint could not be committed.'
   sync -f -- "$migration_guard_path" && sync -f -- "$root" || fail 'Renewed checkpoint durability could not be verified.'
   assert_migration_guard_verified
+}
+
+renew_prepared_backup_proof() {
+  [[ "$action" == backup-verify-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Prepared backup renewal requires the pinned accepted release.'
+  verify_revision
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+  fi
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared backup renewal requires active maintenance.'
+  read_migration_guard
+  [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+    "$migration_guard_revision" == "$revision" ]] || fail 'Only the pinned VERIFIED checkpoint can renew its backup proof.'
+  trap 'stop_routed_services' EXIT
+  compose stop cloudflared >/dev/null || fail 'Could not stop Tunnel before prepared backup renewal.'
+  compose stop "${application_services[@]}" >/dev/null || fail 'Could not stop writers before prepared backup renewal.'
+  assert_prepared_recovery_services_stopped
+  assert_migration_guard_renewable
+  create_verified_backup
+  rebind_verified_migration_guard
+  trap - EXIT
+  printf 'Pinned prepared backup proof renewed; the original pre-migration backup remains authenticated.\n'
 }
 
 # This bridge accepts only the one exact, previously recovered install that
@@ -2009,6 +2156,263 @@ verify_first_install_recovery_backups() {
   fi
 }
 
+# One-time, owner-authorized recovery for the exact accepted stopped release
+# and original backup above. The staged release must match the checkpoint
+# before any production role change; this is not a generic PREPARED bypass.
+assert_prepared_recovery_services_stopped() {
+  local states container_service container_state extra service
+  # --all is required because the default status filter omits paused/restarting containers.
+  states=$(compose ps --all --format '{{.Service}}|{{.State}}') || fail 'Production service states could not be inspected.'
+  [[ -n "$states" ]] || return 0
+  while IFS='|' read -r container_service container_state extra; do
+    [[ -n "$container_service" && -n "$container_state" && -z "$extra" ]] ||
+      fail 'Production service states could not be verified.'
+    for service in cloudflared "${application_services[@]}"; do
+      [[ "$container_service" == "$service" ]] || continue
+      case "$container_state" in
+        created|exited) ;;
+        *) fail 'The Tunnel and every application service must be stopped for recovery.' ;;
+      esac
+      break
+    done
+  done <<< "$states"
+}
+
+assert_prepared_recovery_target() {
+  read_migration_guard
+  [[ "$migration_guard_phase" == PREPARED ]] || fail 'Prepared recovery applies only to a PREPARED checkpoint.'
+  [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared recovery revision does not match the pinned accepted release.'
+  [[ "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
+    fail 'PREPARED checkpoint revision does not match the pinned accepted release.'
+  [[ "$migration_guard_backup_name" == "$migration_guard_origin_name" &&
+    "$migration_guard_backup_hash" == "$migration_guard_origin_hash" ]] ||
+    fail 'PREPARED checkpoint backup identity does not match the pinned original.'
+  assert_original_migration_backup
+  assert_backup_marker_integrity "$verification_path"
+  grep -Fxq "backup_name=$migration_guard_backup_name" "$verification_path" &&
+    grep -Fxq "backup_sha256=$migration_guard_backup_hash" "$verification_path" ||
+    fail 'Verified backup identity does not match the PREPARED checkpoint.'
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery requires maintenance mode.'
+  assert_prepared_recovery_services_stopped
+}
+
+assert_prepared_recovery_verified() {
+  read_migration_guard
+  [[ "$revision" == "$prepared_recovery_revision" && "$migration_guard_phase" == VERIFIED &&
+    "$migration_guard_revision" == "$prepared_recovery_revision" && "$migration_guard_revision" == "$revision" ]] ||
+    fail 'Prepared recovery checkpoint is not VERIFIED for the accepted release.'
+  [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'
+  assert_prepared_recovery_services_stopped
+  # The current proof may be renewed; assert_migration_guard_verified still authenticates the immutable original.
+  assert_migration_guard_verified
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  verify_first_install_role_contract '' true
+  verify_email_worker_role_contract
+}
+
+assert_prepared_resume_pending() {
+  local pending_size pending_contents expected_pending legacy_pending expected_size legacy_size
+  [[ "$revision" == "$prepared_recovery_revision" && -f "$prepared_resume_pending_path" &&
+    ! -L "$prepared_resume_pending_path" && "$(stat -c '%a' -- "$prepared_resume_pending_path")" == 600 &&
+    "$(stat -c '%u' -- "$prepared_resume_pending_path")" == "$(id -u)" ]] ||
+    fail 'Pinned prepared Tunnel retry marker is missing or unsafe.'
+  pending_size=$(wc -c < "$prepared_resume_pending_path")
+  pending_contents=$(cat -- "$prepared_resume_pending_path")
+  expected_pending="phase=VALIDATED"$'\n'"revision=$prepared_recovery_revision"
+  legacy_pending="revision=$prepared_recovery_revision"
+  expected_size=$((${#expected_pending} + 1))
+  legacy_size=$((${#legacy_pending} + 1))
+  [[ ( "$pending_size" -eq "$expected_size" && "$pending_contents" == "$expected_pending" ) ||
+    ( "$pending_size" -eq "$legacy_size" && "$pending_contents" == "$legacy_pending" ) ]] ||
+    fail 'Pinned prepared Tunnel retry marker is missing or unsafe.'
+}
+
+write_prepared_resume_pending() {
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Only the pinned prepared resume can write its Tunnel retry marker.'
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+    return 0
+  fi
+  local pending_tmp="$prepared_resume_pending_path.tmp.$$"
+  [[ ! -e "$pending_tmp" && ! -L "$pending_tmp" ]] || fail 'Prepared Tunnel retry marker temp path is occupied.'
+  printf 'phase=VALIDATED\nrevision=%s\n' "$prepared_recovery_revision" > "$pending_tmp" || fail 'Prepared Tunnel retry marker could not be written.'
+  chmod 600 -- "$pending_tmp" || fail 'Prepared Tunnel retry marker permissions could not be set.'
+  if ! mv --no-clobber -- "$pending_tmp" "$prepared_resume_pending_path" || [[ -e "$pending_tmp" ]]; then
+    rm -f -- "$pending_tmp"
+    fail 'Prepared Tunnel retry marker could not be committed.'
+  fi
+  sync -f -- "$prepared_resume_pending_path" && sync -f -- "$root" || fail 'Prepared Tunnel retry marker durability could not be confirmed.'
+  assert_prepared_resume_pending
+}
+
+clear_prepared_resume_pending() {
+  assert_prepared_resume_pending
+  rm -- "$prepared_resume_pending_path" || fail 'Prepared Tunnel retry marker could not be cleared.'
+  sync -f -- "$root" || fail 'Prepared Tunnel retry marker removal durability could not be confirmed.'
+}
+
+resume_prepared_tunnel_after_interruption() {
+  local guard_present=false
+  [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+    fail 'Prepared Tunnel retry requires the pinned accepted release.'
+  [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]] ||
+    fail 'Prepared Tunnel retry requires maintenance to be cleared.'
+  assert_prepared_resume_pending
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Prepared Tunnel retry requires the pinned VERIFIED checkpoint.'
+    # VALIDATED records that protected checks passed before public traffic resumed.
+    assert_original_migration_backup
+    guard_present=true
+  fi
+  assert_active_source
+  install_action_exit_trap
+  compose stop cloudflared >/dev/null || fail 'Could not stop Tunnel before prepared retry checks.'
+  assert_tunnel_stopped
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  verify_first_install_role_contract '' true
+  verify_email_worker_role_contract
+  # Failure cleanup stops the application services too; restore them behind the closed Tunnel before runtime checks.
+  compose up --detach --force-recreate "${application_services[@]}" >/dev/null || fail 'Could not restore application services before prepared Tunnel retry checks.'
+  assert_tunnel_stopped
+  assert_revisions
+  assert_loopback_ports
+  assert_production_mail_worker_ready
+  assert_health
+  start_prepared_tunnel >/dev/null || fail 'Pinned Cloudflare Tunnel retry failed.'
+  assert_tunnel_connected
+  if [[ "$guard_present" == true ]]; then
+    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
+    sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
+  fi
+  trap - EXIT
+  clear_prepared_resume_pending
+  assert_no_maintenance
+  printf 'Pinned Cloudflare Tunnel retry was confirmed.\n'
+}
+
+# Row counts of every table, contents of the account, session, factor and mail
+# tables the migrations must not change, and the applied migration names.
+recovery_fingerprint_sql() {
+  cat <<'SQL'
+SELECT 'count:' || relation.relname || '=' || (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', relation.relname), false, true, '')))[1]::text
+  FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+  WHERE namespace.nspname = 'public' AND relation.relkind = 'r' AND relation.relname <> '_prisma_migrations'
+SQL
+  local table
+  for table in User Session UserProjectGrant PasskeyCredential TotpFactor RecoveryCode AdministrativeCredential EmailOutboxMessage EmailDeliveryAttempt; do
+    printf "UNION ALL SELECT 'rows:%s=' || md5(coalesce(string_agg(to_jsonb(t)::text, ',' ORDER BY to_jsonb(t)::text), '')) FROM public.\"%s\" AS t\n" "$table" "$table"
+  done
+  printf '%s\n' "UNION ALL SELECT 'migration:' || migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL" 'ORDER BY 1'
+}
+
+clone_admin_query() {
+  local container=$1 sql=$2
+  docker exec -i "$container" psql -U virki_bootstrap -d virki_restore -At -v ON_ERROR_STOP=1 <<< "$sql"
+}
+
+# Restores the original pre-migration backup into a disposable, internal-network
+# database, replays the whole deploy there and compares it with production.
+# Production is only read. The private subshell owns its own cleanup and never
+# removes a backup.
+rehearse_prepared_recovery() {
+  (
+  local isolation_id container db_network override migration_container database_url bootstrap_password runtime_password migrator_password audit_maintenance_password worker_password worker_verifier clone_data production_data
+  assert_backup_encryption_ready
+  isolation_id=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+  [[ "$isolation_id" =~ ^[a-f0-9]{24}$ ]] || fail 'Could not create a unique restore isolation identifier.'
+  container="virki-restore-$isolation_id"
+  db_network="virki-restore-net-$isolation_id"
+  migration_container="virki-restore-migrate-$isolation_id"
+  override="$temp_dir/restore-$isolation_id.compose.yml"
+  bootstrap_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  runtime_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  migrator_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  audit_maintenance_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  worker_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  # A throwaway, well-formed verifier: the rehearsal never logs in with it.
+  worker_verifier="SCRAM-SHA-256\$4096:$(head -c 16 /dev/urandom | base64 -w0)\$$(head -c 32 /dev/urandom | base64 -w0):$(head -c 32 /dev/urandom | base64 -w0)"
+  local -x POSTGRES_USER=virki_bootstrap POSTGRES_PASSWORD="$bootstrap_password" VIRKI_RUNTIME_DB_PASSWORD="$runtime_password" VIRKI_MIGRATOR_DB_PASSWORD="$migrator_password" VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD="$audit_maintenance_password"
+  database_url="postgresql://virki_migrator:$migrator_password@$container:5432/virki_restore?schema=public"
+  trap 'status=$?; trap - EXIT; set +e; cleanup_clone "$isolation_id" "$override" && verify_clone_cleanup "$isolation_id" "$override" || { printf "%s\n" "Disposable restore resources may remain." >&2; ((status != 0)) || status=1; }; exit "$status"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  docker network create --internal --label "virki.restore.operation=$isolation_id" "$db_network" >/dev/null || fail 'Isolated restore network could not be created.'
+  printf 'services:\n  migrate:\n    networks:\n      - restore\nnetworks:\n  restore:\n    external: true\n    name: %s\n' "$db_network" > "$override"
+  chmod 600 -- "$override"
+  create_clone_storage "$isolation_id"
+  docker run --detach --name "$container" --label "virki.restore.operation=$isolation_id" --network "$db_network" --network-alias "$container" \
+    --mount "type=volume,source=virki-restore-data-$isolation_id,target=/var/lib/postgresql/data,volume-nocopy" \
+    --env PGDATA=/var/lib/postgresql/data/pgdata \
+    --env POSTGRES_DB=virki_restore --env POSTGRES_USER --env POSTGRES_PASSWORD \
+    --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD \
+    --volume "$source_dir/infra/postgres-init/10-virki-database-roles.sh:/docker-entrypoint-initdb.d/10-virki-database-roles.sh:ro" \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U virki_bootstrap -d virki_restore' --health-interval 1s --health-timeout 3s --health-retries 60 \
+    postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24 >/dev/null || fail 'Disposable PostgreSQL restore target could not start.'
+  wait_for_clone "$container"
+  node "$source_dir/scripts/backup-encryption.mjs" decrypt "$backup_key_path" "$backup_dir/$migration_guard_origin_name" |
+    docker exec --interactive --user postgres "$container" pg_restore --exit-on-error --clean --if-exists --no-owner --no-privileges -U virki_bootstrap -d virki_restore >/dev/null ||
+    fail 'The original pre-migration backup could not be restored into the disposable database.'
+  docker exec --env VIRKI_RUNTIME_DB_PASSWORD --env VIRKI_MIGRATOR_DB_PASSWORD --env VIRKI_AUDIT_MAINTENANCE_DB_PASSWORD "$container" sh /docker-entrypoint-initdb.d/10-virki-database-roles.sh || fail 'Restored database role separation could not be applied.'
+  [[ "$(identity_snapshot "$container")" == "$migration_guard_identity" && "$(recovery_snapshot "$container" before_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'The restored backup does not match the checkpoint baseline.'
+  run_clone_migrations "$database_url" "$override" "$migration_container" "$isolation_id" "$container"
+  docker exec --interactive --env "VIRKI_EMAIL_WORKER_DB_PASSWORD=$worker_password" --env "VIRKI_EMAIL_WORKER_DB_SCRAM_VERIFIER=$worker_verifier" "$container" sh -s \
+    < "$source_dir/infra/postgres-init/11-virki-email-worker-role.sh" >/dev/null || fail 'The email-worker role could not be created in the disposable database.'
+  verify_email_worker_role_contract "$container"
+  verify_first_install_role_contract "$container" true
+  [[ "$(identity_snapshot "$container")" == "$migration_guard_identity" && "$(recovery_snapshot "$container" after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Migrating the restored copy changed accounts or mail: invariants differ.'
+
+  run_migration_status
+  verify_migration_schema '' '' '' ''
+  [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Production accounts or mail changed since the checkpoint: invariants differ.'
+  clone_data=$(clone_admin_query "$container" "$(recovery_fingerprint_sql)") || fail 'The restored copy could not be fingerprinted.'
+  production_data=$(database_query "$(recovery_fingerprint_sql)") || fail 'Production data could not be fingerprinted.'
+  [[ -n "$clone_data" && "$clone_data" == "$production_data" ]] || fail 'Production data differs from the restored and migrated backup.'
+  printf 'Production migrations are already current at the accepted release; recovery will reconcile database roles only.\n'
+  printf 'Isolated restore matches production.\n'
+  )
+}
+
+recover_prepared_migration() {
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    if [[ "$migration_guard_phase" == VERIFIED ]]; then
+      assert_prepared_recovery_verified
+      printf 'Checkpoint is already VERIFIED. Maintenance stays active and no service was started.\n'
+      return 0
+    fi
+  fi
+  assert_prepared_recovery_target
+  rehearse_prepared_recovery
+  assert_prepared_recovery_target
+  # The pending step: the worker role script was staged 0600 by the stopped deploy.
+  local worker_role_script="$source_dir/infra/postgres-init/11-virki-email-worker-role.sh" marker_tmp
+  [[ -f "$worker_role_script" && ! -L "$worker_role_script" ]] || fail 'Email-worker PostgreSQL role initializer is missing or unsafe.'
+  chmod 644 -- "$worker_role_script"
+  reconcile_application_database_roles
+  verify_first_install_role_contract '' true
+  [[ "$(identity_snapshot)" == "$migration_guard_identity" && "$(recovery_snapshot '' after_migrations)" == "$migration_guard_recovery" ]] ||
+    fail 'Data invariants changed during recovery: checkpoint stays PREPARED.'
+  # Refresh the proof only after the isolated restore and production invariants pass.
+  marker_tmp="$verification_path.tmp.$$"
+  printf 'revision=%s\nbackup_name=%s\nbackup_sha256=%s\nverified_at=%s\n' "$revision" "$migration_guard_origin_name" "$migration_guard_origin_hash" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker_tmp"
+  chmod 600 -- "$marker_tmp"
+  mv -f -- "$marker_tmp" "$verification_path"
+  sync -f -- "$verification_path" && sync -f -- "$root" || fail 'Verified backup marker durability could not be confirmed.'
+  write_migration_guard VERIFIED "$migration_guard_identity" "$migration_guard_recovery"
+  assert_migration_guard_verified
+  printf 'Checkpoint VERIFIED. Maintenance stays active and no service was started.\n'
+}
+
 run_migration_status() {
   compose "${migration_status_args[@]}" >/dev/null
   local count
@@ -2017,26 +2421,129 @@ run_migration_status() {
   printf 'Prisma reports all %s committed migration records current.\n' "$count"
 }
 
+capture_sanitized_migrator_log() {
+  local output_file=$1
+  local capture_status
+  if LC_ALL=C awk -v output_file="$output_file" -v max_bytes=4096 '
+    function is_private_key_begin(line, lower) {
+      lower = tolower(line)
+      return lower ~ /-----begin .*private key-----/
+    }
+    function is_private_key_end(line, lower) {
+      lower = tolower(line)
+      return lower ~ /-----end .*private key-----/
+    }
+    function contains_sensitive_value(line, lower) {
+      lower = tolower(line)
+      return lower ~ /(password|passwd|token|secret|authorization|cookie|access[_-]?key|api[_-]?key|private[_-]?key|credential|database[_-]?(url|uri)|dsn)[[:alnum:]_.-]*[[:space:]]*[:=]/ ||
+        lower ~ /:\/\/[^\/:[:space:]@]+:[^\/:[:space:]@]+@/ ||
+        lower ~ /bearer[[:space:]]+[a-z0-9._~+\/=-]+/ ||
+        lower ~ /eyj[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+/
+    }
+    BEGIN {
+      marker = "[truncated]"
+      payload_limit = max_bytes - length(marker) - 2
+    }
+    {
+      line = $0
+      gsub(/\033\[[0-9;]*[A-Za-z]/, "", line)
+      gsub(/[[:cntrl:]]/, " ", line)
+      if (private_key_block) {
+        if (is_private_key_end(line)) private_key_block = 0
+        line = "[REDACTED sensitive migrator output]"
+      } else if (is_private_key_begin(line)) {
+        if (!is_private_key_end(line)) private_key_block = 1
+        line = "[REDACTED sensitive migrator output]"
+      } else if (contains_sensitive_value(line)) line = "[REDACTED sensitive migrator output]"
+      record = line "\n"
+      remaining = payload_limit - written
+      if (remaining > 0) {
+        chunk = length(record)
+        if (chunk > remaining) chunk = remaining
+        printf "%.*s", chunk, record >> output_file
+        close(output_file)
+        written += chunk
+        if (chunk < length(record)) truncated = 1
+      } else truncated = 1
+    }
+    END {
+      close(output_file)
+      if (truncated) {
+        printf "\n%s\n", marker >> output_file
+        close(output_file)
+      }
+    }
+  '; then
+    return 0
+  else
+    capture_status=$?
+    cat >/dev/null || :
+    return "$capture_status"
+  fi
+}
+
+run_logged_production_migrator() {
+  deploy_diagnostic_phase=migrator
+  deploy_migrator_log_path=$(mktemp "$temp_dir/migrator-diagnostics.XXXXXXXX") || fail 'Sanitized migration diagnostics could not be created.'
+  chmod 600 -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics permissions could not be secured.'
+
+  trap - ERR
+  set +e
+  compose --profile migration run --rm --no-deps migrate 2>&1 | capture_sanitized_migrator_log "$deploy_migrator_log_path"
+  local -a migration_pipeline_status=("${PIPESTATUS[@]}")
+  set -e
+  trap 'report_deploy_diagnostic "$?"' ERR
+  local migration_status=${migration_pipeline_status[0]:-1}
+  local capture_status=${migration_pipeline_status[1]:-1}
+
+  if ((capture_status != 0)); then
+    printf 'VIRKI_MIGRATOR_CAPTURE_FAILURE status=%s\n' "$capture_status" >&2
+    if ((migration_status == 0)); then fail 'Sanitized migration diagnostics could not be preserved.' "$capture_status"; fi
+  fi
+  if ((migration_status != 0)); then
+    if ((capture_status == 0)); then
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        printf 'VIRKI_MIGRATOR_LOG|%s\n' "$line"
+      done < "$deploy_migrator_log_path"
+    fi
+    fail 'Committed production migrations could not be applied.' "$migration_status"
+  fi
+
+  rm -f -- "$deploy_migrator_log_path" || fail 'Sanitized migration diagnostics could not be removed.'
+  deploy_migrator_log_path=
+}
+
 apply_production_migrations() {
   assert_backup_verified
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production migration requires maintenance mode.'
   local before_identity before_recovery after_identity after_recovery
   before_identity=$(identity_snapshot)
   before_recovery=$(recovery_snapshot "" before_migrations)
+  deploy_diagnostic_phase=prepared_checkpoint
   write_migration_guard PREPARED "$before_identity" "$before_recovery"
+  deploy_diagnostic_phase=postgres_restart
   compose up --detach --force-recreate postgres >/dev/null || fail 'Production PostgreSQL could not be restarted with the verified maintenance-role configuration.'
+  deploy_diagnostic_phase=postgres_readiness
   compose exec -T postgres sh -lc 'for attempt in $(seq 1 60); do pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1' || fail 'Production PostgreSQL did not become ready after its protected restart.'
+  deploy_diagnostic_phase=database_role_transition
   compose exec -T postgres sh -s < "$source_dir/infra/postgres-init/10-virki-database-roles.sh" >/dev/null || fail 'Production database role transition could not be applied after backup verification.'
+  deploy_diagnostic_phase=migration_history
   normalize_migration_history '' '' '' '' ''
-  compose --profile migration run --rm --no-deps migrate
+  run_logged_production_migrator
+  deploy_diagnostic_phase=migration_status
   run_migration_status
+  deploy_diagnostic_phase=schema_verification
   verify_migration_schema '' '' '' ''
+  deploy_diagnostic_phase=role_reconciliation
   reconcile_application_database_roles
+  deploy_diagnostic_phase=role_contract
   verify_first_install_role_contract
+  deploy_diagnostic_phase=invariant_verification
   after_identity=$(identity_snapshot)
   after_recovery=$(recovery_snapshot "" after_migrations)
   [[ "$before_identity" == "$after_identity" ]] || fail 'Production migration changed ADMIN or USER counts.'
   [[ "$before_recovery" == "$after_recovery" ]] || fail 'Production migration changed encrypted recovery outbox payload or delivery-attempt metadata.'
+  deploy_diagnostic_phase=verified_checkpoint
   write_migration_guard VERIFIED "$before_identity" "$before_recovery"
 }
 
@@ -2053,6 +2560,7 @@ maintenance_on() {
   fi
   assert_migration_guard_absent
   [[ ! -L "$maintenance_path" ]] || fail 'Production maintenance marker is unsafe.'
+  maintenance_transition_started=true
   # Close the external route and stop all writers FIRST. An abrupt process or
   # host crash must never leave a new durable maintenance marker while the
   # always-restart Tunnel can still route requests.
@@ -2069,15 +2577,35 @@ maintenance_on() {
     mv -f -- "$maintenance_path.tmp.$$" "$maintenance_path"
     sync -f -- "$maintenance_path" && sync -f -- "$root" || fail 'Production maintenance checkpoint durability could not be verified.'
   fi
-  trap 'stop_routed_services' EXIT
+  install_action_exit_trap
   printf 'Virki application and Tunnel services are in maintenance; PostgreSQL and persistent data remain available.\n'
 }
 
 stop_routed_services() {
-  local service
+  local service stop_result stop_failed=0
   for service in cloudflared "${application_services[@]}"; do
-    compose stop "$service" >/dev/null 2>&1 || true
+    if compose stop "$service" >/dev/null 2>&1; then
+      stop_result=confirmed
+      printf 'Routed service stop confirmed for %s.\n' "$service" >&2
+    else
+      stop_result=failed
+      printf 'Routed service stop could not be confirmed for %s.\n' "$service" >&2
+      stop_failed=1
+    fi
+    if [[ "$service" == cloudflared ]]; then deploy_tunnel_stop_result=$stop_result; fi
+    if [[ "${deploy_diagnostics_enabled:-false}" == true ]]; then
+      case "$service" in
+        cloudflared|public-site|hub|oidc-issuer|session-cleanup|audit-maintenance|email-worker)
+          printf 'VIRKI_ROUTED_SERVICE_STOP service=%s result=%s\n' "$service" "$stop_result" >&2
+          ;;
+        *)
+          printf '%s\n' 'VIRKI_ROUTED_SERVICE_STOP service=unknown result=failed' >&2
+          stop_failed=1
+          ;;
+      esac
+    fi
   done
+  return "$stop_failed"
 }
 
 stop_tunnel_on_failure() {
@@ -2091,19 +2619,51 @@ assert_tunnel_running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "${containers[0]}")" == true ]] || fail 'Cloudflare Tunnel connector is not running.'
 }
 
+assert_tunnel_connected() {
+  local -a containers=()
+  local deadline=$((SECONDS + 60))
+  local remaining status
+  mapfile -t containers < <(compose ps -q cloudflared)
+  ((${#containers[@]} == 1)) || fail 'Cloudflare Tunnel connector is not running exactly once.'
+  [[ "$(docker inspect --format '{{.State.Running}}' "${containers[0]}")" == true ]] || fail 'Cloudflare Tunnel connector is not running.'
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if timeout --signal=KILL "${remaining}s" docker exec "${containers[0]}" cloudflared tunnel --metrics 127.0.0.1:20241 ready >/dev/null 2>&1; then
+      return 0
+    else
+      status=$?
+    fi
+    if (( status == 124 )); then break; fi
+    (( SECONDS < deadline )) || break
+    sleep 1
+  done
+  fail 'Cloudflare Tunnel connection was not confirmed.'
+}
+
 resume_services() {
   local roles_reconciled=${1:-false}
+  local prepared_resume=${2:-false}
   [[ "$roles_reconciled" == true || "$roles_reconciled" == false ]] || fail 'Production service resume role state is invalid.'
+  [[ "$prepared_resume" == true || "$prepared_resume" == false ]] || fail 'Production prepared resume state is invalid.'
+  if [[ "$prepared_resume" == true ]]; then
+    [[ "$action" == maintenance-off-prepared && "$revision" == "$prepared_recovery_revision" ]] ||
+      fail 'Prepared resume is restricted to the pinned accepted release.'
+  else
+    assert_prepared_resume_pending_absent
+  fi
   recover_interrupted_verified_resume
   [[ -f "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Production maintenance is not active.'
   assert_backup_verified
-  trap 'stop_routed_services' EXIT
+  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] || fail 'Migration checkpoint unverified: service resume forbidden.'
+  fi
+  install_action_exit_trap
   compose stop cloudflared >/dev/null || fail 'Cloudflare Tunnel must stop before protected resume.'
   assert_tunnel_stopped
   run_migration_status
   verify_migration_schema '' '' '' ''
-  if [[ "$roles_reconciled" != true ]]; then reconcile_application_database_roles; fi
   if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then assert_migration_guard_verified; fi
+  if [[ "$roles_reconciled" != true ]]; then reconcile_application_database_roles; fi
   activate_source
   compose up --detach --force-recreate "${application_services[@]}" >/dev/null
   assert_revisions
@@ -2119,17 +2679,64 @@ resume_services() {
     read_migration_guard
     [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$revision" ]] || fail 'Verified checkpoint changed during startup.'
   fi
+  if [[ "$prepared_resume" == true ]]; then
+    [[ -f "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Pinned VERIFIED checkpoint disappeared before Tunnel confirmation.'
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
+    write_prepared_resume_pending
+  fi
   # On a crash between unlink operations, retaining the integrity guard is
   # safer than leaving only maintenance with no signed backup baseline.
   rm -- "$maintenance_path" || fail 'Production maintenance marker could not be cleared.'
   sync -f -- "$root" || fail 'Maintenance removal could not be made durable.'
-  if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
-    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared.'
+  if [[ "$prepared_resume" == true ]]; then
+    assert_prepared_resume_pending
+    [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]] || fail 'Prepared resume maintenance marker was not cleared.'
+    [[ -f "$migration_guard_path" && ! -L "$migration_guard_path" ]] || fail 'Pinned VERIFIED checkpoint is missing before Tunnel confirmation.'
+    read_migration_guard
+    [[ "$migration_guard_phase" == VERIFIED && "$migration_guard_revision" == "$prepared_recovery_revision" &&
+      "$migration_guard_revision" == "$revision" ]] || fail 'Pinned VERIFIED checkpoint changed before Tunnel confirmation.'
+    start_prepared_tunnel >/dev/null || fail 'Pinned Cloudflare Tunnel start failed.'
+    assert_tunnel_connected
+    rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared after Tunnel confirmation.'
+    sync -f -- "$root" || fail 'Verified checkpoint removal durability could not be confirmed after Tunnel confirmation.'
+    trap - EXIT
+    clear_prepared_resume_pending
+    assert_no_maintenance
+  else
+    if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      rm -- "$migration_guard_path" || fail 'Verified migration checkpoint could not be cleared.'
+    fi
+    sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
+    assert_no_maintenance
+    compose up --detach cloudflared >/dev/null
+    assert_tunnel_running
+    if [[ "$action" != deploy ]]; then
+      trap - EXIT
+    else
+      deploy_resume_confirmed=true
+    fi
   fi
-  sync -f -- "$root" || fail 'Production resume marker transition could not be made durable.'
-  compose up --detach cloudflared >/dev/null
-  assert_tunnel_running
-  trap - EXIT
+}
+
+resume_prepared_services() {
+  [[ "$revision" == "$prepared_recovery_revision" ]] || fail 'Prepared resume revision does not match the pinned accepted release.'
+  if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+    assert_prepared_resume_pending
+  fi
+  if [[ ! -e "$maintenance_path" && ! -L "$maintenance_path" ]]; then
+    if [[ -e "$prepared_resume_pending_path" || -L "$prepared_resume_pending_path" ]]; then
+      resume_prepared_tunnel_after_interruption
+      return 0
+    elif [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      recover_interrupted_verified_resume
+    else
+      recover_interrupted_verified_resume
+    fi
+  fi
+  assert_prepared_recovery_verified
+  resume_services false true
 }
 
 install_source() {
@@ -2217,16 +2824,74 @@ cleanup_deploy_staging() {
   ((cleanup_failed == 0))
 }
 
+cleanup_deploy_migrator_log() {
+  [[ -z "$deploy_migrator_log_path" ]] && return 0
+  rm -f -- "$deploy_migrator_log_path" || return 1
+  deploy_migrator_log_path=
+}
+
 cleanup_failed_deploy() {
-  local original_status=$1 cleanup_failed=0
+  local original_status=$1 migrator_log_cleanup_failed=0 routed_service_stop_failed=0 staging_cleanup_failed=0
+  local deploy_result=completed_after_resume_error staging_result=ok migrator_log_result=ok
+  local maintenance_state=inactive tunnel_stop_state=not_confirmed
   trap - EXIT
   set +e
-  verify_cleanup_target && cleanup_deploy_staging "$revision" "$archive_id" || cleanup_failed=1
-  if ((cleanup_failed)); then
-    printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
-    if ((original_status == 0)); then exit 1; fi
+  if ! cleanup_deploy_migrator_log; then
+    migrator_log_cleanup_failed=1
+    printf '%s\n' 'Deployment migrator log cleanup could not be confirmed.' >&2
   fi
+  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true && "${deploy_resume_confirmed:-false}" != true ]]; then
+    stop_routed_services || routed_service_stop_failed=1
+  fi
+  if ((routed_service_stop_failed)); then
+    printf '%s\n' 'Routed service cleanup could not be confirmed.' >&2
+  fi
+  if ! verify_cleanup_target || ! cleanup_deploy_staging "$revision" "$archive_id"; then staging_cleanup_failed=1; fi
+  if ((staging_cleanup_failed)); then
+    printf '%s\n' 'Deployment staging cleanup could not be confirmed.' >&2
+  fi
+  if ((original_status != 0)) && [[ "${maintenance_transition_started:-false}" == true && "${deploy_resume_confirmed:-false}" != true ]]; then
+    if [[ -e "$maintenance_path" || -L "$maintenance_path" || -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
+      maintenance_state=active
+    fi
+    if [[ "${deploy_tunnel_stop_result:-not_attempted}" == confirmed ]]; then tunnel_stop_state=confirmed; fi
+    ((staging_cleanup_failed)) && staging_result=failed
+    ((migrator_log_cleanup_failed)) && migrator_log_result=failed
+    printf 'VIRKI_DEPLOY_RESULT=interrupted maintenance=%s tunnel_stop=%s staging=%s migrator_log=%s primary_status=%s\n' \
+      "$maintenance_state" "$tunnel_stop_state" "$staging_result" "$migrator_log_result" "$original_status" >&2
+    printf 'Production deployment did not complete; maintenance marker/guard is %s and Cloudflare Tunnel stop was %s.\n' \
+      "$maintenance_state" "$tunnel_stop_state" >&2
+    exit "$original_status"
+  fi
+  if [[ "${deploy_resume_confirmed:-false}" == true ]] && ((original_status != 0 || migrator_log_cleanup_failed || staging_cleanup_failed)); then
+    if ((migrator_log_cleanup_failed || staging_cleanup_failed)); then
+      deploy_result=completed_cleanup_failed
+    fi
+    ((staging_cleanup_failed)) && staging_result=failed
+    ((migrator_log_cleanup_failed)) && migrator_log_result=failed
+    printf 'VIRKI_DEPLOY_RESULT=%s maintenance=inactive tunnel=running staging=%s migrator_log=%s post_resume_status=%s\n' \
+      "$deploy_result" "$staging_result" "$migrator_log_result" "$original_status" >&2
+    if [[ "$deploy_result" == completed_cleanup_failed ]]; then
+      printf '%s\n' 'Production deployment completed with cleanup failure; maintenance is inactive and Cloudflare Tunnel was verified running.' >&2
+    else
+      printf 'Production deployment completed; maintenance is inactive and Cloudflare Tunnel was verified running, but a post-resume command failed with status %s.\n' \
+        "$original_status" >&2
+    fi
+    ((original_status != 0)) || original_status=1
+    exit "$original_status"
+  fi
+  if ((original_status == 0 && (migrator_log_cleanup_failed || staging_cleanup_failed))); then exit 1; fi
   exit "$original_status"
+}
+
+install_action_exit_trap() {
+  if [[ "$action" == deploy ]]; then
+    trap 'cleanup_failed_deploy "$?"' EXIT
+  elif [[ "$action" == first-install ]]; then
+    trap 'cleanup_failed_first_install "$?"' EXIT
+  else
+    trap 'stop_routed_services' EXIT
+  fi
 }
 
 cleanup_failed_first_install() {
@@ -2308,7 +2973,7 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
 fi
 verify_revision
 
-if [[ "$action" == deploy || "$action" == backup-verify || "$action" == first-install-recovery ]]; then
+if [[ "$action" == deploy || "$action" == backup-verify || "$action" == backup-verify-prepared || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
   assert_backup_encryption_ready
 fi
 
@@ -2403,10 +3068,14 @@ case "$action" in
     compose --profile bootstrap run --rm --no-deps --interactive --tty --env VIRKI_FIRST_INSTALL_BOOTSTRAP=enabled first-admin-bootstrap
     ;;
   deploy)
-    compose config --quiet
+    deploy_diagnostic_phase=compose_config
+    compose config --quiet || fail 'Production Compose configuration is invalid.'
+    deploy_diagnostic_phase=maintenance
     maintenance_on
+    deploy_diagnostic_phase=backup
     create_verified_backup
     apply_production_migrations
+    deploy_diagnostic_phase=service_resume
     resume_services true
     rm -f -- "$verification_path"
     printf 'Native Linux production deployment %s completed and health-checked.\n' "$revision"
@@ -2469,6 +3138,9 @@ case "$action" in
   maintenance-off)
     resume_services
     ;;
+  maintenance-off-prepared)
+    resume_prepared_services
+    ;;
   status)
     compose ps
     ;;
@@ -2487,6 +3159,7 @@ case "$action" in
     printf 'Remote log lines available: %s (content withheld).\n' "$local_lines"
     ;;
   backup-verify)
+    assert_prepared_resume_pending_absent
     recover_interrupted_verified_resume
     if [[ -e "$migration_guard_path" || -L "$migration_guard_path" ]]; then
       trap 'stop_routed_services' EXIT
@@ -2500,6 +3173,16 @@ case "$action" in
     else
       create_verified_backup
     fi
+    ;;
+  backup-verify-prepared)
+    renew_prepared_backup_proof
+    ;;
+  rehearse-prepared)
+    assert_prepared_recovery_target
+    rehearse_prepared_recovery
+    ;;
+  recover-prepared)
+    recover_prepared_migration
     ;;
   migration-status)
     run_migration_status

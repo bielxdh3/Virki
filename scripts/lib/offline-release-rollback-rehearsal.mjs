@@ -13,8 +13,11 @@ const productionSource = readFileSync(fileURLToPath(new URL("../production-serve
 const sha = /^[a-f0-9]{40}$/u;
 const exposedFunctions = new Set([
   "cleanup_failed_backup_verification", "create_verified_backup", "assert_backup_encryption_ready", "cleanup_deploy_staging",
-  "maintenance_on", "stop_routed_services", "apply_production_migrations",
+  "maintenance_on", "stop_routed_services", "apply_production_migrations", "install_action_exit_trap",
+  "capture_sanitized_migrator_log", "run_logged_production_migrator", "report_deploy_diagnostic",
+  "cleanup_deploy_migrator_log", "cleanup_failed_deploy",
   "resume_services", "activate_source", "assert_production_mail_worker_ready",
+  "assert_prepared_resume_pending_absent",
   // Keep the rehearsal linked to real checkpoint/recovery functions rather
   // than masking new fail-closed dependencies with permissive no-op stubs.
   "assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup",
@@ -59,6 +62,8 @@ function functionFromProduction(name) {
 
 const stubs = String.raw`
 fail() { printf '%s\n' "$1" >&2; exit 1; }
+verify_cleanup_target() { :; }
+cleanup_deploy_staging() { :; }
 compose() {
   printf 'compose %s\n' "$*" >> "$operations_log"
   if [[ "$1" == ps && "$2" == -q && "$3" == postgres ]]; then
@@ -144,12 +149,20 @@ export function runProductionShellRehearsal(f, names, expression, options = {}) 
   assert.match(revision, sha);
   const operationsLog = path.join(root, "operations.log");
   writeFileSync(operationsLog, "");
+  const action = options.action ?? "restart";
+  assert.match(action, /^[a-z-]+$/u);
+  const deployDiagnosticsEnabled = action === "deploy" ? "true" : "false";
   const program = `#!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
 root="$1"
 revision="$2"
 failure="$3"
+action='${action}'
+archive_id=aaaaaaaaaaaaaaaaaaaaaaaa
+deploy_diagnostics_enabled=${deployDiagnosticsEnabled}
+deploy_diagnostic_phase=deploy_setup
+deploy_migrator_log_path=
 readonly operations_log="$4"
 readonly backup_dir="$root/backups"
 readonly backup_key_dir="\${HOME:-}/.config/virki"
@@ -158,6 +171,7 @@ readonly temp_dir="$root/.deploy-tmp"
 readonly release_dir="$root/releases"
 readonly current_link="$root/current"
 readonly source_dir="$root/releases/$revision"
+readonly prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
 readonly verification_path="$root/.virki-migration-verification"
 readonly migration_guard_path="$root/.virki-migration-integrity-guard"
 readonly maintenance_path="$root/.virki-maintenance"

@@ -521,6 +521,25 @@ jobs:
         if: github.event_name == 'pull_request'
         run: docker build --build-arg VIRKI_BUILD_REVISION=${{ github.sha }} --build-arg VIRKI_PUBLIC_SITE_HOSTNAME=www.example.test --build-arg VIRKI_PORTAL_HOSTNAME=portal.example.test --build-arg VIRKI_HUB_HOSTNAME=hub.example.test --target migrator --tag virki-migrator-ci:${{ github.sha }} -f infra/Dockerfile.prod .
 
+      - name: Checkout accepted prepared recovery release
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 211 && needs.identity.outputs.is_canonical_repository == 'true' && github.event.pull_request.head.repo.full_name == github.repository && runner.environment == 'github-hosted' && runner.os == 'Linux' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3ff3b82dae97d3f34724e4fecff36db873e9c4db
+          path: prepared-recovery-accepted-release
+          persist-credentials: false
+
+      - name: Rehearse synthetic PREPARED to VERIFIED recovery on disposable PostgreSQL
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 211 && needs.identity.outputs.is_canonical_repository == 'true' && github.event.pull_request.head.repo.full_name == github.repository && runner.environment == 'github-hosted' && runner.os == 'Linux' }}
+        env:
+          VIRKI_PREPARED_RECOVERY_PG_CI: '1'
+          VIRKI_PREPARED_ACCEPTED_SOURCE: ${{ github.workspace }}/prepared-recovery-accepted-release
+        run: node --test scripts/production-prepared-recovery-postgres.test.mjs
+
+      - name: Clean accepted prepared recovery checkout
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.number == 211 && needs.identity.outputs.is_canonical_repository == 'true' && github.event.pull_request.head.repo.full_name == github.repository && runner.environment == 'github-hosted' && runner.os == 'Linux' }}
+        run: rm -rf -- prepared-recovery-accepted-release
+
       - name: Verify production Docker revision label
         if: github.event_name == 'pull_request'
         run: |

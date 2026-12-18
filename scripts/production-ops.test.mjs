@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import "./production-migration-guard.test.mjs";
 import { fileURLToPath } from "node:url";
 import { deployProduction } from "./deploy-production.mjs";
 import { isValidProductionConfig } from "./lib/production-config.mjs";
+import { addCleanupDiagnostic, createDeployDiagnostic, formatDeployFailure, MAX_PRODUCTION_DIAGNOSTIC_BYTES } from "./lib/production-diagnostics.mjs";
 import { DOCKER_SCRIPT, runAcceptedProductionPreflight, runProductionPreflight } from "./production-preflight.mjs";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
@@ -317,7 +319,7 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.doesNotMatch(serverScript.replace(/^cleanup_clone\(\) \{[\s\S]*?^\}/mu, ""), /\bcompose[^\n]*\bdown\b|docker volume (?:rm|prune)|docker system prune|prisma db push|powershell/i);
   assert.match(serverScript, /readonly lock_path="\$root\/\.virki-operations\.lock"/u);
   assert.match(serverScript, /flock -n "\$state_lock_fd"/u);
-  assert.match(serverScript, /state_changing_actions='[^']*install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify audit-cleanup sessions-cleanup/u);
+  assert.match(serverScript, /state_changing_actions='[^']*install-source cleanup-deploy-staging first-install first-install-recovery first-admin-rescue-prepare first-admin-rescue stage first-admin-bootstrap deploy start restart start-tunnel stop maintenance-on maintenance-off backup-verify backup-verify-prepared audit-cleanup sessions-cleanup/u);
   assert.match(serverScript, /tar --list --verbose --quoting-style=c --file "\$archive"/u);
   assert.match(serverScript, /local role_script="\$release\/infra\/postgres-init\/10-virki-database-roles\.sh"[\s\S]*?chmod 644 -- "\$role_script"[\s\S]*?stat -c '%a' -- "\$role_script"/u);
   assert.match(serverScript, /Source archive contains a link or unsupported filesystem entry/u);
@@ -393,7 +395,455 @@ test("backup verification isolates its EXIT cleanup trap from the production mai
   const backup = serverScript.slice(serverScript.indexOf("create_verified_backup() {"), serverScript.indexOf("\nrun_first_install_recovery_clone_migrations() {"));
   assert.match(backup, /create_verified_backup\(\) \{\n(?:[ ]{2}#[^\n]*\n)*[ ]{2}\(\n/u);
   assert.match(backup, /trap - EXIT[\s\S]*?\n[ ]{2}\)\n\}/u);
-  assert.match(serverScript, /[ ]{2}deploy\)\n[\s\S]*?maintenance_on\n[ ]{4}create_verified_backup\n[ ]{4}apply_production_migrations/u);
+  assert.match(serverScript, /[ ]{2}deploy\)\n[\s\S]*?deploy_diagnostic_phase=maintenance\n[ ]{4}maintenance_on\n[ ]{4}deploy_diagnostic_phase=backup\n[ ]{4}create_verified_backup\n[ ]{4}apply_production_migrations/u);
+});
+
+test("normal deploy preserves bounded sanitized migrator output before auto-removal", () => {
+  const logStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  assert.ok(logStart >= 0, "deploy needs a dedicated migrator log capture helper");
+  const logEnd = serverScript.indexOf("\napply_production_migrations() {", logStart);
+  const logging = serverScript.slice(logStart, logEnd);
+  const deployStart = serverScript.indexOf("\n  deploy)\n");
+  const deployEnd = serverScript.indexOf("\n  start)", deployStart);
+  const deploy = serverScript.slice(deployStart, deployEnd);
+
+  assert.match(logging, /max_bytes=4096/u);
+  assert.match(logging, /contains_sensitive_value/u);
+  assert.match(logging, /chmod 600[\s\S]*?deploy_migrator_log_path=/u);
+  assert.doesNotMatch(logging, /trap\s+['"][^\n]*EXIT/u, "migrator logging must leave action-level EXIT cleanup installed");
+  assert.match(logging, /compose --profile migration run --rm --no-deps migrate 2>&1 \| capture_sanitized_migrator_log/u);
+  assert.match(logging, /PIPESTATUS[\s\S]*?if \(\(migration_status != 0\)\)[\s\S]*?VIRKI_MIGRATOR_LOG\|/u);
+  assert.match(deploy, /maintenance_on[\s\S]*?create_verified_backup[\s\S]*?apply_production_migrations[\s\S]*?resume_services true/u);
+  assert.match(deploy, /deploy_diagnostic_phase=service_resume/u);
+  assert.match(serverScript, /VIRKI_DEPLOY_DIAGNOSTIC phase=%s primary_status=%s/u);
+});
+
+test("migrator diagnostics are sanitized and saved before the runner is disposed", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
+  const migratorStart = captureEnd + 1;
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-"));
+  const captureSavedFifo = path.join(temporary, "capture-saved.fifo");
+  const runnerEventsPath = path.join(temporary, "runner-events.log");
+  const sentinel = ["pass", "word", "=", "sentinel-migrator-secret"].join("");
+  const captureSource = serverScript.slice(captureStart, captureEnd).replace(
+    "capture_sanitized_migrator_log() {",
+    "capture_sanitized_migrator_log_original() {",
+  );
+  const runner = [
+    "set -Eeuo pipefail",
+    "fail() { local status=${2:-1}; printf '%s\\n' \"$1\" >&2; exit \"$status\"; }",
+    "report_deploy_diagnostic() { :; }",
+    `temp_dir='${temporary}'`,
+    `capture_saved_fifo='${captureSavedFifo}'`,
+    `runner_events='${runnerEventsPath}'`,
+    "mkfifo \"$capture_saved_fifo\"",
+    "compose() {",
+    `  printf '%s\\n' '${sentinel}'`,
+    "  printf '%s\\n' 'safe migrator diagnostic'",
+    "  exec 1>&- 2>&-",
+    "  local capture_saved",
+    "  IFS= read -r capture_saved < \"$capture_saved_fifo\" || return 24",
+    "  [[ \"$capture_saved\" == complete ]] || return 24",
+    "  grep -Fqx '[REDACTED sensitive migrator output]' \"$deploy_migrator_log_path\" || return 25",
+    "  grep -Fqx 'safe migrator diagnostic' \"$deploy_migrator_log_path\" || return 25",
+    "  printf '%s\\n' 'saved_before_disposal=1' 'simulated_runner_disposal' > \"$runner_events\"",
+    "  return 23",
+    "}",
+    captureSource,
+    "capture_sanitized_migrator_log() {",
+    "  capture_sanitized_migrator_log_original \"$@\" || return $?",
+    "  printf '%s\\n' 'complete' > \"$capture_saved_fifo\"",
+    "}",
+    serverScript.slice(migratorStart, migratorEnd),
+    "run_logged_production_migrator",
+  ].join("\n");
+
+  try {
+    assert.ok(captureStart >= 0 && captureEnd > captureStart && migratorEnd > migratorStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 23, result.stderr);
+    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|\[REDACTED sensitive migrator output\]/u);
+    assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|safe migrator diagnostic/u);
+    const runnerEvents = readFileSync(runnerEventsPath, "utf8");
+    assert.match(runnerEvents, /saved_before_disposal=1\nsimulated_runner_disposal\n/u);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /sentinel-migrator-secret/u);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("drains the migrator pipe after log capture errors", (t) => {
+  const bashProbe = spawnSync("bash", ["--version"], { encoding: "utf8", timeout: 5_000 });
+  if (bashProbe.error || bashProbe.status !== 0) {
+    t.skip("Requires Bash.");
+    return;
+  }
+
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-log-write-failure-"));
+  const helpersStart = serverScript.indexOf("report_deploy_diagnostic() {");
+  const helpersEnd = serverScript.indexOf('\n[[ "$root"', helpersStart);
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
+  const migratorStart = serverScript.indexOf("run_logged_production_migrator() {");
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const scenarios = [
+    { name: "full disk", mode: "disk-full", path: "/dev/full" },
+    { name: "unwritable diagnostics file", mode: "permission-denied", path: "/proc/self/status", linuxOnly: true },
+    { name: "missing awk", mode: "missing-awk", captureStatus: 127 },
+    { name: "capture failure after successful migration", mode: "missing-awk", captureStatus: 127, migrationStatus: 0 },
+    { name: "awk terminated by signal", mode: "signaled-awk", captureStatus: 143 },
+  ].filter((scenario) => !scenario.linuxOnly || process.platform === "linux");
+
+  try {
+    assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && captureStart >= 0 && captureEnd > captureStart && migratorStart >= 0 && migratorEnd > migratorStart);
+    for (const scenario of scenarios) {
+      const runner = [
+        "set -Eeuo pipefail",
+        "coproc capture_sync { IFS= read -r event; printf '%s\\n' \"$event\"; }",
+        "exec {capture_sync_read}<&\"${capture_sync[0]}\"",
+        "exec {capture_sync_write}>&\"${capture_sync[1]}\"",
+        "deploy_diagnostics_enabled=true",
+        "deploy_diagnostic_phase=migrator",
+        "deploy_migrator_log_path=",
+        `failure_mode='${scenario.mode}'`,
+        "temp_dir=/tmp",
+        "mktemp() { case \"$failure_mode\" in disk-full) printf '%s\\n' '/dev/full' ;; permission-denied) printf '%s\\n' '/proc/self/status' ;; *) command mktemp \"$@\" ;; esac; }",
+        "chmod() { case \"$failure_mode\" in disk-full|permission-denied) : ;; *) command chmod \"$@\" ;; esac; }",
+        "awk() {",
+        "  local status",
+        "  case \"$failure_mode\" in",
+        "    disk-full|permission-denied) command awk \"$@\"; status=$? ;;",
+        "    missing-awk) status=127 ;;",
+        "    signaled-awk) command awk \"$@\" & local awk_pid=$!; kill -TERM \"$awk_pid\" 2>/dev/null || :; wait \"$awk_pid\"; status=$? ;;",
+        "  esac",
+        "  if ((status != 0)); then printf '%s\\n' 'failed' >&\"$capture_sync_write\"; fi",
+        "  return \"$status\"",
+        "}",
+        "compose() {",
+        "  printf '%s\\n' 'simulated migration output before capture failure'",
+        "  if [[ \"$failure_mode\" == disk-full || \"$failure_mode\" == permission-denied ]]; then",
+        "    printf '%2097152s\\n' x || return 141",
+        "    return 23",
+        "  fi",
+        "  local capture_failure",
+        "  IFS= read -r capture_failure <&\"$capture_sync_read\" || return 24",
+        "  [[ \"$capture_failure\" == failed ]] || return 24",
+        "  printf '%2097152s\\n' x || return 141",
+        `  return ${scenario.migrationStatus ?? 23}`,
+        "}",
+        "trap 'printf \"VIRKI_TEST_EXIT_TRAP=1\\n\"; if [[ -n \"$deploy_migrator_log_path\" && \"$deploy_migrator_log_path\" != /dev/full && \"$deploy_migrator_log_path\" != /proc/self/status ]]; then rm -f -- \"$deploy_migrator_log_path\"; fi' EXIT",
+        serverScript.slice(helpersStart, helpersEnd),
+        serverScript.slice(captureStart, captureEnd),
+        serverScript.slice(migratorStart, migratorEnd),
+        "run_logged_production_migrator",
+      ].join("\n");
+
+      const result = spawnSync("bash", ["-s"], { input: runner, encoding: "utf8", timeout: 10_000 });
+      const expectedPrimaryStatus = scenario.migrationStatus === 0 ? scenario.captureStatus : 23;
+      assert.equal(result.error, undefined, `${scenario.name}: ${String(result.error)}`);
+      assert.equal(result.status, expectedPrimaryStatus, `${scenario.name}: ${result.stderr}`);
+      assert.match(result.stderr, /VIRKI_MIGRATOR_CAPTURE_FAILURE status=[1-9][0-9]*/u, scenario.name);
+      assert.match(result.stdout, /VIRKI_TEST_EXIT_TRAP=1/u, `${scenario.name}: action EXIT trap must run`);
+
+      const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
+      const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
+      assert.equal(diagnostic.primaryStatus, expectedPrimaryStatus, scenario.name);
+      assert.ok(diagnostic.migratorCaptureFailureStatus > 0, scenario.name);
+      if (scenario.captureStatus !== undefined) assert.equal(diagnostic.migratorCaptureFailureStatus, scenario.captureStatus, scenario.name);
+      assert.match(formatted, new RegExp(`primary status=${expectedPrimaryStatus}`, "u"), scenario.name);
+      assert.match(formatted, /migrator log capture failed with status=[1-9][0-9]*/u, scenario.name);
+      if (scenario.migrationStatus === 0) {
+        const interruptedDiagnostic = createDeployDiagnostic({
+          ...result,
+          stdout: `${result.stdout}\nVIRKI_REMOTE_DEPLOY_STARTED=1`,
+          stderr: `${result.stderr}\nVIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=not_confirmed staging=ok migrator_log=ok primary_status=${expectedPrimaryStatus}`,
+        }, { remote: true, phase: "migrator" });
+        const interrupted = formatDeployFailure("Remote deployment failed.",
+          addCleanupDiagnostic(interruptedDiagnostic, { status: 0 }, { remote: true }));
+        assert.match(interrupted, new RegExp(`Primary status: ${expectedPrimaryStatus}\\.`, "u"), scenario.name);
+        assert.match(interrupted, /Migrator log capture failed with status=127\./u, scenario.name);
+        assert.doesNotMatch(interrupted, /Migrator status:/u, scenario.name);
+      }
+    }
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("formatted migrator diagnostics redact complete and truncated private-key blocks", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const captureStart = serverScript.indexOf("capture_sanitized_migrator_log() {");
+  const captureEnd = serverScript.indexOf("\nrun_logged_production_migrator() {", captureStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-migrator-pem-log-"));
+  const begin = ["-----", "BEGIN ", "PRIVATE KEY", "-----"].join("");
+  const end = ["-----", "END ", "PRIVATE KEY", "-----"].join("");
+  const bodySecret = "synthetic-private-key-body-sentinel";
+  const completeSafeLine = "safe-after-complete-key-sentinel";
+  const truncatedTail = "synthetic-truncated-private-key-tail-sentinel";
+
+  try {
+    assert.ok(captureStart >= 0 && captureEnd > captureStart);
+    for (const truncated of [false, true]) {
+      const inputLines = truncated
+        ? ["safe-before-key-sentinel", begin, bodySecret, truncatedTail]
+        : ["safe-before-key-sentinel", begin, bodySecret, end, completeSafeLine];
+      const emitInput = inputLines.map((line) => `printf '%s\\n' '${line}'`).join("\n");
+      const runner = [
+        "set -Eeuo pipefail",
+        `output_file='${path.join(temporary, truncated ? "truncated.log" : "complete.log")}'`,
+        serverScript.slice(captureStart, captureEnd),
+        `{ ${emitInput}; } | capture_sanitized_migrator_log "$output_file"`,
+        "printf '%s\\n' 'VIRKI_REMOTE_DEPLOY_STARTED=1'",
+        "printf '%s\\n' 'VIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=71'",
+        "while IFS= read -r line || [[ -n \"$line\" ]]; do printf 'VIRKI_MIGRATOR_LOG|%s\\n' \"$line\"; done < \"$output_file\"",
+        "exit 71",
+      ].join("\n");
+      const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+      assert.equal(result.status, 71, result.stderr);
+      const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "migrator" });
+      const formatted = formatDeployFailure("Committed production migrations could not be applied.", diagnostic);
+
+      assert.match(formatted, /REDACTED sensitive migrator output/u);
+      assert.doesNotMatch(formatted, /synthetic-private-key-body-sentinel/u);
+      assert.doesNotMatch(formatted, /synthetic-truncated-private-key-tail-sentinel/u);
+      assert.ok(!formatted.includes(begin), "the PEM opening line must be removed from formatted output");
+      assert.ok(!formatted.includes(end), "the PEM ending line must also be removed from formatted output");
+      assert.match(formatted, /safe-before-key-sentinel/u);
+      if (truncated) {
+        assert.match(formatted, /primary status=71/u);
+      } else {
+        assert.match(formatted, /safe-after-complete-key-sentinel/u, "safe output after END must remain available");
+      }
+    }
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("deploy staging cleanup remains reachable through migration logging and service resume", () => {
+  const migratorStart = serverScript.indexOf("run_logged_production_migrator() {");
+  const migratorEnd = serverScript.indexOf("\napply_production_migrations() {", migratorStart);
+  const migrator = serverScript.slice(migratorStart, migratorEnd);
+  const maintenanceStart = serverScript.indexOf("maintenance_on() {");
+  const maintenanceEnd = serverScript.indexOf("\nstop_routed_services() {", maintenanceStart);
+  const maintenance = serverScript.slice(maintenanceStart, maintenanceEnd);
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const resume = serverScript.slice(resumeStart, resumeEnd);
+  const trapInstallerStart = serverScript.indexOf("install_action_exit_trap() {");
+  const trapInstallerEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", trapInstallerStart);
+  const trapInstaller = serverScript.slice(trapInstallerStart, trapInstallerEnd);
+  const deployCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_deploy() {"), serverScript.indexOf("\ncleanup_failed_first_install() {"));
+
+  assert.doesNotMatch(migrator, /trap\s+['"][^\n]*EXIT/u, "migrator logging must not replace the action cleanup trap");
+  const transitionGuard = maintenance.indexOf("assert_migration_guard_absent");
+  const transitionStart = maintenance.indexOf("maintenance_transition_started=true");
+  const transitionTunnelStop = maintenance.indexOf("compose stop cloudflared");
+  assert.ok(transitionGuard >= 0 && transitionStart > transitionGuard
+    && transitionStart < transitionTunnelStop,
+  "deploy cleanup may stop routed services only after maintenance preconditions pass and the transition starts");
+  assert.match(maintenance, /install_action_exit_trap/u);
+  assert.match(resume, /install_action_exit_trap/u);
+  assert.match(resume, /if \[\[ "\$action" != deploy \]\]; then\n\s*trap - EXIT/u);
+  assert.match(trapInstaller, /if \[\[ "\$action" == deploy \]\]; then\n\s*trap 'cleanup_failed_deploy "\$\?"' EXIT/u);
+  assert.match(deployCleanup, /cleanup_deploy_migrator_log[\s\S]*?cleanup_deploy_staging "\$revision" "\$archive_id"/u);
+});
+
+test("failed deploy preflight cleanup preserves routed services before maintenance transition", () => {
+  const stopStart = serverScript.indexOf("stop_routed_services() {");
+  const stopEnd = serverScript.indexOf("\nstop_tunnel_on_failure() {", stopStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const result = spawnSync("bash", ["-c", [
+    serverScript.slice(stopStart, stopEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    "application_services=(public-site hub email-worker)",
+    "deploy_diagnostics_enabled=false",
+    "maintenance_transition_started=false",
+    "deploy_migrator_log_path=",
+    "compose() { [[ \"$1\" == stop ]] || return 91; return 0; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf 'staging-cleaned\\n'; return 0; }",
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "trap 'cleanup_failed_deploy \"$?\"' EXIT",
+    "assert_backup_encryption_ready() { return 1; }",
+    "assert_backup_encryption_ready || exit 23",
+  ].join("\n")], { encoding: "utf8" });
+
+  assert.ok(stopStart >= 0 && stopEnd > stopStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+  assert.equal(result.status, 23, result.stderr);
+  assert.match(result.stdout, /staging-cleaned/u);
+  assert.doesNotMatch(result.stderr, /Routed service stop (?:confirmed|could not be confirmed)/u,
+    "a backup-encryption refusal before maintenance must not stop active routed services");
+});
+
+test("failed deploy cleanup reports maintenance and Tunnel state after stopping routed services", { skip: process.platform !== "linux" ? "Requires Linux Bash." : false }, () => {
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const cleanup = serverScript.slice(cleanupStart, cleanupEnd);
+  const result = spawnSync("bash", ["-c", [
+    cleanup,
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "maintenance_transition_started=true",
+    "deploy_diagnostics_enabled=true",
+    "deploy_resume_confirmed=false",
+    "maintenance_path=/dev/null",
+    "migration_guard_path=/__virki_test_migration_guard",
+    "deploy_tunnel_stop_result=not_attempted",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "stop_routed_services() { deploy_tunnel_stop_result=confirmed; printf 'routed-services-stopped\\n'; return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { return 0; }",
+    "cleanup_failed_deploy 23",
+  ].join("\n")], { encoding: "utf8" });
+
+  assert.equal(result.status, 23);
+  assert.match(result.stdout, /routed-services-stopped/u);
+  assert.match(result.stderr, /VIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=confirmed staging=ok migrator_log=ok primary_status=23/u);
+});
+
+test("successful service resume followed by staging cleanup failure reports the completed production state", { skip: process.platform !== "linux" ? "Requires Linux Bash." : false }, () => {
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const trapStart = cleanupEnd + 1;
+  const trapEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", trapStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-deploy-resumed-cleanup-"));
+  const maintenancePath = path.join(temporary, "maintenance");
+  writeFileSync(maintenancePath, "maintenance\n");
+  const runner = [
+    serverScript.slice(resumeStart, resumeEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    serverScript.slice(trapStart, trapEnd),
+    `root='${temporary}'`,
+    `maintenance_path='${maintenancePath}'`,
+    `migration_guard_path='${path.join(temporary, "migration-guard")}'`,
+    `verification_path='${path.join(temporary, "verification")}'`,
+    "action=deploy",
+    "deploy_resume_confirmed=false",
+    "maintenance_transition_started=true",
+    "deploy_migrator_log_path=",
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbbbbbb",
+    "application_services=(hub oidc-issuer)",
+    "deploy_diagnostics_enabled=true",
+    "tunnel_state=stopped",
+    "compose() { if [[ \"$1 $2 $3\" == 'up --detach cloudflared' ]]; then tunnel_state=running; elif [[ \"$1 $2\" == 'stop cloudflared' ]]; then tunnel_state=stopped; fi; return 0; }",
+    "assert_tunnel_stopped() { [[ \"$tunnel_state\" == stopped ]]; }",
+    "assert_tunnel_running() { [[ \"$tunnel_state\" == running && ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" ]]; }",
+    "assert_no_maintenance() { [[ ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" && ! -e \"$migration_guard_path\" && ! -L \"$migration_guard_path\" ]]; }",
+    "recover_interrupted_verified_resume() { :; }",
+    "assert_backup_verified() { :; }",
+    "run_migration_status() { :; }",
+    "verify_migration_schema() { :; }",
+    "reconcile_application_database_roles() { :; }",
+    "activate_source() { :; }",
+    "assert_revisions() { :; }",
+    "assert_loopback_ports() { :; }",
+    "assert_production_mail_worker_ready() { :; }",
+    "assert_health() { :; }",
+    "sync() { :; }",
+    "stop_routed_services() { printf 'unexpected routed-service stop\\n' >&2; return 0; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf 'staging cleanup failed\\n' >&2; return 1; }",
+    "install_action_exit_trap",
+    "resume_services true",
+    "exit 0",
+  ].join("\n");
+
+  try {
+    assert.ok(resumeStart >= 0 && resumeEnd > resumeStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+    assert.ok(trapEnd > trapStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /VIRKI_DEPLOY_RESULT=completed_cleanup_failed maintenance=inactive tunnel=running staging=failed migrator_log=ok post_resume_status=0/u);
+    assert.match(result.stderr, /deployment completed/i);
+    assert.doesNotMatch(result.stderr, /unexpected routed-service stop/u,
+      "a staging cleanup failure after verified resume must not stop the healthy production services");
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("failed deploy cleanup reports routed-service stop failure separately and preserves the primary status", { skip: process.platform !== "linux" ? "Requires a Linux shell." : false }, () => {
+  const stopStart = serverScript.indexOf("stop_routed_services() {");
+  const stopEnd = serverScript.indexOf("\nstop_tunnel_on_failure() {", stopStart);
+  const cleanupStart = serverScript.indexOf("cleanup_failed_deploy() {");
+  const cleanupEnd = serverScript.indexOf("\ninstall_action_exit_trap() {", cleanupStart);
+  const temporary = mkdtempSync(path.join(os.tmpdir(), "virki-deploy-stop-cleanup-"));
+  const attemptsPath = path.join(temporary, "stop-attempts.txt");
+  const stagingPath = path.join(temporary, "staging-cleaned.txt");
+  const runner = [
+    serverScript.slice(stopStart, stopEnd),
+    serverScript.slice(cleanupStart, cleanupEnd),
+    "application_services=(public-site hub email-worker)",
+    "deploy_diagnostics_enabled=true",
+    `attempts_path='${attemptsPath}'`,
+    `staging_path='${stagingPath}'`,
+    "revision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "archive_id=bbbbbbbbbbbbbbbbbbbb",
+    "maintenance_transition_started=true",
+    "compose() { [[ \"$1\" == stop ]] || return 91; printf '%s\\n' \"$2\" >> \"$attempts_path\"; [[ \"$2\" != hub ]]; }",
+    "cleanup_deploy_migrator_log() { return 0; }",
+    "verify_cleanup_target() { return 0; }",
+    "cleanup_deploy_staging() { printf '%s\\n' attempted > \"$staging_path\"; return 0; }",
+    "cleanup_failed_deploy 23",
+  ].join("\n");
+
+  try {
+    assert.ok(stopStart >= 0 && stopEnd > stopStart && cleanupStart >= 0 && cleanupEnd > cleanupStart);
+    const result = spawnSync("bash", ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+    assert.equal(result.status, 23, result.stderr);
+    assert.match(result.stderr, /Routed service stop could not be confirmed/u);
+    assert.doesNotMatch(result.stderr, /Deployment staging cleanup could not be confirmed/u,
+      "successful staging removal must not be reported as failed due to a service-stop error");
+    for (const service of ["cloudflared", "public-site", "hub", "email-worker"]) {
+      assert.match(result.stderr, new RegExp(`Routed service stop (?:confirmed|could not be confirmed) for ${service}\\.`, "u"),
+        `stop result must be reported separately for ${service}`);
+    }
+    const diagnostic = createDeployDiagnostic(result, { remote: true, phase: "remote_deploy" });
+    const cleanupDiagnostic = addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment stopped.", cleanupDiagnostic);
+    assert.equal(cleanupDiagnostic.remotePrimaryStatus, 23, "the remote diagnostic must preserve the primary exit status");
+    assert.equal(cleanupDiagnostic.cleanupStatus, 0, "staging cleanup status must remain separate");
+    assert.match(formatted, /Deployment result: interrupted\./u);
+    assert.match(formatted, /Primary status: 23\./u, "the operator diagnostic must render the primary exit status");
+    assert.match(formatted, /Remote cleanup: initial staging cleanup confirmed;/u,
+      "the operator diagnostic must report the initial staging cleanup independently");
+    assert.match(formatted, /The client staging-cleanup retry confirmed removal \(cleanup status=0\)\./u,
+      "the operator diagnostic must report the staging cleanup retry status");
+    assert.match(formatted,
+      /routed service stops=cloudflared:confirmed,public-site:confirmed,hub:failed,email-worker:confirmed/u,
+      "the formatted operator diagnostic must include safe per-service stop results");
+    assert.equal(readFileSync(attemptsPath, "utf8").trim().split("\n").join(","),
+      "cloudflared,public-site,hub,email-worker", "every routed service must be attempted after one stop fails");
+    assert.equal(readFileSync(stagingPath, "utf8"), "attempted\n", "staging cleanup still runs after stop failure");
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("first-install failure keeps PostgreSQL and staging cleanup reachable", () => {
+  const firstInstallCleanup = serverScript.slice(serverScript.indexOf("cleanup_failed_first_install() {"), serverScript.indexOf("\nactivate_source() {"));
+  const dispatchStart = serverScript.indexOf('if [[ "$action" == first-install ]]; then\n  trap \'cleanup_failed_first_install "$?"\' EXIT');
+  const firstInstallStart = serverScript.indexOf("\n  first-install)\n", serverScript.indexOf('case "$action" in'));
+  const firstInstallEnd = serverScript.indexOf("\n  first-install-recovery)", firstInstallStart);
+  const firstInstall = serverScript.slice(firstInstallStart, firstInstallEnd);
+  const migrationAt = firstInstall.indexOf("compose --profile migration run --rm --no-deps migrate");
+  const trapClearAt = firstInstall.indexOf("trap - EXIT");
+
+  assert.ok(dispatchStart >= 0, "first-install must register its cleanup handler before action dispatch");
+  assert.match(firstInstallCleanup, /compose stop postgres[\s\S]*?cleanup_deploy_staging "\$revision" "\$archive_id"/u);
+  assert.ok(migrationAt >= 0 && trapClearAt > migrationAt, "first-install must retain its failure handler through migrations");
+  assert.doesNotMatch(firstInstall, /trap\s+['"][^\n]*EXIT/u, "first-install must keep its initial failure cleanup handler until success");
 });
 
 test("first install tolerates its own staged revision without allowing unrelated releases", () => {
@@ -507,6 +957,16 @@ test("first install reconciles roles and proves migrator TCP login before Prisma
   assert.match(probe, /AUTH=FAIL:TARGET_MISMATCH/u);
   assert.match(serverScript, /\[\[ "\$result" == AUTH=PASS \]\]/u);
   assert.doesNotMatch(probe, /127\.0\.0\.1|PGPASSWORD/u);
+});
+
+test("runtime DELETE grants stay aligned with the production least-privilege verifier", () => {
+  const roleScript = readFileSync(new URL("../infra/postgres-init/10-virki-database-roles.sh", import.meta.url), "utf8");
+  const granted = roleScript.match(/FOREACH table_name IN ARRAY ARRAY\[([\s\S]*?)\]\s+LOOP/u);
+  const verified = serverScript.match(/relation\.relname NOT IN \(([^)]*)\) AND has_table_privilege\('virki_runtime', relation\.oid, 'DELETE'\)/u);
+  assert.ok(granted, "the runtime DELETE grant list must remain explicit");
+  assert.ok(verified, "the production verifier must keep an explicit runtime DELETE allowlist");
+  const names = (value) => [...value.matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
+  assert.deepEqual(names(verified[1]), names(granted[1]));
 });
 
 test("partial first-install recovery is typed, exact-resource-only, and checkpointed", () => {
@@ -736,6 +1196,7 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
       });
       const result = runRecovery(target);
       assert.equal(result.status, 1);
+      assert.doesNotMatch(result.output, /local: marker_path: readonly variable/u);
       assert.match(result.output, /Verified the exact retained partial first-install target/u);
       assert.match(result.output, /Verified GHCR provenance manifest is missing or unsafe/u);
       assert.ok(result.dockerCalls.some((call) => call.includes(".Config.Image")));
@@ -746,6 +1207,26 @@ test("Linux first-install shell guard accepts only a pristine Virki target befor
       assert.equal(contaminated.status, 1);
       assert.match(contaminated.output, /backup directory contains unverified artifacts/u);
       assert.deepEqual(contaminated.dockerCalls, []);
+    });
+
+    await suite.test("recovery refuses a stale but intact verified backup before image or database work", () => {
+      const backupName = "virki-20261010-120000-abcdef.dump.enc";
+      const target = partialRecoveryFixture("recovery-stale-backup", ({ root, backups }) => {
+        writeFileSync(path.join(backups, backupName), "", { mode: 0o600 });
+        writeFileSync(path.join(root, ".virki-migration-verification"), [
+          `revision=${revision}`,
+          `backup_name=${backupName}`,
+          "backup_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          `verified_at=${new Date(Date.now() - 86_401_000).toISOString()}`,
+          "",
+        ].join("\n"), { mode: 0o600 });
+      });
+      const checkpoint = readFileSync(path.join(target.root, ".virki-first-install-recovery"), "utf8");
+      const result = runRecovery(target);
+      assert.equal(result.status, 1);
+      assert.match(result.output, /Verified backup is stale/u);
+      assert.deepEqual(result.dockerCalls, []);
+      assert.equal(readFileSync(path.join(target.root, ".virki-first-install-recovery"), "utf8"), checkpoint);
     });
 
     await suite.test("recovery accepts the pinned PostgreSQL image reference and safely repeats a prepared checkpoint", () => {
@@ -1243,6 +1724,760 @@ test("production Compose uses the exact loaded runtime and migration image tags"
   assert.match(serverScript, /export VIRKI_MIGRATOR_IMAGE="virki-migrator-ci:\$revision"/u);
 });
 
+test("maintenance-off rejects the pinned PREPARED checkpoint before stopping or reconciling services", () => {
+  const resumeStart = serverScript.indexOf("resume_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart);
+
+  const runner = [
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    serverScript.slice(resumeStart, resumeEnd),
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "migration_guard_phase=PREPARED",
+    "migration_guard_revision=\"$revision\"",
+    "maintenance_path=/etc/hosts",
+    "migration_guard_path=/dev/null",
+    "application_services=(public-site hub)",
+    "read_migration_guard() { :; }",
+    "assert_migration_guard_verified() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$revision\" ]] || fail 'Migration checkpoint unverified: service resume forbidden.'; }",
+    "recover_interrupted_verified_resume() { :; }",
+    "assert_backup_verified() { printf 'backup-proof-ok\\n'; }",
+    "install_action_exit_trap() { :; }",
+    "compose() { printf 'compose %s\\n' \"$*\" >&2; return 0; }",
+    "assert_tunnel_stopped() { :; }",
+    "run_migration_status() { printf 'migration-status-ok\\n'; }",
+    "verify_migration_schema() { printf 'schema-ok\\n'; }",
+    "reconcile_application_database_roles() { printf 'roles-reconciled\\n'; }",
+    "resume_services",
+  ].join("\n");
+  const result = spawnSync(bashExecutable, ["-c", runner], { encoding: "utf8", timeout: 5_000 });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 79, result.stderr);
+  assert.match(result.stdout, /backup-proof-ok/u, result.stderr);
+  assert.doesNotMatch(result.stdout, /roles-reconciled/u,
+    "a PREPARED checkpoint must never reconcile database roles through maintenance-off");
+  assert.doesNotMatch(result.stderr, /compose stop cloudflared/u,
+    "a PREPARED checkpoint must be rejected before changing routed-service state");
+  assert.match(result.stderr, /Migration checkpoint unverified: service resume forbidden\./u);
+});
+
+test("prepared resume verifies the exact checkpoint before any resume side effects", () => {
+  const resumeStart = serverScript.indexOf("resume_prepared_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart, "the pinned prepared resume entry point is missing");
+
+  const run = (revision) => spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "tmp=$(mktemp -d)",
+    "trap 'rm -rf -- \"$tmp\"' EXIT",
+    "maintenance_path=\"$tmp/.virki-maintenance\"",
+    "migration_guard_path=\"$tmp/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$tmp/.virki-prepared-resume-pending\"",
+    ": > \"$maintenance_path\"",
+    serverScript.slice(resumeStart, resumeEnd),
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    `revision=${revision}`,
+    "assert_prepared_recovery_verified() { printf 'checkpoint-verified\\n'; }",
+    "resume_services() { printf 'services-resumed\\n'; }",
+    "resume_prepared_services",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+
+  const accepted = run("3ff3b82dae97d3f34724e4fecff36db873e9c4db");
+  assert.equal(accepted.error, undefined, String(accepted.error));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /checkpoint-verified[\s\S]*services-resumed/u);
+
+  const rejected = run("f".repeat(40));
+  assert.equal(rejected.error, undefined, String(rejected.error));
+  assert.equal(rejected.status, 79, rejected.stderr);
+  assert.equal(rejected.stdout, "", "a different staged SHA must fail before checkpoint or service handling");
+  assert.match(rejected.stderr, /Prepared resume revision does not match the pinned accepted release\./u);
+
+  assert.match(serverScript, /allowed_actions='[^']*maintenance-off-prepared/u);
+  assert.match(serverScript, /state_changing_actions='[^']*maintenance-off-prepared/u,
+    "prepared maintenance resume must acquire the production state lock");
+  const actionStart = serverScript.indexOf("  maintenance-off-prepared)\n");
+  const actionEnd = serverScript.indexOf("\n  status)\n", actionStart);
+  assert.ok(actionStart >= 0 && actionEnd > actionStart, "the prepared maintenance action is not dispatched");
+  const dispatched = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "action=maintenance-off-prepared",
+    "resume_prepared_services() { printf 'prepared-resume-dispatched\\n'; }",
+    'case "$action" in',
+    serverScript.slice(actionStart, actionEnd),
+    "esac",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+  assert.equal(dispatched.error, undefined, String(dispatched.error));
+  assert.equal(dispatched.status, 0, dispatched.stderr);
+  assert.equal(dispatched.stdout, "prepared-resume-dispatched\n");
+});
+
+test("prepared resume restores the pinned VERIFIED orphan before checkpoint confirmation", () => {
+  const resumeStart = serverScript.indexOf("resume_prepared_services() {");
+  const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resumeStart >= 0 && resumeEnd > resumeStart, "the pinned prepared resume entry point is missing");
+
+  const result = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "tmp=$(mktemp -d)",
+    "trap 'rm -rf -- \"$tmp\"' EXIT",
+    "maintenance_path=\"$tmp/.virki-maintenance\"",
+    "migration_guard_path=\"$tmp/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$tmp/.virki-prepared-resume-pending\"",
+    ": > \"$migration_guard_path\"",
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "migration_guard_phase=VERIFIED",
+    "migration_guard_revision=\"$revision\"",
+    serverScript.slice(resumeStart, resumeEnd),
+    "recover_interrupted_verified_resume() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$prepared_recovery_revision\" ]] || fail 'Orphaned unverified migration guard requires independent recovery.'; printf 'revision=%s\\n' \"$revision\" > \"$maintenance_path\"; printf 'maintenance-restored\\n'; }",
+    "assert_prepared_recovery_verified() { [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$prepared_recovery_revision\" && -f \"$maintenance_path\" && ! -L \"$maintenance_path\" ]] || fail 'Prepared recovery confirmation requires maintenance mode.'; printf 'checkpoint-verified\\n'; }",
+    "resume_services() { printf 'services-resumed\\n'; }",
+    "resume_prepared_services",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /maintenance-restored[\s\S]*checkpoint-verified[\s\S]*services-resumed/u,
+    "a pinned VERIFIED orphan must restore maintenance before ordinary resume checks");
+});
+
+test("pinned prepared recovery accepts a renewed backup proof while preserving the original backup identity", () => {
+  const verifiedStart = serverScript.indexOf("assert_prepared_recovery_verified() {");
+  const verifiedEnd = serverScript.indexOf("\n# Row counts of every table", verifiedStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(verifiedStart >= 0 && verifiedEnd > verifiedStart, "the prepared checkpoint verification entry point is missing");
+
+  const result = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "tmp=$(mktemp -d)",
+    "trap 'rm -rf -- \"$tmp\"' EXIT",
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "migration_guard_phase=VERIFIED",
+    "migration_guard_revision=\"$revision\"",
+    "migration_guard_backup_name=virki-20261217-120000-cafeba.dump.enc",
+    `migration_guard_backup_hash=${"a".repeat(64)}`,
+    "migration_guard_origin_name=virki-20261216-120000-deadbe.dump.enc",
+    `migration_guard_origin_hash=${"b".repeat(64)}`,
+    "maintenance_path=\"$tmp/.virki-maintenance\"",
+    ": > \"$maintenance_path\"",
+    "read_migration_guard() { :; }",
+    "assert_prepared_recovery_services_stopped() { printf 'services-stopped\\n'; }",
+    "assert_migration_guard_verified() {",
+    "  [[ \"$migration_guard_phase\" == VERIFIED && \"$migration_guard_revision\" == \"$prepared_recovery_revision\" && \"$migration_guard_origin_name\" == virki-20261216-120000-deadbe.dump.enc && \"$migration_guard_origin_hash\" == \"$EXPECTED_ORIGIN_HASH\" ]] || fail 'The immutable original backup identity was not preserved.'",
+    "  printf 'fresh-backup-proof-verified\\n'",
+    "}",
+    "run_migration_status() { printf 'migration-status-ok\\n'; }",
+    "verify_migration_schema() { printf 'schema-ok\\n'; }",
+    "verify_first_install_role_contract() { printf 'first-role-contract-ok\\n'; }",
+    "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
+    serverScript.slice(verifiedStart, verifiedEnd),
+    "assert_prepared_recovery_verified",
+  ].join("\n")], {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: { ...process.env, EXPECTED_ORIGIN_HASH: "b".repeat(64) },
+  });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /fresh-backup-proof-verified/u);
+});
+
+test("prepared Tunnel failure cleanup leaves services stopped and its retry restores them before checks", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("assert_prepared_resume_pending_absent"),
+    sourceFunction("assert_migration_guard_absent"),
+    sourceFunction("assert_no_maintenance"),
+    sourceFunction("read_migration_guard"),
+    sourceFunction("assert_original_migration_backup"),
+    sourceFunction("assert_prepared_resume_pending"),
+    sourceFunction("clear_prepared_resume_pending"),
+    sourceFunction("stop_routed_services"),
+    sourceFunction("install_action_exit_trap"),
+    sourceFunction("assert_tunnel_running"),
+    ...(serverScript.includes("assert_tunnel_connected() {") ? [sourceFunction("assert_tunnel_connected")] : []),
+    sourceFunction("prepared_tunnel_compose_override"),
+    (() => {
+      const start = serverScript.indexOf("start_prepared_tunnel() (");
+      const end = start >= 0 ? serverScript.indexOf("\n)\n", start) : -1;
+      return start >= 0 && end > start ? serverScript.slice(start, end + 2) : "";
+    })(),
+    sourceFunction("resume_prepared_tunnel_after_interruption"),
+    sourceFunction("resume_prepared_services"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-handoff-recovery-"));
+  const targetRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+  const backupName = "virki-20000101-000000-deadbe.dump.enc";
+  const backupPath = path.join(temporaryDirectory, "backups", backupName);
+  const backupContents = "synthetic original backup retained across public handoff";
+  const backupHash = createHash("sha256").update(backupContents).digest("hex");
+  const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
+  const pendingPath = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
+  const tempDirectory = path.join(temporaryDirectory, ".deploy-tmp");
+  const composePath = path.join(temporaryDirectory, "compose-events");
+  const failureTracePath = path.join(temporaryDirectory, "failure-trace");
+  const disconnectedTracePath = path.join(temporaryDirectory, "disconnected-trace");
+  const hungTracePath = path.join(temporaryDirectory, "hung-trace");
+  const timeoutTracePath = path.join(temporaryDirectory, "timeout-trace");
+  const probeStartedPath = path.join(temporaryDirectory, "readiness-probe-started");
+  const firstProbeFailedPath = path.join(temporaryDirectory, "readiness-first-probe-failed");
+  const retryTracePath = path.join(temporaryDirectory, "retry-trace");
+  const applicationServices = ["public-site", "hub", "oidc-issuer", "session-cleanup", "audit-maintenance", "email-worker"];
+  mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
+  mkdirSync(tempDirectory, { mode: 0o700 });
+  writeFileSync(backupPath, backupContents, { mode: 0o600 });
+  writeFileSync(guardPath, [
+    "phase=VERIFIED", `revision=${targetRevision}`, `backup_name=${backupName}`, `backup_sha256=${backupHash}`,
+    "snapshot_identity=1|2|3", `snapshot_recovery=${"b".repeat(64)}`,
+    `origin_backup_name=${backupName}`, `origin_backup_sha256=${backupHash}`, "",
+  ].join("\n"), { mode: 0o600 });
+  writeFileSync(pendingPath, `phase=VALIDATED\nrevision=${targetRevision}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, "cloudflared.state"), "stopped\n", { mode: 0o600 });
+  for (const service of applicationServices) {
+    writeFileSync(path.join(temporaryDirectory, `${service}.state`), "running\n", { mode: 0o600 });
+  }
+
+  const shellCommand = [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "root=$(cd \"$TEST_ROOT\" && pwd -P)",
+    "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+    "action=maintenance-off-prepared",
+    "release_dir=\"$root/releases\"",
+    "source_dir=\"$release_dir/$prepared_recovery_revision\"",
+    "temp_dir=\"$root/.deploy-tmp\"",
+    "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
+    "maintenance_path=\"$root/.virki-maintenance\"",
+    "backup_dir=\"$root/backups\"",
+    "application_services=(public-site hub oidc-issuer session-cleanup audit-maintenance email-worker)",
+    "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
+    "id() { printf '1000\\n'; }",
+    "sync() { :; }",
+    "compose() {",
+    "  printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"",
+    "  printf 'compose %s\\n' \"$*\" >> \"$TEST_TRACE\"",
+    "  case \"$*\" in",
+    "    'ps -q cloudflared') printf 'test-cloudflared\\n' ;;",
+    "    'stop '*) printf 'stopped\\n' > \"$TEST_ROOT/$2.state\" ;;",
+    "    'up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker') for service in public-site hub oidc-issuer session-cleanup audit-maintenance email-worker; do printf 'running\\n' > \"$TEST_ROOT/$service.state\"; done ;;",
+    "    'up --detach cloudflared') [[ \"$FAIL_TUNNEL_START\" != 1 ]] || return 1; printf 'running\\n' > \"$TEST_ROOT/cloudflared.state\" ;;",
+    "  esac",
+    "}",
+    "compose_with_override() {",
+    "  local override=$1",
+    "  shift",
+    "  [[ \"$*\" == 'up --detach cloudflared' ]] || fail 'Prepared Compose override was used for the wrong action.'",
+    "  [[ \"$(cat -- \"$override\")\" == $'services:\\n  cloudflared:\\n    command: [\"tunnel\", \"--metrics\", \"127.0.0.1:20241\", \"--no-autoupdate\", \"run\"]' ]] || fail 'Prepared Tunnel Compose override did not pin loopback readiness.'",
+    "  printf 'compose-override-verified\\n' >> \"$TEST_TRACE\"",
+    "  compose \"$@\"",
+    "}",
+    "docker() {",
+    "  case \"$1\" in",
+    "    inspect) [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running ]] && printf 'true\\n' || printf 'false\\n' ;;",
+    "    exec)",
+    "      printf 'docker %s\\n' \"$*\" >> \"$TEST_TRACE\"",
+    "      if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && ! -e \"$TEST_PROBE_FIRST_FAILED\" ]]; then",
+    "        printf 'failed\\n' > \"$TEST_PROBE_FIRST_FAILED\"",
+    "        return 1",
+    "      fi",
+    "      if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && -e \"$TEST_PROBE_FIRST_FAILED\" && \"$*\" == *' ready' ]]; then",
+    "        printf 'started\\n' > \"$TEST_PROBE_STARTED\"",
+    "        while :; do :; done",
+    "      fi",
+    "      [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == running && \"$TEST_TUNNEL_CONNECTED\" == 1 ]]",
+    "      ;;",
+    "    *) return 1 ;;",
+    "  esac",
+    "}",
+    "timeout() {",
+    "  local timeout_signal=$1 requested_timeout=$2 status",
+    "  [[ \"$timeout_signal\" == --signal=KILL && \"$requested_timeout\" =~ ^[1-9][0-9]*s$ ]] || fail 'Readiness probe did not receive the remaining-deadline timeout.'",
+    "  printf '%s\\n' \"$requested_timeout\" >> \"$TEST_TIMEOUT_TRACE\"",
+    "  local remaining_seconds=${requested_timeout%s}",
+    "  shift 2",
+    "  if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first && -e \"$TEST_PROBE_FIRST_FAILED\" && \"$*\" == *' ready' ]]; then",
+    "    \"$@\" &",
+    "    local probe_pid=$! startup_spins",
+    "    for ((startup_spins = 0; startup_spins < 100000; startup_spins++)); do [[ -f \"$TEST_PROBE_STARTED\" ]] && break; done",
+    "    [[ -f \"$TEST_PROBE_STARTED\" ]] || { kill -KILL \"$probe_pid\" 2>/dev/null || :; wait \"$probe_pid\" 2>/dev/null || :; fail 'Readiness probe did not reach its hung state.'; }",
+    "    kill -KILL \"$probe_pid\" 2>/dev/null || :",
+    "    wait \"$probe_pid\" 2>/dev/null || :",
+    "    SECONDS=$((SECONDS + remaining_seconds))",
+    "    return 124",
+    "  fi",
+    "  if \"$@\"; then",
+    "    return 0",
+    "  else",
+    "    status=$?",
+    "    if [[ \"$TEST_TUNNEL_CONNECTED\" == hang-after-first ]]; then",
+    "      SECONDS=$((SECONDS + remaining_seconds - 1))",
+    "    else",
+    "      SECONDS=$((SECONDS + remaining_seconds))",
+    "    fi",
+    "    return \"$status\"",
+    "  fi",
+    "}",
+    "sleep() { :; }",
+    "assert_tunnel_stopped() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel is not stopped.'; }",
+    "assert_active_source() { [[ \"$TEST_ACTIVE_REVISION\" == \"$revision\" ]] || fail 'Active release is not the pinned revision.'; }",
+    "run_migration_status() { printf 'migration-status-ok\\n'; }",
+    "verify_migration_schema() { printf 'schema-ok\\n'; }",
+    "verify_first_install_role_contract() { printf 'first-role-contract-ok\\n'; }",
+    "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
+    "assert_revisions() { for service in \"${application_services[@]}\"; do [[ \"$(cat -- \"$TEST_ROOT/$service.state\")\" == running ]] || fail \"Application service $service was not restored before retry checks.\"; done; [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before application checks completed.'; printf 'revisions-ok\\n' >> \"$TEST_TRACE\"; printf 'revisions-ok\\n'; }",
+    "assert_loopback_ports() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before port checks completed.'; printf 'ports-ok\\n' >> \"$TEST_TRACE\"; printf 'ports-ok\\n'; }",
+    "assert_production_mail_worker_ready() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before worker checks completed.'; printf 'worker-ready\\n' >> \"$TEST_TRACE\"; printf 'worker-ready\\n'; }",
+    "assert_health() { [[ \"$(cat -- \"$TEST_ROOT/cloudflared.state\")\" == stopped ]] || fail 'Tunnel opened before health checks completed.'; printf 'health-ok\\n' >> \"$TEST_TRACE\"; printf 'health-ok\\n'; }",
+    functions,
+    "resume_prepared_services",
+  ].join("\n");
+
+  const attempt = (failTunnelStart, tunnelConnected, tracePath, timeoutMs = 5_000) => spawnSync(bashExecutable, ["-s"], {
+    encoding: "utf8",
+    input: shellCommand,
+    timeout: timeoutMs,
+    env: {
+      ...process.env,
+      TEST_ROOT: temporaryDirectory,
+      TEST_COMPOSE_EVENTS: composePath,
+      TEST_TRACE: tracePath,
+      TEST_TIMEOUT_TRACE: timeoutTracePath,
+      TEST_PROBE_STARTED: probeStartedPath,
+      TEST_PROBE_FIRST_FAILED: firstProbeFailedPath,
+      TEST_ACTIVE_REVISION: targetRevision,
+      FAIL_TUNNEL_START: failTunnelStart ? "1" : "0",
+      TEST_TUNNEL_CONNECTED: typeof tunnelConnected === "string" ? tunnelConnected : tunnelConnected ? "1" : "0",
+    },
+  });
+
+  try {
+    const failed = attempt(true, false, failureTracePath);
+    assert.equal(failed.error, undefined, String(failed.error));
+    assert.equal(failed.status, 79, failed.stdout);
+    assert.match(failed.stderr, /Pinned Cloudflare Tunnel retry failed/u);
+    assert.deepEqual(readFileSync(composePath, "utf8").trim().split(/\r?\n/u).slice(-(applicationServices.length + 1)), [
+      "stop cloudflared", ...applicationServices.map((service) => `stop ${service}`),
+    ], "failure cleanup stops the Tunnel and every application service");
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains after Tunnel start failure");
+    assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after Tunnel start failure");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after Tunnel start failure");
+
+    writeFileSync(timeoutTracePath, "");
+    const disconnected = attempt(false, false, disconnectedTracePath);
+    assert.equal(disconnected.error, undefined, String(disconnected.error));
+    assert.equal(disconnected.status, 79, disconnected.stdout);
+    assert.match(disconnected.stderr, /Cloudflare Tunnel connection was not confirmed/u);
+    const disconnectedTrace = readFileSync(disconnectedTracePath, "utf8");
+    assert.match(disconnectedTrace, /compose up --detach cloudflared[\s\S]*docker exec test-cloudflared cloudflared tunnel --metrics 127\.0\.0\.1:20241 ready/u);
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n",
+      "failure cleanup stops a running but disconnected Tunnel");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains when Tunnel connection cannot be confirmed");
+    assert.equal(existsSync(pendingPath), true, "the retry marker remains when Tunnel connection cannot be confirmed");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after readiness failure");
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available for another retry");
+    assert.deepEqual(readFileSync(timeoutTracePath, "utf8").trim().split(/\r?\n/u), ["60s"],
+      "a disconnected Tunnel is probed only within the total readiness deadline");
+
+    writeFileSync(timeoutTracePath, "");
+    const timedOut = attempt(false, "hang-after-first", hungTracePath);
+    assert.equal(timedOut.error, undefined, String(timedOut.error));
+    assert.equal(timedOut.status, 79, timedOut.stdout);
+    assert.match(timedOut.stderr, /Cloudflare Tunnel connection was not confirmed/u);
+    const hungTimeouts = readFileSync(timeoutTracePath, "utf8").trim().split(/\r?\n/u);
+    assert.deepEqual(hungTimeouts, ["60s", "1s"], "each readiness probe is capped at the time remaining in the overall deadline");
+    assert.match(readFileSync(hungTracePath, "utf8"), /docker exec test-cloudflared cloudflared tunnel --metrics 127\.0\.0\.1:20241 ready/u);
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "stopped\n",
+      "timeout cleanup stops the Tunnel whose readiness probe hung");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "stopped\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), true, "the VERIFIED guard remains after readiness timeout");
+    assert.equal(existsSync(pendingPath), true, "the pinned retry marker remains after readiness timeout");
+    assert.equal(readFileSync(pendingPath, "utf8"), `phase=VALIDATED\nrevision=${targetRevision}\n`);
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "the original backup remains available after readiness timeout");
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary Compose override is removed after readiness timeout");
+
+    const retried = attempt(false, true, retryTracePath);
+    assert.equal(retried.error, undefined, String(retried.error));
+    assert.equal(retried.status, 0, retried.stderr);
+    const retryTrace = readFileSync(retryTracePath, "utf8").trim().split(/\r?\n/u);
+    const appStart = retryTrace.indexOf("compose up --detach --force-recreate public-site hub oidc-issuer session-cleanup audit-maintenance email-worker");
+    const revisionsCheck = retryTrace.indexOf("revisions-ok");
+    const healthCheck = retryTrace.indexOf("health-ok");
+    const tunnelStart = retryTrace.indexOf("compose up --detach cloudflared");
+    const tunnelReadyCheck = retryTrace.indexOf("docker exec test-cloudflared cloudflared tunnel --metrics 127.0.0.1:20241 ready");
+    assert.ok(appStart >= 0 && appStart < revisionsCheck && revisionsCheck < healthCheck && healthCheck < tunnelStart && tunnelStart < tunnelReadyCheck,
+      retryTrace.join("\n"));
+    assert.ok(retryTrace.indexOf("compose-override-verified") < tunnelStart, retryTrace.join("\n"));
+    assert.equal(readFileSync(path.join(temporaryDirectory, "cloudflared.state"), "utf8"), "running\n");
+    for (const service of applicationServices) {
+      assert.equal(readFileSync(path.join(temporaryDirectory, `${service}.state`), "utf8"), "running\n");
+    }
+    assert.equal(existsSync(path.join(temporaryDirectory, ".virki-maintenance")), false);
+    assert.equal(existsSync(guardPath), false, "the VERIFIED guard is removed only after Tunnel confirmation");
+    assert.equal(existsSync(pendingPath), false, "the validated handoff marker remains until recovery completes");
+    assert.deepEqual(readdirSync(tempDirectory), [], "the temporary prepared Compose override is removed after the Tunnel starts");
+    assert.equal(readFileSync(backupPath, "utf8"), backupContents, "legitimate writes do not consume the original backup");
+    assert.match(retried.stdout, /health-ok/u);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("prepared resume retries the pinned Tunnel after its maintenance and checkpoint markers were cleared", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    return start >= 0 && end > start ? serverScript.slice(start, end + 2) : "";
+  };
+  const startPreparedTunnelStart = serverScript.indexOf("start_prepared_tunnel() (");
+  const startPreparedTunnelEnd = startPreparedTunnelStart >= 0
+    ? serverScript.indexOf("\n)\n", startPreparedTunnelStart)
+    : -1;
+  const resume = sourceFunction("resume_prepared_services");
+  const support = [
+    sourceFunction("assert_prepared_resume_pending"),
+    sourceFunction("write_prepared_resume_pending"),
+    sourceFunction("clear_prepared_resume_pending"),
+    sourceFunction("prepared_tunnel_compose_override"),
+    startPreparedTunnelStart >= 0 && startPreparedTunnelEnd > startPreparedTunnelStart
+      ? serverScript.slice(startPreparedTunnelStart, startPreparedTunnelEnd + 2)
+      : "",
+    sourceFunction("resume_prepared_tunnel_after_interruption"),
+  ].filter(Boolean).join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(resume, "the pinned prepared resume entry point is missing");
+
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-tunnel-retry-"));
+  const pendingMarker = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
+  const composeEvents = path.join(temporaryDirectory, "compose-events");
+  mkdirSync(path.join(temporaryDirectory, ".deploy-tmp"), { mode: 0o700 });
+  try {
+    const result = spawnSync(bashExecutable, ["-s"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      input: [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "root=$(cd \"$TEST_ROOT\" && pwd -P)",
+      "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+      "prepared_recovery_revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db",
+      "action=maintenance-off-prepared",
+      "release_dir=\"$root/releases\"",
+      "source_dir=\"$release_dir/$prepared_recovery_revision\"",
+      "temp_dir=\"$root/.deploy-tmp\"",
+      "prepared_resume_pending_path=\"$TEST_PENDING_MARKER\"",
+      "maintenance_path=\"$root/.virki-maintenance\"",
+      "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+      "application_services=(public-site hub)",
+      "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
+      "id() { printf '1000\\n'; }",
+      "assert_active_source() { printf 'active-source-ok\\n'; }",
+      "sync() { :; }",
+      "install_action_exit_trap() { printf 'cleanup-trap-installed\\n'; }",
+      "compose() { printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"; }",
+      "compose_with_override() { local override=$1; shift; [[ \"$*\" == 'up --detach cloudflared' ]] || fail 'Prepared Compose override was used for the wrong action.'; [[ \"$(cat -- \"$override\")\" == $'services:\\n  cloudflared:\\n    command: [\"tunnel\", \"--metrics\", \"127.0.0.1:20241\", \"--no-autoupdate\", \"run\"]' ]] || fail 'Prepared Tunnel Compose override did not pin loopback readiness.'; compose \"$@\"; }",
+      "assert_tunnel_stopped() { printf 'tunnel-stopped\\n'; }",
+      "run_migration_status() { printf 'migration-status-ok\\n'; }",
+      "verify_migration_schema() { printf 'schema-ok\\n'; }",
+      "verify_first_install_role_contract() { [[ \"$#\" -eq 2 && -z \"$1\" && \"$2\" == true ]] || fail 'legacy OIDC compatibility is limited to the pinned prepared release.'; printf 'first-role-contract-ok\\n'; }",
+      "verify_email_worker_role_contract() { printf 'worker-role-contract-ok\\n'; }",
+      "assert_revisions() { printf 'revisions-ok\\n'; }",
+      "assert_loopback_ports() { printf 'ports-ok\\n'; }",
+      "assert_production_mail_worker_ready() { printf 'worker-ready\\n'; }",
+      "assert_health() { printf 'health-ok\\n'; }",
+      "assert_tunnel_connected() { printf 'tunnel-connected\\n'; }",
+      "assert_no_maintenance() { [[ ! -e \"$maintenance_path\" && ! -L \"$maintenance_path\" && ! -e \"$migration_guard_path\" && ! -L \"$migration_guard_path\" && ! -e \"$prepared_resume_pending_path\" && ! -L \"$prepared_resume_pending_path\" ]] || fail 'Prepared resume markers remain.'; printf 'resume-markers-cleared\\n'; }",
+      "recover_interrupted_verified_resume() { printf 'orphan-recovery-called\\n'; }",
+      "assert_prepared_recovery_verified() { fail 'Prepared recovery checkpoint is missing after marker removal.'; }",
+      "resume_services() { fail 'The ordinary resume path must not run after both recovery markers were cleared.'; }",
+      "assert_prepared_resume_pending() { [[ \"$action\" == maintenance-off-prepared && \"$revision\" == \"$prepared_recovery_revision\" && \"$(cat -- \"$prepared_resume_pending_path\")\" == \"revision=$prepared_recovery_revision\" ]] || fail 'Prepared Tunnel retry marker is invalid.'; printf 'pending-marker-validated\\n'; }",
+      "resume_prepared_tunnel_after_interruption() { fail 'The prepared Tunnel retry helper was not loaded.'; }",
+      support,
+      "write_prepared_resume_pending",
+      "[[ \"$(cat -- \"$prepared_resume_pending_path\")\" == $'phase=VALIDATED\\nrevision=3ff3b82dae97d3f34724e4fecff36db873e9c4db' ]] || fail 'Prepared handoff phase is missing.'",
+      resume,
+      "resume_prepared_services",
+      ].join("\n"),
+      env: { ...process.env, TEST_ROOT: temporaryDirectory, TEST_PENDING_MARKER: pendingMarker, TEST_COMPOSE_EVENTS: composeEvents },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    const composeCalls = readFileSync(composeEvents, "utf8").trim().split(/\r?\n/u);
+    assert.deepEqual(composeCalls, [
+      "stop cloudflared",
+      "up --detach --force-recreate public-site hub",
+      "up --detach cloudflared",
+    ]);
+    assert.ok(result.stdout.indexOf("health-ok") < result.stdout.indexOf("tunnel-connected"), result.stdout);
+    assert.ok(result.stdout.indexOf("tunnel-connected") < result.stdout.indexOf("resume-markers-cleared"), result.stdout);
+    assert.match(result.stdout, /resume-markers-cleared/u);
+    assert.equal(existsSync(pendingMarker), false, "the pending marker is removed only after Tunnel confirmation");
+    assert.deepEqual(readdirSync(path.join(temporaryDirectory, ".deploy-tmp")), [], "the temporary Compose override is removed after retry");
+    assert.doesNotMatch(result.stdout, /orphan-recovery-called|ordinary resume path/u);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("generic service starts remain blocked while a pinned prepared Tunnel retry marker exists", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    return start >= 0 && end > start ? serverScript.slice(start, end + 2) : "";
+  };
+  const functions = [
+    sourceFunction("assert_prepared_resume_pending_absent"),
+    sourceFunction("assert_migration_guard_absent"),
+    sourceFunction("assert_no_maintenance"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-tunnel-block-"));
+  const pendingMarker = path.join(temporaryDirectory, ".virki-prepared-resume-pending");
+  try {
+    writeFileSync(pendingMarker, "revision=3ff3b82dae97d3f34724e4fecff36db873e9c4db\n");
+    const result = spawnSync(bashExecutable, ["-c", [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "root=\"$TEST_ROOT\"",
+      "maintenance_path=\"$root/.virki-maintenance\"",
+      "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+      "prepared_resume_pending_path=\"$TEST_PENDING_MARKER\"",
+      functions,
+      "assert_no_maintenance",
+    ].join("\n")], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: { ...process.env, TEST_ROOT: temporaryDirectory, TEST_PENDING_MARKER: pendingMarker },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 79, result.stdout);
+    assert.match(result.stderr, /pinned prepared Tunnel resume is pending/u);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("pinned prepared proof renewal accepts the staged release while current stays on its predecessor", () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("verify_revision"),
+    sourceFunction("assert_active_source"),
+    sourceFunction("assert_backup_marker_integrity"),
+    sourceFunction("assert_backup_verified"),
+    sourceFunction("read_migration_guard"),
+    sourceFunction("assert_original_migration_backup"),
+    sourceFunction("assert_migration_guard_verified"),
+    sourceFunction("assert_migration_guard_renewable"),
+    sourceFunction("rebind_verified_migration_guard"),
+    sourceFunction("renew_prepared_backup_proof"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-backup-renewal-"));
+  const targetRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+  const priorRevision = "f".repeat(40);
+  const sourceArchiveHash = "a".repeat(64);
+  const snapshotIdentity = "1|2|3";
+  const snapshotRecovery = "b".repeat(64);
+  const backupName = "virki-20000101-000000-deadbe.dump.enc";
+  const backupPath = path.join(temporaryDirectory, "backups", backupName);
+  const verificationPath = path.join(temporaryDirectory, ".virki-migration-verification");
+  const guardPath = path.join(temporaryDirectory, ".virki-migration-integrity-guard");
+  const currentLink = path.join(temporaryDirectory, "current");
+  const targetRelease = path.join(temporaryDirectory, "releases", targetRevision);
+  const priorRelease = path.join(temporaryDirectory, "releases", priorRevision);
+  const originalBackup = "synthetic original migration backup";
+  const originalHash = createHash("sha256").update(originalBackup).digest("hex");
+  const maintenancePath = path.join(temporaryDirectory, ".virki-maintenance");
+  const eventFile = path.join(temporaryDirectory, "events");
+  const composeFile = path.join(temporaryDirectory, "compose-events");
+  mkdirSync(path.join(temporaryDirectory, "backups"), { mode: 0o700 });
+  mkdirSync(path.join(targetRelease, "infra"), { recursive: true, mode: 0o700 });
+  mkdirSync(priorRelease, { recursive: true, mode: 0o700 });
+  for (const name of [".env", ".env.oidc", ".env.oidc-data"]) {
+    writeFileSync(path.join(temporaryDirectory, name), "synthetic protected configuration\n", { mode: 0o600 });
+    symlinkSync(path.join(temporaryDirectory, name), path.join(targetRelease, name));
+  }
+  writeFileSync(path.join(targetRelease, "infra/docker-compose.prod.yml"), "services: {}\n");
+  writeFileSync(path.join(targetRelease, "infra/docker-compose.cloudflare.yml"), "services: {}\n");
+  writeFileSync(path.join(targetRelease, ".virki-release"), `revision=${targetRevision}\narchive_sha256=${sourceArchiveHash}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, ".virki-deploy-revision"), `${targetRevision}\n`, { mode: 0o600 });
+  writeFileSync(path.join(temporaryDirectory, ".virki-source-state"), [
+    "source=verified-archive", "branch=main", "clean=true", "ci=success", `revision=${targetRevision}`,
+    `archive_sha256=${sourceArchiveHash}`, "",
+  ].join("\n"), { mode: 0o600 });
+  symlinkSync(`releases/${priorRevision}`, currentLink);
+  writeFileSync(backupPath, originalBackup, { mode: 0o600 });
+  writeFileSync(maintenancePath, "protected\n", { mode: 0o600 });
+  writeFileSync(verificationPath, `revision=${targetRevision}\nbackup_name=${backupName}\nbackup_sha256=${originalHash}\nverified_at=2000-01-01T00:00:00Z\n`, { mode: 0o600 });
+  const guard = (phase) => [
+    `phase=${phase}`, `revision=${targetRevision}`, `backup_name=${backupName}`, `backup_sha256=${originalHash}`,
+    `snapshot_identity=${snapshotIdentity}`, `snapshot_recovery=${snapshotRecovery}`,
+    `origin_backup_name=${backupName}`, `origin_backup_sha256=${originalHash}`, "",
+  ].join("\n");
+  writeFileSync(guardPath, guard("VERIFIED"), { mode: 0o600 });
+
+  const shellCommand = [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "action=backup-verify-prepared",
+    `revision=${targetRevision}`,
+    `prepared_recovery_revision=${targetRevision}`,
+    "root=$(cd \"$TEST_ROOT\" && pwd -P)",
+    "release_dir=\"$root/releases\"",
+    "source_dir=\"$root/releases/$revision\"",
+    "revision_path=\"$root/.virki-deploy-revision\"",
+    "source_state_path=\"$root/.virki-source-state\"",
+    "current_link=\"$root/current\"",
+    "migration_guard_path=\"$root/.virki-migration-integrity-guard\"",
+    "prepared_resume_pending_path=\"$root/.virki-prepared-resume-pending\"",
+    "backup_dir=\"$root/backups\"",
+    "verification_path=\"$root/.virki-migration-verification\"",
+    "migration_guard_identity=",
+    "migration_guard_recovery=",
+    "maintenance_path=\"$root/.virki-maintenance\"",
+    "application_services=(public-site hub)",
+    "stat() { case \"$*\" in *'%a'*) printf '600\\n';; *'%u'*) printf '1000\\n';; *) return 1;; esac; }",
+    "id() { printf '1000\\n'; }",
+    "stop_routed_services() { printf 'routes-cleaned\\n'; }",
+    "compose() { printf '%s\\n' \"$*\" >> \"$TEST_COMPOSE_EVENTS\"; }",
+    "assert_prepared_recovery_services_stopped() { printf 'all-routed-services-stopped\\n' >> \"$TEST_EVENTS\"; printf 'all-routed-services-stopped\\n'; }",
+    `identity_snapshot() { printf '%s\\n' '${snapshotIdentity}'; }`,
+    `recovery_snapshot() { printf '%s\\n' '${snapshotRecovery}'; }`,
+    "create_verified_backup() {",
+    "  local name=virki-20000101-000001-cafeba.dump.enc backup=\"$backup_dir/virki-20000101-000001-cafeba.dump.enc\" hash",
+    "  printf 'synthetic renewed backup\\n' > \"$backup\"",
+    "  chmod 600 -- \"$backup\"",
+    "  hash=$(sha256sum -- \"$backup\" | awk '{print $1}')",
+    "  printf 'revision=%s\\nbackup_name=%s\\nbackup_sha256=%s\\nverified_at=%s\\n' \"$revision\" \"$name\" \"$hash\" \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > \"$verification_path\"",
+    "  chmod 600 -- \"$verification_path\"",
+    "  printf 'fresh-backup-created\\n'",
+    "}",
+    "sync() { :; }",
+    functions,
+    "renew_prepared_backup_proof",
+    "printf 'staged-source=%s\\n' \"$source_dir\"",
+  ].join("\n");
+  const run = () => spawnSync(bashExecutable, ["-s"], {
+    encoding: "utf8",
+    timeout: 5_000,
+    input: shellCommand,
+    env: {
+      ...process.env,
+      TEST_ROOT: temporaryDirectory,
+      TEST_EVENTS: eventFile,
+      TEST_COMPOSE_EVENTS: composeFile,
+    },
+  });
+
+  try {
+    assert.match(serverScript, /state_changing_actions='[^']*backup-verify-prepared/u,
+      "prepared proof renewal must run under the existing production state lock");
+    const renewed = run();
+    assert.equal(renewed.error, undefined, String(renewed.error));
+    assert.equal(renewed.status, 0, renewed.stderr);
+    const events = readFileSync(eventFile, "utf8").trim().split(/\r?\n/u);
+    const composeCalls = readFileSync(composeFile, "utf8").trim().split(/\r?\n/u);
+    assert.deepEqual(events, ["all-routed-services-stopped"]);
+    assert.deepEqual(composeCalls, ["stop cloudflared", "stop public-site hub"]);
+    assert.match(renewed.stdout, /fresh-backup-created/u);
+    assert.match(renewed.stdout, /Pinned prepared backup proof renewed/u);
+    assert.doesNotMatch(renewed.stdout, /compose:up/u, "proof renewal must not resume services");
+    assert.match(renewed.stdout, new RegExp(`staged-source=.*/releases/${targetRevision}`, "u"));
+    assert.equal(readlinkSync(currentLink).replaceAll("\\", "/"), `releases/${priorRevision}`, "renewal authenticates the staged source without switching current");
+    assert.equal(readFileSync(backupPath, "utf8"), originalBackup, "renewal preserves the original pre-migration backup");
+    assert.match(readFileSync(guardPath, "utf8"), new RegExp(`origin_backup_name=${backupName}`, "u"));
+    assert.match(readFileSync(guardPath, "utf8"), /^phase=VERIFIED$/mu);
+
+    writeFileSync(guardPath, guard("PREPARED"), { mode: 0o600 });
+    writeFileSync(eventFile, "", { mode: 0o600 });
+    writeFileSync(composeFile, "", { mode: 0o600 });
+    const prepared = run();
+    assert.equal(prepared.error, undefined, String(prepared.error));
+    assert.equal(prepared.status, 79, prepared.stderr);
+    assert.match(prepared.stderr, /VERIFIED/u);
+    assert.doesNotMatch(prepared.stdout, /compose:|fresh-backup-created/u,
+      "a PREPARED checkpoint must fail before any backup renewal side effect");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("the prepared backup renewal action dispatches only to the pinned proof renewal flow", () => {
+  const actionStart = serverScript.indexOf("  backup-verify)\n");
+  const actionEnd = serverScript.indexOf("\n  rehearse-prepared)\n", actionStart);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  assert.ok(actionStart >= 0 && actionEnd > actionStart, "the backup verification action dispatch is missing");
+  const actions = serverScript.slice(actionStart, actionEnd);
+  const result = spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "action=backup-verify-prepared",
+    "renew_prepared_backup_proof() { printf 'pinned-proof-renewal-dispatched\\n'; }",
+    'case "$action" in',
+    actions,
+    "esac",
+  ].join("\n")], { encoding: "utf8", timeout: 5_000 });
+
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "pinned-proof-renewal-dispatched\n");
+});
+
 test("routed services start only after app checks, and failure cleanup preserves PostgreSQL", () => {
   const resumeStart = serverScript.indexOf("resume_services() {");
   const resumeEnd = serverScript.indexOf("\ninstall_source() {", resumeStart);
@@ -1257,12 +2492,21 @@ test("routed services start only after app checks, and failure cleanup preserves
   const resumeRevision = resume.indexOf("assert_revisions", resumeAppStart);
   const resumePorts = resume.indexOf("assert_loopback_ports", resumeRevision);
   const resumeHealth = resume.indexOf("assert_health", resumePorts);
-  const resumeTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
-  const resumeTrapClear = resume.indexOf("trap - EXIT", resumeTunnel);
-  assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts && resumeTunnel > resumeHealth && resumeTrapClear > resumeTunnel);
+  const resumePreparedTunnel = resume.indexOf("start_prepared_tunnel >/dev/null", resumeHealth);
+  const resumeNormalTunnel = resume.indexOf("compose up --detach cloudflared", resumeHealth);
+  const resumeTrapClear = resume.indexOf("trap - EXIT", resumePreparedTunnel);
+  assert.ok(resumeAppStart >= 0 && resumeRevision > resumeAppStart && resumePorts > resumeRevision && resumeHealth > resumePorts &&
+    resumePreparedTunnel > resumeHealth && resumeTrapClear > resumePreparedTunnel && resumeNormalTunnel > resumeHealth,
+  "prepared and ordinary resumes must open the Tunnel only after their health checks");
   assert.equal([...serverScript.matchAll(/compose up --detach cloudflared/g)].length, 4,
-    "every production Tunnel opening site must remain in this reviewed gate inventory");
-  assert.match(resume, /trap 'stop_routed_services' EXIT/u);
+    "ordinary Tunnel opening sites must remain in this reviewed gate inventory");
+  assert.equal([...serverScript.matchAll(/start_prepared_tunnel >\/dev\/null/g)].length, 2,
+    "both initial prepared resume and prepared retry must use the pinned Compose override");
+  assert.match(resume, /install_action_exit_trap/u);
+  const actionExitTrapStart = serverScript.indexOf("install_action_exit_trap() {");
+  const actionExitTrapEnd = serverScript.indexOf("\ncleanup_failed_first_install() {", actionExitTrapStart);
+  assert.ok(actionExitTrapStart >= 0 && actionExitTrapEnd > actionExitTrapStart, "shared action cleanup trap is missing");
+  assert.match(serverScript.slice(actionExitTrapStart, actionExitTrapEnd), /trap 'stop_routed_services' EXIT/u);
 
   const startAt = serverScript.indexOf("  start)\n");
   const restartAt = serverScript.indexOf("  restart)\n", startAt);
@@ -1437,14 +2681,19 @@ test("production migration reconciles only exact baseline histories and verifies
   const applyStart = serverScript.indexOf("apply_production_migrations() {");
   const applyEnd = serverScript.indexOf("\nassert_no_maintenance()", applyStart);
   const apply = serverScript.slice(applyStart, applyEnd);
+  const loggedMigrator = serverScript.slice(
+    serverScript.indexOf("run_logged_production_migrator() {"),
+    serverScript.indexOf("\napply_production_migrations() {", serverScript.indexOf("run_logged_production_migrator() {")),
+  );
   assert.ok(apply.indexOf("assert_backup_verified") < apply.indexOf("normalize_migration_history"));
   assert.ok(apply.indexOf("assert_backup_verified") < apply.indexOf("compose up --detach --force-recreate postgres"));
   assert.ok(apply.indexOf("compose up --detach --force-recreate postgres") < apply.indexOf("pg_isready"));
   assert.ok(apply.indexOf("pg_isready") < apply.indexOf("10-virki-database-roles.sh"));
-  assert.ok(apply.indexOf("10-virki-database-roles.sh") < apply.indexOf("compose --profile migration run --rm --no-deps migrate"));
+  assert.ok(apply.indexOf("10-virki-database-roles.sh") < apply.indexOf("run_logged_production_migrator"));
   assert.doesNotMatch(apply, /compose (?:down|rm)[\s\S]*?postgres|--volumes/u);
-  assert.ok(apply.indexOf("normalize_migration_history") < apply.indexOf("compose --profile migration run --rm --no-deps migrate"));
-  assert.ok(apply.indexOf("compose --profile migration run --rm --no-deps migrate") < apply.indexOf("run_migration_status"));
+  assert.ok(apply.indexOf("normalize_migration_history") < apply.indexOf("run_logged_production_migrator"));
+  assert.ok(loggedMigrator.includes("compose --profile migration run --rm --no-deps migrate"));
+  assert.ok(apply.indexOf("run_logged_production_migrator") < apply.indexOf("run_migration_status"));
   assert.ok(apply.indexOf("run_migration_status") < apply.indexOf("verify_migration_schema"));
   assert.ok(apply.indexOf("verify_migration_schema") < apply.indexOf("verify_first_install_role_contract"));
   assert.match(history, /run_migration_prisma .* verify-schema/u);
@@ -1819,9 +3068,206 @@ test("first-install uses the exact-SHA CI GHCR provenance and invokes only the g
   assert.equal(existsSync(path.dirname(imageArchivePath)), false);
 });
 
-test("failed transfers and remote deploys invoke cleanup for only their unique staging paths", async (suite) => {
-  for (const failureStage of ["image-transfer", "remote-deploy"]) {
-    await suite.test(failureStage, async () => {
+test("interrupted deploy summaries preserve every emitted marker combination", () => {
+  const cleanupStates = ["ok", "failed"];
+  const interruptedCombinations = [];
+  for (const maintenance of ["active", "inactive"]) {
+    for (const tunnelStop of ["confirmed", "not_confirmed"]) {
+      for (const staging of cleanupStates) {
+        for (const migratorLog of cleanupStates) {
+          for (const payload of ["empty", "sanitized_log", "capture_failure"]) {
+            interruptedCombinations.push({ maintenance, tunnelStop, staging, migratorLog, payload });
+          }
+        }
+      }
+    }
+  }
+
+  for (const combination of interruptedCombinations) {
+    const stdout = [
+      "VIRKI_REMOTE_DEPLOY_STARTED=1",
+      ...(combination.payload === "sanitized_log" ? ["VIRKI_MIGRATOR_LOG|safe migration diagnostic"] : []),
+    ].join("\n");
+    const stderr = [
+      "VIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=23",
+      `VIRKI_DEPLOY_RESULT=interrupted maintenance=${combination.maintenance} tunnel_stop=${combination.tunnelStop} staging=${combination.staging} migrator_log=${combination.migratorLog} primary_status=23`,
+      ...(combination.payload === "capture_failure" ? ["VIRKI_MIGRATOR_CAPTURE_FAILURE status=9"] : []),
+      "VIRKI_ROUTED_SERVICE_STOP service=cloudflared result=confirmed",
+    ].join("\n");
+    const diagnostic = createDeployDiagnostic({ status: 23, stdout, stderr }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment failed.",
+      addCleanupDiagnostic(diagnostic, { status: 0 }, { remote: true }));
+    const expected = [
+      "Remote deployment did not complete.",
+      "Deployment result: interrupted.",
+      "Remote phase: migrator.",
+      "Primary status: 23.",
+      ...(combination.payload === "capture_failure" ? ["Migrator log capture failed with status=9."] : []),
+      `Remote cleanup: initial staging cleanup ${combination.staging === "failed" ? "failed" : "confirmed"}; initial migrator log cleanup ${combination.migratorLog === "failed" ? "failed" : "confirmed"}.`,
+      `Maintenance marker/guard is ${combination.maintenance}.`,
+      `Cloudflare tunnel stop was ${combination.tunnelStop === "confirmed" ? "confirmed" : "not confirmed"}.`,
+      "routed service stops=cloudflared:confirmed.",
+      "The client staging-cleanup retry confirmed removal (cleanup status=0).",
+      ...(combination.payload === "sanitized_log"
+        ? [`Sanitized migrator output (up to ${MAX_PRODUCTION_DIAGNOSTIC_BYTES} bytes):`, "safe migration diagnostic"]
+        : []),
+    ].join("\n");
+
+    assert.equal(formatted, expected,
+      `interrupted marker combination: ${JSON.stringify(combination)}`);
+  }
+});
+
+test("completed deploy summaries preserve every valid result, cleanup, and post-resume combination", () => {
+  const completedCombinations = [];
+  for (const [staging, migratorLog] of [["failed", "ok"], ["ok", "failed"], ["failed", "failed"]]) {
+    for (const postResumeStatus of [0, 23]) {
+      for (const retryStatus of [0, 9]) {
+        completedCombinations.push({
+          result: "completed_cleanup_failed",
+          staging,
+          migratorLog,
+          postResumeStatus,
+          retryStatus,
+        });
+      }
+    }
+  }
+  for (const retryStatus of [0, 9]) {
+    completedCombinations.push({
+      result: "completed_after_resume_error",
+      staging: "ok",
+      migratorLog: "ok",
+      postResumeStatus: 23,
+      retryStatus,
+    });
+  }
+
+  for (const combination of completedCombinations) {
+    const stdout = "VIRKI_REMOTE_DEPLOY_STARTED=1\n";
+    const stderr = [
+      ...(combination.postResumeStatus > 0
+        ? [`VIRKI_DEPLOY_DIAGNOSTIC phase=service_resume primary_status=${combination.postResumeStatus}`]
+        : []),
+      `VIRKI_DEPLOY_RESULT=${combination.result} maintenance=inactive tunnel=running staging=${combination.staging} migrator_log=${combination.migratorLog} post_resume_status=${combination.postResumeStatus}`,
+    ].join("\n");
+    const diagnostic = createDeployDiagnostic({
+      status: combination.postResumeStatus || 1,
+      stdout,
+      stderr,
+    }, { remote: true });
+    const formatted = formatDeployFailure("Remote deployment failed.",
+      addCleanupDiagnostic(diagnostic, { status: combination.retryStatus }, { remote: true }));
+    const retry = combination.retryStatus === 0
+      ? "The client staging-cleanup retry confirmed removal (cleanup status=0)."
+      : "The client staging-cleanup retry could not confirm removal (cleanup status=9; remote).";
+    const expected = [
+      "Production deployment completed.",
+      `Deployment result: ${combination.result}.`,
+      ...(combination.postResumeStatus > 0 ? [
+        "Remote phase: service_resume.",
+        `Primary status: ${combination.postResumeStatus}.`,
+      ] : []),
+      `Post-resume command status: ${combination.postResumeStatus}.`,
+      `Remote cleanup: initial staging cleanup ${combination.staging === "failed" ? "failed" : "confirmed"}; initial migrator log cleanup ${combination.migratorLog === "failed" ? "failed" : "confirmed"}.`,
+      "Maintenance marker is inactive.",
+      "Cloudflare Tunnel was verified running.",
+      retry,
+    ].join("\n");
+
+    assert.equal(formatted, expected,
+      `completed marker combination: ${JSON.stringify(combination)}`);
+  }
+});
+
+test("failed deploy commands preserve bounded diagnostics and separate cleanup status", async (suite) => {
+  const failures = [
+    {
+      name: "image transfer",
+      stage: "image-transfer",
+      primaryStatus: 1,
+      cleanupStatus: 0,
+      phase: "image_transfer",
+      failureKind: "command",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "remote migrator",
+      stage: "remote-deploy",
+      primaryStatus: 23,
+      cleanupStatus: 0,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "interrupted service resume with maintenance and Tunnel state",
+      stage: "interrupted-deploy",
+      primaryStatus: 23,
+      cleanupStatus: 0,
+      phase: "service_resume",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+      interrupted: true,
+    },
+    {
+      name: "staging cleanup failure",
+      stage: "cleanup-failure",
+      primaryStatus: 23,
+      cleanupStatus: 7,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "remote",
+    },
+    {
+      name: "completed deployment with failed staging cleanup and successful client retry",
+      stage: "completed-cleanup-after-resume",
+      primaryStatus: 1,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+      deploymentCompleted: true,
+    },
+    {
+      name: "SSH spawn failure without an exit code",
+      stage: "ssh-spawn",
+      primaryStatus: null,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "spawn",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "SSH ended without an exit code",
+      stage: "ssh-no-exit",
+      primaryStatus: null,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "no_exit",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "SSH transport failure before the remote script starts",
+      stage: "ssh-transport",
+      primaryStatus: 255,
+      cleanupStatus: 0,
+      phase: "remote_deploy",
+      failureKind: "transport",
+      cleanupFailureKind: "none",
+    },
+    {
+      name: "remote command exit 255 after the start marker is a remote failure",
+      stage: "remote-255",
+      primaryStatus: 255,
+      cleanupStatus: 0,
+      phase: "migrator",
+      failureKind: "remote",
+      cleanupFailureKind: "none",
+    },
+  ];
+  for (const failure of failures) {
+    await suite.test(failure.name, async () => {
       let archivePath;
       let imageArchivePath;
       let archiveId;
@@ -1863,25 +3309,106 @@ test("failed transfers and remote deploys invoke cleanup for only their unique s
             }
             assert.equal(args.at(-2), imageArchivePath);
             assert.match(args.at(-1), new RegExp(`images-${revision}-${archiveId}\\.manifest$`, "u"));
-            return { status: failureStage === "image-transfer" ? 1 : 0, stdout: "" };
+            return failure.stage === "image-transfer"
+              ? { status: 1, stdout: "", stderr: "RAW_IMAGE_STDERR_SECRET=do-not-print" }
+              : { status: 0, stdout: "", stderr: "" };
           }
           if (command === "ssh") {
             const remoteCommand = args.at(-1);
             if (remoteCommand.startsWith("bash -s -- cleanup-deploy-staging ")) {
               assert.equal(remoteCommand, `bash -s -- cleanup-deploy-staging ${config.root} ${revision} ${archiveId}`);
               assert.ok(options.input.includes("cleanup_deploy_staging"));
-              return { status: 0, stdout: "staging removed\n" };
+              return { status: failure.cleanupStatus, stdout: "staging removed\n", stderr: "RAW_CLEANUP_STDERR_SECRET=do-not-print" };
             }
-            assert.equal(failureStage, "remote-deploy");
+            assert.notEqual(failure.stage, "image-transfer");
             assert.ok(remoteCommand.startsWith(`bash -s -- deploy ${config.root} ${revision} `));
-            return { status: 1, stdout: "" };
+            if (failure.stage === "ssh-spawn") {
+              return { status: null, spawnErrorCode: "ENOENT", stdout: "", stderr: "RAW_SPAWN_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "ssh-no-exit") {
+              return { status: null, signal: "SIGTERM", stdout: "", stderr: "RAW_NO_EXIT_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "ssh-transport") {
+              return { status: 255, stdout: "", stderr: "ssh: connect timeout RAW_TRANSPORT_STDERR_SECRET=do-not-print" };
+            }
+            if (failure.stage === "remote-255") {
+              return {
+                status: 255,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=255\n",
+                stderr: "RAW_REMOTE_255_STDERR_SECRET=do-not-print",
+              };
+            }
+            if (failure.stage === "interrupted-deploy") {
+              return {
+                status: 23,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=service_resume primary_status=23\nVIRKI_DEPLOY_RESULT=interrupted maintenance=active tunnel_stop=confirmed staging=failed migrator_log=ok primary_status=23\nVIRKI_ROUTED_SERVICE_STOP service=cloudflared result=confirmed\n",
+                stderr: "",
+              };
+            }
+            if (failure.stage === "completed-cleanup-after-resume") {
+              return {
+                status: 1,
+                stdout: "VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_RESULT=completed_cleanup_failed maintenance=inactive tunnel=running staging=failed migrator_log=ok post_resume_status=0\n",
+                stderr: "",
+              };
+            }
+            const databaseUrl = ["postgresql://migrator", "sentinel-url-secret@postgres/virki"].join(":");
+            const migratorLog = `VIRKI_REMOTE_DEPLOY_STARTED=1\nVIRKI_DEPLOY_DIAGNOSTIC phase=private_path primary_status=9\nVIRKI_DEPLOY_DIAGNOSTIC phase=migrator primary_status=23\nVIRKI_MIGRATOR_LOG|{"password":"sentinel-stdout-secret"}\nVIRKI_MIGRATOR_LOG|${databaseUrl}\nVIRKI_MIGRATOR_LOG|safe stdout diagnostic\nVIRKI_MIGRATOR_LOG|${"x".repeat(12000)}\n`;
+            return {
+              status: 23,
+              stdout: migratorLog,
+              stderr: "VIRKI_MIGRATOR_LOG|{\"token\":\"sentinel-stderr-secret\"}\nRAW_REMOTE_STDERR_SECRET=do-not-print\n",
+            };
           }
           assert.fail(`Unexpected command: ${command}`);
         },
-      }), /Production command failed/u);
+      }), (error) => {
+        assert.equal(error.diagnostic?.phase, failure.phase);
+        assert.equal(error.diagnostic?.primaryStatus, failure.primaryStatus);
+        assert.equal(error.diagnostic?.cleanupStatus, failure.cleanupStatus);
+        assert.equal(error.diagnostic?.failureKind, failure.failureKind);
+        assert.equal(error.diagnostic?.cleanupFailureKind, failure.cleanupFailureKind);
+        assert.ok(Buffer.byteLength(error.diagnostic?.log ?? "") <= 4096);
+        if (failure.deploymentCompleted) {
+          assert.equal(error.diagnostic?.deploymentCompleted, true);
+          assert.equal(error.diagnostic?.remoteStagingCleanupFailed, true);
+          assert.match(error.message, /deployment completed/i);
+          assert.match(error.message, /maintenance marker is inactive/i);
+          assert.match(error.message, /tunnel.*verified running/i);
+          assert.match(error.message, /initial staging cleanup failed/i);
+          assert.match(error.message, /retry.*status=0/i);
+          assert.doesNotMatch(error.message, /deployment stopped|maintenance remains active|primary status=1/iu);
+        } else if (failure.interrupted) {
+          assert.equal(error.diagnostic?.deploymentInterrupted, true);
+          assert.equal(error.diagnostic?.remoteMaintenanceState, "active");
+          assert.equal(error.diagnostic?.remoteTunnelStopResult, "confirmed");
+          assert.equal(error.diagnostic?.remoteStagingCleanupFailed, true);
+          assert.match(error.message, /deployment did not complete/i);
+          assert.match(error.message, /maintenance marker\/guard is active/i);
+          assert.match(error.message, /tunnel stop was confirmed/i);
+          assert.match(error.message, /routed service stops=cloudflared:confirmed/u);
+          assert.match(error.message, /initial staging cleanup failed/i);
+          assert.match(error.message, /retry confirmed removal/i);
+        } else {
+          assert.match(error.message, /primary status/u);
+          assert.match(error.message, /cleanup status/u);
+        }
+        assert.doesNotMatch(error.message, /sentinel|RAW_.*SECRET|do-not-print/iu);
+        assert.doesNotMatch(error.diagnostic?.log ?? "", /sentinel|RAW_.*SECRET|do-not-print/iu);
+        if (failure.stage === "ssh-spawn") assert.match(error.message, /ENOENT/u);
+        if (failure.stage === "ssh-no-exit") assert.match(error.message, /SIGTERM/u);
+        if (failure.stage === "image-transfer") {
+          assert.match(error.message, /Exact-revision production image transfer failed\./u);
+        }
+        if (failure.stage === "remote-deploy" || failure.stage === "cleanup-failure") {
+          assert.match(error.diagnostic?.log ?? "", /safe stdout diagnostic/u);
+        }
+        if (failure.stage === "cleanup-failure") assert.match(error.message, /cleanup failed/u);
+        return true;
+      });
       const sshCalls = calls.filter((call) => call.command === "ssh");
       assert.equal(sshCalls.at(-1).args.at(-1), `bash -s -- cleanup-deploy-staging ${config.root} ${revision} ${archiveId}`);
-      assert.equal(sshCalls.length, failureStage === "image-transfer" ? 1 : 2);
+      assert.equal(sshCalls.length, failure.stage === "image-transfer" ? 1 : 2);
       assert.equal(existsSync(path.dirname(archivePath)), false);
       assert.equal(existsSync(path.dirname(imageArchivePath)), false);
     });
@@ -1975,7 +3502,7 @@ test("a failed exact-revision secret scan blocks preflight and transfer", async 
       productionContact = true;
       return { status: 1, stdout: "" };
     },
-  }), /Production command failed/u);
+  }), /Accepted production source failed the secret scan\./u);
   assert.equal(productionContact, false);
 });
 

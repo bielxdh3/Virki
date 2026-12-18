@@ -213,7 +213,7 @@ export async function run({
   writeApprovalState(stateFile, { sha: pointer.source_commit, status: "attempted" });
   try {
     execute("npm", ["run", "deploy:prod"]);
-    execute("npm", ["run", "health:prod", "--", "--expected", pointer.source_commit]);
+    execute("npm", ["run", "health:prod", "--", pointer.source_commit]);
     if (getProtectedContainers(config) !== before) {
       throw new Error("Configured protected-container continuity check failed.");
     }

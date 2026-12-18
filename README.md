@@ -92,7 +92,7 @@ Virki runs on native Linux with Docker Compose and Cloudflare Tunnel. CI builds 
 | `npm run preflight:prod` | Verify deployment prerequisites |
 | `npm run backup:prod` | Create an encrypted backup and validate its authenticated restore / Criar um backup criptografado e validar sua restauração autenticada |
 | `npm run deploy:prod` | Run the guarded deployment workflow |
-| `npm run health:prod` | Verify service health |
+| `npm run health:prod -- <approved SHA>` | Verify service health at an approved revision |
 
 ## Documentation
 

@@ -12,5 +12,5 @@ services:
       - oidc-issuer
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN must be set in local .env}
-    command: tunnel --no-autoupdate run
+    command: tunnel --metrics 127.0.0.1:20241 --no-autoupdate run
     networks: [ingress]

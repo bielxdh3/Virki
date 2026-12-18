@@ -38,6 +38,7 @@ backup_dir="$root/backups"
 verification_path="$root/.virki-migration-verification"
 migration_guard_path="$root/.virki-migration-integrity-guard"
 maintenance_path="$root/.virki-maintenance"
+prepared_resume_pending_path="$root/.virki-prepared-resume-pending"
 fail() { printf '%s\\n' "$1" >&2; exit 77; }
 ${realGuardFunctions}
 identity_snapshot() { printf '%s\\n' "$VIRKI_GUARD_TEST_IDENTITY"; }
@@ -186,7 +187,14 @@ test("migration prepares durability checkpoint before the first live database mu
   assert.ok(install.indexOf("assert_migration_guard_absent") >= 0 && install.indexOf("verify_source_archive") > install.indexOf("assert_migration_guard_absent"), "install-source and deploy must not replace the accepted revision during failed migration");
   const resume = productionSource.slice(productionSource.indexOf("resume_services() {"), productionSource.indexOf("install_source() {"));
   assert.ok(resume.indexOf('rm -- "$maintenance_path"') >= 0 && resume.indexOf('rm -- "$migration_guard_path"') > resume.indexOf('rm -- "$maintenance_path"'), "crashes during marker removal must leave the stronger integrity guard, not an unguarded maintenance flag");
-  assert.ok(resume.indexOf('rm -- "$migration_guard_path"') < resume.indexOf("compose up --detach cloudflared"), "the public route must never start before durable removal of maintenance markers");
+  assert.ok(resume.indexOf("write_prepared_resume_pending") > 0 && resume.indexOf("write_prepared_resume_pending") < resume.indexOf('rm -- "$maintenance_path"'),
+    "the pinned Tunnel retry marker must be durable before clearing maintenance");
+  const pinnedTunnelStart = resume.indexOf("start_prepared_tunnel >/dev/null");
+  const verifiedGuardRemoval = resume.indexOf('rm -- "$migration_guard_path"');
+  assert.ok(pinnedTunnelStart > resume.indexOf('rm -- "$maintenance_path"') && pinnedTunnelStart < verifiedGuardRemoval,
+    "the pinned path retains the VERIFIED guard until the Tunnel is confirmed");
+  assert.ok(resume.indexOf("clear_prepared_resume_pending", pinnedTunnelStart) > verifiedGuardRemoval,
+    "the retry marker is removed only after Tunnel confirmation and guard removal");
   assert.ok(resume.indexOf("assert_tunnel_stopped") >= 0 && resume.indexOf("assert_tunnel_stopped") < resume.indexOf("compose up --detach --force-recreate"), "the tunnel must be proven stopped before app recreation");
   assert.match(resume, /recover_interrupted_verified_resume/u, "resume must recover the VERIFIED orphan-guard state after a crash between marker removals");
   const backupVerify = productionSource.slice(productionSource.indexOf("  backup-verify)"), productionSource.indexOf("  migration-status)"));

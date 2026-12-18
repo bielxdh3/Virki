@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -17,6 +17,16 @@ const databaseRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postg
 const emailWorkerRoleSetup = readFileSync(path.join(repositoryRoot, "infra", "postgres-init", "11-virki-email-worker-role.sh"), "utf8");
 const sessionRoleHealthcheck = readFileSync(path.join(repositoryRoot, "packages", "database", "src", "session-role-healthcheck.ts"), "utf8");
 const productionServer = readFileSync(path.join(repositoryRoot, "scripts", "production-server.sh"), "utf8");
+const preparedRecoveryRevision = "3ff3b82dae97d3f34724e4fecff36db873e9c4db";
+const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+  ? "C:\\Program Files\\Git\\bin\\bash.exe"
+  : "bash";
+
+function productionFunction(name) {
+  const start = productionServer.indexOf(`${name}() {`);
+  const end = start >= 0 ? productionServer.indexOf("\n}\n", start) : -1;
+  return start >= 0 && end > start ? productionServer.slice(start, end + 2) : "";
+}
 
 function serviceBlock(compose, service) {
   compose = compose.replace(/\r\n/gu, "\n");
@@ -104,6 +114,63 @@ test("ingress reaches application services without joining the database network"
     const normalized = compose.replace(/\r\n/gu, "\n");
     assert.match(normalized, /^networks:\n {2}default:\n/mu);
     assert.match(normalized, /^ {2}ingress:\n/mu);
+  }
+});
+
+test("prepared recovery resolves the accepted Compose with a loopback Tunnel metrics address", () => {
+  const composeOverrideFunction = productionFunction("prepared_tunnel_compose_override");
+  assert.ok(composeOverrideFunction, "the pinned recovery Compose override is missing");
+  const composeOverride = execFileSync(bashExecutable, [
+    "-c",
+    `${composeOverrideFunction}\nprepared_tunnel_compose_override`,
+  ], { encoding: "utf8" });
+  const directory = mkdtempSync(path.join(os.tmpdir(), "virki-prepared-compose-"));
+  const infrastructureDirectory = path.join(directory, "infra");
+  const acceptedComposePath = path.join(infrastructureDirectory, "docker-compose.cloudflare.yml");
+  const dependenciesPath = path.join(infrastructureDirectory, "docker-compose.dependencies.yml");
+  const overridePath = path.join(infrastructureDirectory, "docker-compose.prepared-override.yml");
+
+  try {
+    mkdirSync(infrastructureDirectory, { recursive: true });
+    writeFileSync(acceptedComposePath, execFileSync("git", [
+      "show",
+      `${preparedRecoveryRevision}:infra/docker-compose.cloudflare.yml`,
+    ], { cwd: repositoryRoot, encoding: "utf8" }));
+    writeFileSync(dependenciesPath, [
+      "services:",
+      "  public-site:",
+      "    image: synthetic.invalid/virki-test",
+      "  hub:",
+      "    image: synthetic.invalid/virki-test",
+      "  oidc-issuer:",
+      "    image: synthetic.invalid/virki-test",
+      "networks:",
+      "  ingress:",
+      "    driver: bridge",
+      "",
+    ].join("\n"));
+    writeFileSync(overridePath, composeOverride);
+
+    const resolved = JSON.parse(execFileSync("docker", [
+      "compose",
+      "--project-name", "virki-prepared-recovery-test",
+      "--project-directory", infrastructureDirectory,
+      "-f", acceptedComposePath,
+      "-f", dependenciesPath,
+      "-f", overridePath,
+      "config",
+      "--format", "json",
+    ], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: { ...process.env, CLOUDFLARE_TUNNEL_TOKEN: "synthetic-test-only" },
+    }));
+
+    assert.deepEqual(resolved.services.cloudflared.command, [
+      "tunnel", "--metrics", "127.0.0.1:20241", "--no-autoupdate", "run",
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -403,7 +470,7 @@ test("production Cloudflared tunnel uses the independently exercised least-privi
   assert.match(tunnel, /^ {4}security_opt: \[no-new-privileges:true\]$/mu);
   assert.doesNotMatch(tunnel, /^ {4}(?:privileged|network_mode|ports|volumes|devices|pid|ipc):/mu);
   assert.match(tunnel, /TUNNEL_TOKEN:\s*\$\{CLOUDFLARE_TUNNEL_TOKEN:\?/u);
-  assert.match(tunnel, /command: tunnel --no-autoupdate run/u);
+  assert.match(tunnel, /command: tunnel --metrics 127\.0\.0\.1:20241 --no-autoupdate run/u);
 });
 
 test("production workers and database retain restart policy without published ports", () => {
@@ -527,7 +594,13 @@ test("database role setup follows migrations before first install and applicatio
     assert.ok(reconcileAt > body.indexOf(migrationMarker), `${name} must migrate before provisioning postmigration roles`);
     assert.ok(reconcileAt < body.indexOf(serviceMarker), `${name} must provision roles before verifying or starting application services`);
   }
-  assert.match(deploy ?? "", /apply_production_migrations\s+resume_services true/u,
+  assert.ok(deploy, "deploy must remain an explicit production-server action");
+  const migrationAppliedAt = deploy.indexOf("apply_production_migrations");
+  const resumePhaseAt = deploy.indexOf("deploy_diagnostic_phase=service_resume");
+  const resumeAt = deploy.indexOf("resume_services true");
+  assert.ok(migrationAppliedAt >= 0 && resumePhaseAt > migrationAppliedAt && resumeAt > resumePhaseAt,
+    "deploy must apply and verify migrations before entering the service-resume phase");
+  assert.doesNotMatch(deploy, /reconcile_application_database_roles/u,
     "deploy must not repeat role reconciliation immediately after its migration phase already applied it");
 });
 

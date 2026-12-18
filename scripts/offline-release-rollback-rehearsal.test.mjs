@@ -69,10 +69,10 @@ test("failed clone migration removes only unverified backup and clone artifacts;
 test("failed real production migration remains in maintenance with intact predecessor release and backup", linuxRehearsalOnly, (t) => {
   const f = disposableReleaseFixture(t, prior, candidate);
   const result = runProductionShellRehearsal(f,
-    ["assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup", "write_migration_guard", "maintenance_on", "stop_routed_services", "cleanup_failed_backup_verification", "assert_backup_encryption_ready", "create_verified_backup", "apply_production_migrations"],
-    "maintenance_on; create_verified_backup; apply_production_migrations", { failure: "production-migration", revisions: candidate });
+    ["assert_prepared_resume_pending_absent", "assert_migration_guard_absent", "read_migration_guard", "assert_original_migration_backup", "write_migration_guard", "maintenance_on", "stop_routed_services", "cleanup_failed_backup_verification", "assert_backup_encryption_ready", "create_verified_backup", "capture_sanitized_migrator_log", "run_logged_production_migrator", "apply_production_migrations", "report_deploy_diagnostic", "cleanup_deploy_migrator_log", "cleanup_failed_deploy", "install_action_exit_trap"],
+    "maintenance_on; create_verified_backup; apply_production_migrations", { failure: "production-migration", revisions: candidate, action: "deploy" });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /simulated production migration failure/u);
+  assert.match(result.stdout, /VIRKI_MIGRATOR_LOG\|simulated production migration failure/u);
   assert.match(readFileSync(path.join(f.root, ".virki-maintenance"), "utf8"), new RegExp(`revision=${candidate}`));
   assert.equal(existsSync(path.join(f.root, ".virki-migration-verification")), true);
   assert.match(readFileSync(path.join(f.root, ".virki-migration-integrity-guard"), "utf8"), /^phase=PREPARED$/mu, "failed migration keeps its durable checkpoint");
@@ -87,7 +87,7 @@ test("failed final health retains maintenance, stops routed services and keeps p
   writeFileSync(marker, "verified disposable backup\n");
   writeFileSync(path.join(f.root, ".virki-maintenance"), `revision=${candidate}\n`);
   const result = runProductionShellRehearsal(f,
-    ["read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services", "assert_production_mail_worker_ready"],
+    ["assert_prepared_resume_pending_absent", "read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services", "assert_production_mail_worker_ready", "install_action_exit_trap"],
     "resume_services", { failure: "health", revisions: candidate });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /simulated health failure/u);
@@ -110,7 +110,7 @@ test("restarting SMTP worker denies verified resume before Tunnel and keeps reco
   writeFileSync(path.join(f.root, ".virki-migration-verification"), "verified disposable backup\n");
   writeFileSync(path.join(f.root, ".virki-maintenance"), `revision=${candidate}\n`);
   const result = runProductionShellRehearsal(f,
-    ["read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services", "assert_production_mail_worker_ready"],
+    ["assert_prepared_resume_pending_absent", "read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services", "assert_production_mail_worker_ready", "install_action_exit_trap"],
     "resume_services", { failure: "worker-restarting", revisions: candidate });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Production email-worker is stopped, restarting or has crashed/u);
@@ -197,7 +197,7 @@ test("maintenance cannot be silently cleared by a failed migration status or hea
   writeFileSync(marker, "revision=" + candidate + "\n");
   writeFileSync(path.join(f.root, ".virki-migration-verification"), "verified disposable backup\n");
   const result = runProductionShellRehearsal(f,
-    ["read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services"],
+    ["assert_prepared_resume_pending_absent", "read_migration_guard", "assert_original_migration_backup", "recover_interrupted_verified_resume", "resume_services", "activate_source", "stop_routed_services", "install_action_exit_trap"],
     "resume_services", { failure: "migration-status", revisions: candidate });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /simulated migration status failure/u);
