@@ -32,6 +32,9 @@ assert_migration_guard_absent() { :; }
 verify_source_archive() { :; }
 compose() { cat >/dev/null; }
 verify_email_worker_role_contract() { :; }
+${shellFunction("validate_optional_google_oidc_env_file")}
+${shellFunction("assert_optional_google_oidc_env_link")}
+${shellFunction("reconcile_optional_google_oidc_env_link")}
 ${shellFunction("install_source")}
 ${shellFunction("apply_first_install_database_roles")}
 ${shellFunction("apply_email_worker_database_role")}
