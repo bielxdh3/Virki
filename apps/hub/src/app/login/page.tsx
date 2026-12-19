@@ -45,7 +45,8 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
             <PasswordField id="login-password" name="password" autoComplete="current-password" maxLength={256} required />
           </div>
           {params?.error && params.error !== "google-login" && params.error !== "google-unavailable" ? <p className="form-error" role="alert">E-mail ou senha inválidos.</p> : null}
-          {params?.error === "google-login" || params?.error === "google-unavailable" ? <p className="form-error" role="alert">Nao foi possivel entrar com Google. Verifique se a conta esta vinculada e tente novamente.</p> : null}
+          {params?.error === "google-login" ? <p className="form-error" role="alert">Nao foi possivel entrar com Google. Verifique se a conta esta vinculada e tente novamente.</p> : null}
+          {params?.error === "google-unavailable" ? <p className="form-error" role="alert">O login com Google está indisponível. Você ainda pode entrar com e-mail e senha, seguindo as verificações de segurança da sua conta.</p> : null}
           <button className="button-primary" type="submit">Entrar</button>
         </form>
         {googleLoginEnabled ? <p><a className="button-secondary" href={`/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`}>Continuar com Google</a></p> : null}
