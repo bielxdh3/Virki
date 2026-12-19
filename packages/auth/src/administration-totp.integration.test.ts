@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { AdministrationMutationError, hasActiveSecurityElevation, requireSecurityElevationInTransaction, revokeSecurityElevation, startSuperSecurityElevation } from "./administration";
-import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
+import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { hashPassword } from "./index";
 import { createTotpSecret } from "./security";
 

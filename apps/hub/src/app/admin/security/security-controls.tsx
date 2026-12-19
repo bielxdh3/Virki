@@ -9,16 +9,11 @@ import type { AdminSecurityTaskState } from "./actions";
 import { PasskeyManager } from "../../account/security/passkey-manager";
 import { AdminSecurityProofSelection, AdminSecurityTaskFields, isPair, scopeLabels } from "./security-fields";
 import type { AdminTask, ProofMethod, RecoveryRequest } from "./security-fields";
+import { hasCompletedAdminProof, hasPendingAdminEmailProof, retainAdminSecurityContinuation } from "./security-continuation";
 import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 
 type ActiveElevation = { id: string; scope: string; manualUntilRevoked: boolean; expiresAt: Date | string };
 type PasskeyRow = { id: string; name: string; createdAt: string; lastUsedAt: string | null; backupEligible: boolean; backupState: boolean };
-
-function retainContinuation(result: AdminSecurityTaskState, fallbackRequestKey?: string): AdminSecurityTaskState {
-  if (result.status === "complete") return result;
-  const requestKey = result.requestKey ?? fallbackRequestKey;
-  return requestKey ? { ...result, requestKey } : result;
-}
 
 const taskChoices: Array<{ id: AdminTask; title: (recoveryCount: number, credentialReady: boolean) => string; hint: string }> = [
   { id: "access", title: () => "Liberar acesso", hint: "Para mudanças importantes, por tempo limitado" },
@@ -66,7 +61,7 @@ export function AdminSecurityWorkspace({
   ] : [];
 
   function toggleMethod(method: ProofMethod) {
-    if (pending || result.requestKey) return;
+    if (pending || result.requestKey || result.alreadyElevated) return;
     setResult({ status: "idle" });
     setSelectedMethods((current) => current.includes(method)
       ? current.filter((item) => item !== method)
@@ -100,6 +95,7 @@ export function AdminSecurityWorkspace({
       requestId: String(formData.get("requestId") ?? "")
     };
     formData.set("task", task);
+    if (result.alreadyElevated) formData.set("alreadyElevated", "true");
     formData.delete("proofMethod");
     for (const method of selectedMethods) formData.append("proofMethod", method);
     try {
@@ -133,18 +129,18 @@ export function AdminSecurityWorkspace({
         }
         formData.set("alreadyElevated", "true");
         const completed = await executeAdminSecurityTaskAction({ status: "idle" }, formData);
-        const next = retainContinuation(completed, continuation);
+        const next = retainAdminSecurityContinuation(completed, continuation);
         setResult(next);
-        setContinuationValues(next.requestKey ? submittedTaskFields : {});
+        setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
         if (completed.status === "complete") window.location.reload();
         return;
       }
 
       if (continuation) formData.set("requestKey", continuation);
       const completed = await executeAdminSecurityTaskAction(result, formData);
-      const next = retainContinuation(completed, continuation);
+      const next = retainAdminSecurityContinuation(completed, continuation);
       setResult(next);
-      setContinuationValues(next.requestKey ? submittedTaskFields : {});
+      setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
       if (completed.status === "complete") {
         if (task === "passkeys") setPasskeysUnlocked(true);
         else window.location.reload();
@@ -158,7 +154,8 @@ export function AdminSecurityWorkspace({
   }
 
   const credentialSetup = task === "credential" && !credentialReady;
-  const hasEmailCode = Boolean(result.requestKey && selectedMethods.includes("EMAIL") && result.status !== "complete");
+  const hasEmailCode = hasPendingAdminEmailProof(result, selectedMethods);
+  const proofComplete = hasCompletedAdminProof(result, selectedMethods);
   const primaryLabel = pending ? "Aguarde…" : hasEmailCode ? "Confirmar código e continuar" : "Confirmar ação";
   const selectedTask = taskChoices.find((choice) => choice.id === task)!;
 
@@ -186,8 +183,8 @@ export function AdminSecurityWorkspace({
       <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
-        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey)} />
-        {result.requestKey && task === "access" && <>
+        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} />
+        {(result.requestKey || result.alreadyElevated) && task === "access" && <>
           <input type="hidden" name="scope" value={continuationValues.scope || "ACCOUNT_STATE_CHANGE"} />
           <input type="hidden" name="duration" value={continuationValues.duration || "60"} />
           <input type="hidden" name="manualConfirmed" value={continuationValues.manualConfirmed || "false"} />
@@ -198,9 +195,9 @@ export function AdminSecurityWorkspace({
           selectedMethods={selectedMethods}
           availableMethods={availableMethods}
           emailPending={hasEmailCode}
-          proofComplete={Boolean(result.requestKey) && !hasEmailCode}
+          proofComplete={proofComplete}
           setupMode={credentialSetup}
-          proofLocked={pending || Boolean(result.requestKey)}
+          proofLocked={pending || Boolean(result.requestKey) || Boolean(result.alreadyElevated)}
           onToggle={toggleMethod}
         />}
         {task === "passkeys" && passkeysUnlocked && <PasskeyManager
@@ -209,7 +206,7 @@ export function AdminSecurityWorkspace({
         />}
         {result.requestKey && <input type="hidden" name="requestKey" value={result.requestKey} />}
         {!passkeysUnlocked && <button className="button-primary admin-security-submit" type="submit" disabled={pending || !isPair(selectedMethods) || (task === "recovery" && recoveryRequests.filter(recoveryNeedsAdministrativeReview).length === 0)}>{primaryLabel}</button>}
-        {result.status === "error" && <p className="form-error" role="alert">Não foi possível concluir. Confira os dados e escolha dois meios válidos.</p>}
+        {result.status === "error" && <p className="form-error" role="alert">{result.alreadyElevated ? "A prova já foi confirmada. Revise os dados e tente novamente." : "Não foi possível concluir. Confira os dados e escolha dois meios válidos."}</p>}
         {result.status === "password-reuse" && <p className="form-error" role="alert">Use uma senha administrativa diferente da senha da conta.</p>}
         {result.status === "password-mismatch" && <p className="form-error" role="alert">As duas senhas precisam ser iguais.</p>}
         {result.status === "email-sent" && <p className="form-success" role="status">Um código de confirmação foi enviado ao e-mail verificado.</p>}

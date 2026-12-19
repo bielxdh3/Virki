@@ -17,7 +17,7 @@ import {
 } from "./administration";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
 import { cleanupInactiveAuthenticationDataInTransaction, cleanupInactiveSessions, hashAuditSessionReference, hashPassword, verifyPassword } from "./index";
-import { createTotpSecret, generateNumericCode, hashRecoveryRequestKey, hashSecurityCode } from "./security";
+import { generateNumericCode, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 
 // The shared application pool has a three-connection limit in CI. In the
 // two-writer collision it is entirely occupied by the row-lock holder and

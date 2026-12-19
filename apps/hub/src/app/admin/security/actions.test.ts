@@ -64,6 +64,14 @@ test("ADMIN session exit and account recovery still check their elevation inside
   assert.equal(callsNamed(action, "verifySecurityElevation").length, 1);
 });
 
+test("task errors after email proof preserve the verified elevation continuation", () => {
+  const action = functionNamed("executeAdminSecurityTaskAction");
+  const actionText = action.getText(sourceFile);
+  assert.match(actionText, /await verifySecurityElevation\([\s\S]*?proofJustVerified = true;\s*await runTask\(task, formData, session\)/u);
+  assert.match(actionText, /const afterVerification = proofJustVerified \? \{ alreadyElevated: true as const \} : \{\}/u);
+  assert.match(controlsText, /if \(result\.alreadyElevated\) formData\.set\("alreadyElevated", "true"\)/u);
+});
+
 test("ADMIN recovery codes have no screen field, action or callable service path", () => {
   const pageText = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
   const authText = readFileSync(new URL("../../../../../../packages/auth/src/administration.ts", import.meta.url), "utf8");

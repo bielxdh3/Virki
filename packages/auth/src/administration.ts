@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { deleteExpiredAuthenticationRecords, expireActiveSecurityElevations, type ExpiredAuthenticationRecordCounts } from "./cleanup-expired-auth-records";
 import { enqueueEmailMessageForClient, type EmailLocale } from "./email";
 import { decryptTotpSecret, generateNumericCode, hashRecoveryRequestKey, hashSecurityCode, verifySecurityCode, verifyTotpCode } from "./security";
@@ -1135,12 +1135,6 @@ export function resolveElevationDuration(duration: ElevationDuration, now = new 
 
 async function assertNotNormalPassword(normalPasswordHash: string | null, value: string): Promise<void> {
   if (normalPasswordHash && await verifyPassword(normalPasswordHash, value)) throw new AdministrativePasswordReuseError();
-}
-
-function passwordsMatch(left: string, right: string): boolean {
-  const leftBytes = Buffer.from(left, "utf8");
-  const rightBytes = Buffer.from(right, "utf8");
-  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 }
 
 function assertAdminPassword(value: string): void {

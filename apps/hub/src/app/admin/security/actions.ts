@@ -30,6 +30,7 @@ import { PASSWORD_INPUT_MAX_LENGTH, readBoundedFormString } from "../../../lib/a
 export type AdminSecurityTaskState = {
   status: "idle" | "error" | "complete" | "email-sent" | "setup-ready" | "password-reuse" | "password-mismatch";
   requestKey?: string;
+  alreadyElevated?: boolean;
 };
 
 const shortElevation = { kind: "TIMED", minutes: 15 } as const;
@@ -110,6 +111,7 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
     const alreadyElevated = readFormString(formData, "alreadyElevated") === "true";
     const requestKey = readBoundedFormString(formData, "requestKey", 100) ?? "";
     const code = readBoundedFormString(formData, "emailCode", 6) ?? "";
+    let proofJustVerified = alreadyElevated;
 
     if (!task || !methods) {
       await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
@@ -162,6 +164,7 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       if (requestKey) {
         if (!methods.includes("EMAIL")) throw new AdministrationMutationError();
         await verifySecurityElevation({ actor: session.user, sessionId: session.id, requestKey, code, proofMethods: methods });
+        proofJustVerified = true;
         await runTask(task, formData, session);
         revalidatePath("/admin/security");
         return { status: "complete" };
@@ -174,13 +177,15 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
         locale: "pt-BR"
       });
       if (started.status === "email-sent") return { status: "email-sent", requestKey: started.requestKey };
+      proofJustVerified = true;
       await runTask(task, formData, session);
       revalidatePath("/admin/security");
       return { status: "complete" };
     } catch (error) {
       await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
-      if (error instanceof PasswordMismatchTaskError) return { status: "password-mismatch" };
-      return { status: error instanceof AdministrativePasswordReuseError ? "password-reuse" : "error" };
+      const afterVerification = proofJustVerified ? { alreadyElevated: true as const } : {};
+      if (error instanceof PasswordMismatchTaskError) return { status: "password-mismatch", ...afterVerification };
+      return { status: error instanceof AdministrativePasswordReuseError ? "password-reuse" : "error", ...afterVerification };
     }
   });
 }

@@ -3,7 +3,7 @@
 import { withHubAuditRequest } from "../../lib/audit-request";
 
 import { randomBytes } from "node:crypto";
-import { hashAuditSessionReference, isSingleMailboxAddress, normalizeEmail, writeAuditLogInTransaction } from "@virki/auth";
+import { hashAuditSessionReference, writeAuditLogInTransaction } from "@virki/auth";
 import { AccountInvitationInputError, provisionInvitedUserAccount, validateAccountInvitationInput } from "@virki/auth/account-invitation";
 import { revokeUserAuthenticationProofsInTransaction } from "@virki/auth/security";
 import { encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
