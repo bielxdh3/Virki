@@ -1137,7 +1137,8 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
 
-    await recoveryPage.reload();
+    const approvedRecoveryResponse = await recoveryPage.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+    expect(approvedRecoveryResponse?.status(), "approved recovery must render the new-mailbox gate").toBe(200);
     const mailbox = recoveryPage.locator('section[aria-label="Verificação do novo e-mail"]');
     await expect(mailbox.getByLabel("Novo endereço de e-mail", { exact: true })).toBeVisible();
     await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
