@@ -204,8 +204,8 @@ export async function POST(request: Request) {
       const session = await requireProtectedSessionForRequest(enrollmentOnly);
       if (action === "register-verify" || action === "admin-register-verify" || enrollmentOnly || action === "admin-elevated-register-verify") {
         const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
-        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly, elevatedOnly);
-        const response = guardedJson({ success: true });
+        const passkey = await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly, elevatedOnly);
+        const response = guardedJson({ success: true, passkey });
         discardBrowserCookie(response);
         return response;
       }

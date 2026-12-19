@@ -201,11 +201,19 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   const completedRegistration = registrationResponse();
   await add.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
-  expect((await completedRegistration).status(), "enrollment must finish WebAuthn before its credential is persisted").toBe(200);
+  const registration = await completedRegistration;
+  expect(registration.status(), "enrollment must finish WebAuthn before its credential is persisted").toBe(200);
+  const registrationBody = await registration.json() as { passkey?: Record<string, unknown> };
+  expect(registrationBody.passkey).toMatchObject({ id: expect.any(String), name: "Owned Chromium ADMIN factor" });
+  expect(registrationBody.passkey).not.toHaveProperty("credentialId");
+  expect(registrationBody.passkey).not.toHaveProperty("publicKey");
+  await expect(workspace.getByRole("button", { name: /^Chaves de acesso/u }))
+    .toHaveAttribute("aria-pressed", "true");
   await expect(manager.getByText("Owned Chromium ADMIN factor", { exact: true }),
     "the registered ADMIN passkey must render before the next browser operation").toBeVisible({ timeout: 30_000 });
   const rows = await db.passkeyCredential.findMany({ where: { userId: owner.id, revokedAt: null } });
   expect(rows).toHaveLength(1);
+  expect(rows[0]!.id).toBe(registrationBody.passkey?.id);
   expect(rows[0]!.rpID).toBe("hub.localhost");
   expect(rows[0]!.credentialId.length).toBeGreaterThan(16);
   return rows[0]!;

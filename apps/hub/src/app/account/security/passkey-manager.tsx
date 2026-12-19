@@ -33,7 +33,9 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
         if (!name.trim()) throw new Error("name required");
         const { options } = await post({ action: "register-options", ...passkeyManagerProofPayload(adminElevationOnly, password, totpCode) });
         const response = await startRegistration({ optionsJSON: options });
-        await post({ action: "register-verify", response, name });
+        const registration = await post({ action: "register-verify", response, name });
+        if (!registration.passkey) throw new Error("passkey details unavailable");
+        setPasskeys(current => [registration.passkey, ...current]);
         setMessage("Passkey cadastrada com sucesso.");
       } else {
         await post({ action, id, name, ...passkeyManagerProofPayload(adminElevationOnly, password, totpCode) });
@@ -42,7 +44,6 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
         setMessage(action === "revoke" ? "Passkey revogada." : "Nome da passkey atualizado.");
       }
       setPassword(""); setName(""); setTotpCode("");
-      if (action === "register") window.location.reload();
     } catch { setError(adminElevationOnly ? "Não foi possível concluir. A elevação pode ter expirado; confirme dois meios novamente." : "Não foi possível confirmar a alteração. Confira sua senha e tente novamente."); }
     finally { setPending(false); }
   }
@@ -56,7 +57,7 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
       <label>Nome da passkey<input value={name} onChange={event => setName(event.target.value)} maxLength={80} disabled={pending} placeholder="Ex.: notebook pessoal" /></label>
       <button type="button" disabled={pending || (!adminElevationOnly && !password) || (!adminElevationOnly && requiresTotp && totpCode.length !== 6) || !name.trim() || passkeys.length >= 20} onClick={() => run("register")}>{pending ? "Aguarde…" : adminMfaEnrollmentOnly ? "Cadastrar passkey para o Hub" : "Adicionar passkey"}</button>
     </div>
-    {message && <p className="form-success" role="status">{message}</p>}
+    {message && <p className="form-success" role="status" aria-atomic="true">{message}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {!adminMfaEnrollmentOnly && passkeys.length ? <div className="row-list">{passkeys.map(item => <article className="list-row" key={item.id}>
       <div className="row-main"><strong>{item.name}</strong><span>Criada {new Date(item.createdAt).toLocaleDateString("pt-BR")} · {item.backupEligible ? item.backupState ? "Sincronizada" : "Pode ser sincronizada" : "Vinculada ao autenticador"}{item.lastUsedAt ? ` · Último uso ${new Date(item.lastUsedAt).toLocaleDateString("pt-BR")}` : ""}</span></div>

@@ -284,7 +284,7 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
   if (!verification.verified || !verification.registrationInfo) throw FAILURE;
   if (row.expiresAt <= new Date()) throw FAILURE;
   const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
-  await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
     let passkeyElevationId: string | undefined;
     if (role === "ADMIN") {
@@ -295,17 +295,18 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
     await lockLiveSession(tx, userId, sessionId);
     if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly)).digest !== row.proofHash) throw FAILURE;
     if (await tx.passkeyCredential.count({ where: { userId, rpID, revokedAt: null } }) >= MAX_PASSKEYS) throw FAILURE;
-    await tx.passkeyCredential.create({ data: {
+    const passkey = await tx.passkeyCredential.create({ data: {
       credentialId: credential.id, publicKey: Buffer.from(credential.publicKey), counter: BigInt(credential.counter),
       transports: credential.transports ?? [], backupEligible: credentialDeviceType === "multiDevice", backupState: credentialBackedUp,
       userId, name: safeName, rpID
-    } });
+    }, select: { id: true, name: true, createdAt: true, lastUsedAt: true, backupEligible: true, backupState: true } });
     await writeAuditLogInTransaction(tx, { eventType: "PASSKEY_REGISTERED", result: "SUCCESS", actorUserId: userId, resource: "identity.passkey" });
     await lockLiveSession(tx, userId, sessionId);
     if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly)).digest !== row.proofHash) throw FAILURE;
     if (row.expiresAt <= new Date()) throw FAILURE;
     if (passkeyElevationId) await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId,
       "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000, passkeyElevationId);
+    return passkey;
   });
 }
 
