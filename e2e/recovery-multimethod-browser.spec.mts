@@ -2483,7 +2483,9 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     const hub = await openRecovery(browser, "hub");
     contexts.push(hub.context);
     await expect(hub.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
+    await expect(hub.page.locator('input[name="method"][value="RECOVERY_CODE"]'))
+      .toHaveCount(0);
+    for (const method of ["TOTP_EMAIL", "TOTP_ADMIN"] as const) {
       await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
     }
     await expect(hub.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
