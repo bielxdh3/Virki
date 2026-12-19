@@ -217,7 +217,8 @@ async function hasLivePendingRecoveryProof(
 
 async function hasEligibleRecoveryReviewer(tx: Prisma.TransactionClient, targetUserId: string): Promise<boolean> {
   return (await tx.user.count({ where: {
-    role: "ADMIN", isActive: true, accountStatus: "ACTIVE", id: { not: targetUserId }
+    role: "ADMIN", isActive: true, accountStatus: "ACTIVE", id: { not: targetUserId },
+    administrativeCredential: { is: { status: "ACTIVE", revokedAt: null } }
   } })) > 0;
 }
 
@@ -568,7 +569,10 @@ export async function requireLiveRecoveryProofsInTransaction(
 }
 
 export async function hasIndependentAdministratorForRole(expectedRole: AccountRecoveryRole): Promise<boolean> {
-  return (await prisma.user.count({ where: { role: "ADMIN", accountStatus: "ACTIVE", isActive: true } })) >= (expectedRole === "ADMIN" ? 2 : 1);
+  return (await prisma.user.count({ where: {
+    role: "ADMIN", accountStatus: "ACTIVE", isActive: true,
+    administrativeCredential: { is: { status: "ACTIVE", revokedAt: null } }
+  } })) >= (expectedRole === "ADMIN" ? 2 : 1);
 }
 
 const REPLACEMENT_EMAIL_CODE_MS = 10 * 60_000;

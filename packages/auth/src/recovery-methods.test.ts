@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { prisma } from "@virki/database";
 import type { Prisma } from "@virki/database";
-import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, normalizeRecoveryPolicy, isRecoveryProofSatisfied, isRecoveryCapabilityAuthorized, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
+import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, getMultiMethodRecoveryState, hasIndependentAdministratorForRole, normalizeRecoveryPolicy, isRecoveryProofSatisfied, isRecoveryCapabilityAuthorized, sanitizeRecoveryComment, recoveryPasskeyBinding, recoveryTotpBinding, requireLiveRecoveryProofsInTransaction, recoveryReviewReady, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
 import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
@@ -303,7 +303,15 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   const browserToken = randomBytes(32).toString("base64url");
   const codeId = "legacy-consumed-code";
   const email = "legacy-code-resume@integration.invalid";
-  let eligibleReviewerCount = 1;
+  let reviewerCredentials: Array<{ status: string; revokedAt: Date | null }> = [
+    { status: "NOT_CONFIGURED", revokedAt: null },
+    { status: "REVOKED", revokedAt: new Date(now.getTime() - 1_000) }
+  ];
+  const eligibleReviewerCount = (where: { administrativeCredential?: { is?: { status?: string; revokedAt?: Date | null } } }) => {
+    const requiredCredential = where.administrativeCredential?.is;
+    return reviewerCredentials.filter(credential => !requiredCredential ||
+      (credential.status === requiredCredential.status && credential.revokedAt === requiredCredential.revokedAt)).length;
+  };
   const row = {
     id: requestId, userId, purpose: "RECOVERY", status: "APPROVED", recoveryRole: "USER" as string,
     recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false,
@@ -320,7 +328,12 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   };
   const originalFindFirst = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findFirst");
   const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
-  assert.ok(originalFindFirst && originalTransaction);
+  const originalUserCount = Object.getOwnPropertyDescriptor(prisma.user, "count");
+  assert.ok(originalFindFirst && originalTransaction && originalUserCount);
+  Object.defineProperty(prisma.user, "count", {
+    ...originalUserCount,
+    value: async ({ where }: { where: { administrativeCredential?: { is?: { status?: string; revokedAt?: Date | null } } } }) => eligibleReviewerCount(where)
+  });
   Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", {
     ...originalFindFirst,
     value: async () => ({
@@ -343,7 +356,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
     },
     recoveryCode: { findFirst: async ({ where }: { where: { id: string; userId: string; usedAt: Date } }) =>
       where.id === codeId && where.userId === userId && where.usedAt.getTime() === verifiedAt.getTime() ? { id: codeId } : null },
-    user: { count: async () => eligibleReviewerCount }
+    user: { count: async ({ where }: { where: { administrativeCredential?: { is?: { status?: string; revokedAt?: Date | null } } } }) => eligibleReviewerCount(where) }
   } as unknown as Prisma.TransactionClient;
   Object.defineProperty(prisma, "$transaction", {
     ...originalTransaction,
@@ -351,11 +364,27 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   });
   context.after(() => {
     Object.defineProperty(prisma, "$transaction", originalTransaction);
+    Object.defineProperty(prisma.user, "count", originalUserCount);
     Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", originalFindFirst);
   });
 
+  assert.equal(await hasIndependentAdministratorForRole("USER"), false,
+    "an active ADMIN without an administrative credential cannot be offered as a reviewer");
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
+    "a revoked administrative credential cannot make an ADMIN an eligible reviewer");
   const restored = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now);
-  assert.deepEqual(restored, {
+  assert.equal(restored, null, "legacy code recovery must not transition when all distinct ADMINs lack active credentials");
+  assert.equal(row.status, "APPROVED", "an unavailable reviewer must not downgrade the existing legacy request");
+  assert.equal(row.recoveryAdminReview, false, "unavailable reviewers must not create an impossible approval wait");
+  reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
+  assert.equal(await hasIndependentAdministratorForRole("USER"), true);
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
+    "ADMIN recovery requires two distinct eligible ADMIN reviewers including its owner");
+  reviewerCredentials.push({ status: "ACTIVE", revokedAt: null });
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true);
+  reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
+  const transition = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now);
+  assert.deepEqual(transition, {
     requestId, policy: { proofs: ["RECOVERY_CODE"], adminReview: true }, expiresAt
   });
   assert.equal(row.status, "PENDING", "a formerly approved one-code request must return to independent review");
@@ -387,7 +416,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   row.recoveryCodeId = codeId;
   row.approvedAt = verifiedAt;
   row.reviewedByUserId = null;
-  eligibleReviewerCount = 0;
+  reviewerCredentials = [];
   assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now), null,
     "without an eligible ADMIN, restoration must request a new valid pair instead of waiting for impossible approval");
   assert.equal(row.status, "APPROVED", "an unavailable reviewer must not downgrade an approved legacy request");
@@ -395,7 +424,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   assert.deepEqual(row.recoveryProofs, ["RECOVERY_CODE"], "the consumed proof remains recorded when no reviewer exists");
   assert.equal(row.recoveryCodeVerifiedAt, verifiedAt);
   assert.equal(row.recoveryCodeId, codeId);
-  eligibleReviewerCount = 1;
+  reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
   row.recoveryRole = "ADMIN";
   row.user.role = "ADMIN";
   assert.equal(recoveryReviewReady(row, "ADMIN"), false, "ADMIN recovery never treats a recovery code as a proof");
