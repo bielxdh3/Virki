@@ -92,7 +92,8 @@ export function AdminSecurityWorkspace({
     }
     setPending(true);
     setResult({ status: "idle" });
-    const formData = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const formData = new FormData(form);
     const continuation = result.requestKey;
     const submittedTaskFields = {
       scope: String(formData.get("scope") ?? ""),
@@ -100,6 +101,14 @@ export function AdminSecurityWorkspace({
       manualConfirmed: formData.get("manualConfirmed") === "true" ? "true" : "false",
       requestId: String(formData.get("requestId") ?? "")
     };
+
+    function clearCompletedTaskForm() {
+      form.reset();
+      setSelectedMethods([]);
+      setSelectedRecoveryRequestId("");
+      setContinuationValues({});
+    }
+
     formData.set("task", task);
     if (result.alreadyElevated) formData.set("alreadyElevated", "true");
     formData.delete("proofMethod");
@@ -138,7 +147,7 @@ export function AdminSecurityWorkspace({
         const next = retainAdminSecurityContinuation(completed, continuation);
         setResult(next);
         setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
-        if (completed.status === "complete") window.location.reload();
+        if (completed.status === "complete") clearCompletedTaskForm();
         return;
       }
 
@@ -149,7 +158,7 @@ export function AdminSecurityWorkspace({
       setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
       if (completed.status === "complete") {
         if (task === "passkeys") setPasskeysUnlocked(true);
-        else window.location.reload();
+        else clearCompletedTaskForm();
       }
     } catch {
       setResult({ status: "error", ...(continuation ? { requestKey: continuation } : {}) });

@@ -416,6 +416,10 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     const elevationKey = await reviewForm.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await latestCode(db, reviewer.email, "ADMIN_EMAIL_VERIFICATION", elevationKey);
     await reviewForm.locator('input[name="emailCode"]').fill(elevationCode);
+    let recoveryApprovalReloadedDocument = false;
+    independent.page.on("framenavigated", frame => {
+      if (frame === independent.page.mainFrame()) recoveryApprovalReloadedDocument = true;
+    });
     const approvedActionPost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
@@ -429,6 +433,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(approvedActionResponse.request().postData()).toContain(requestId);
     await expect(workspace.getByRole("button", { name: "Aprovar recuperação (0)", exact: true }))
       .toBeVisible();
+    expect(recoveryApprovalReloadedDocument,
+      "revalidating the recovery queue must not trigger a full document reload").toBe(false);
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
       .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
         recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
