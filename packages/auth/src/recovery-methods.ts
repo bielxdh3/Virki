@@ -505,7 +505,7 @@ export function recoveryReviewReady(row: { recoveryProofs: string[]; recoveryAdm
 
 export async function requireLiveRecoveryProofsInTransaction(
   tx: Prisma.TransactionClient,
-  row: { userId: string; recoveryRole?: string | null; recoveryProofs: string[]; recoveryTotpBindingHash: string | null; recoveryTotpUsedStep: number | null; recoveryPasskeyCredentialId: string | null; recoveryPasskeyBindingHash: string | null; recoveryCodeId?: string | null }
+  row: { userId: string; recoveryRole?: string | null; recoveryProofs: string[]; recoveryTotpBindingHash: string | null; recoveryTotpUsedStep: number | null; recoveryPasskeyCredentialId: string | null; recoveryPasskeyBindingHash: string | null; recoveryCodeId?: string | null; recoveryCodeVerifiedAt?: Date | null }
 ): Promise<void> {
   if (row.recoveryProofs.includes("TOTP")) {
     const [factor, owner] = await Promise.all([
@@ -523,7 +523,9 @@ export async function requireLiveRecoveryProofsInTransaction(
       !matchesHash(recoveryPasskeyBinding(credential), row.recoveryPasskeyBindingHash)) throw FAILURE;
   }
   if (row.recoveryProofs.includes("RECOVERY_CODE")) {
-    if (!row.recoveryCodeId || !await tx.recoveryCode.findFirst({ where: { id: row.recoveryCodeId, userId: row.userId, usedAt: { not: null } }, select: { id: true } })) throw FAILURE;
+    if (!row.recoveryCodeId || !row.recoveryCodeVerifiedAt || !await tx.recoveryCode.findFirst({
+      where: { id: row.recoveryCodeId, userId: row.userId, usedAt: row.recoveryCodeVerifiedAt }, select: { id: true }
+    })) throw FAILURE;
   }
 }
 
@@ -556,7 +558,7 @@ const replacementSelect = {
 
 // An anonymous restart may only retain capabilities already present in this
 // browser. Never return secrets or a request identifier from the database.
-// Revalidate enrolled strong proofs rather than trusting a stored proof timestamp.
+// Revalidate strong proof bindings rather than trusting a stored proof timestamp.
 export async function canRetainMultiMethodRecoveryBrowser(
   existing: RecoveryBrowserState, expectedRole: AccountRecoveryRole,
   selected: RecoveryPolicy, now = new Date()
@@ -578,7 +580,8 @@ export async function canRetainMultiMethodRecoveryBrowser(
         !verifyCapability(row, existing.requestKey, existing.browserToken)) return false;
     const provenStrong = row.recoveryProofs.filter((proof) =>
       (proof === "TOTP" && row.recoveryTotpVerifiedAt !== null) ||
-      (proof === "PASSKEY" && row.recoveryPasskeyVerifiedAt !== null));
+      (proof === "PASSKEY" && row.recoveryPasskeyVerifiedAt !== null) ||
+      (proof === "RECOVERY_CODE" && Boolean(row.recoveryCodeVerifiedAt)));
     if (row.status === "PENDING" && provenStrong.length === 0) return false;
     if (row.status === "APPROVED" && !isRecoveryProofSatisfied(row.recoveryProofs, row.recoveryAdminReview, row)) return false;
     if (provenStrong.length) {

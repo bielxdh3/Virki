@@ -11,7 +11,7 @@ import { prisma } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
 import { hashPassword, verifyPassword } from "./index";
 import {
-  finishRecoveryPasskeyAssertion, startMultiMethodRecovery, startRecoveryNewMailbox,
+  finishRecoveryPasskeyAssertion, restoreProvenMultiMethodRecoveryBrowser, startMultiMethodRecovery, startRecoveryNewMailbox,
   startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode, verifyMultiMethodRecoveryEmail,
   verifyMultiMethodRecoveryTotp, verifyRecoveryNewMailbox
 } from "./recovery-methods";
@@ -172,6 +172,17 @@ test("PG18 RECOVERY_CODE_ADMIN: reserve code plus independent review requires a 
   assert.ok((await prisma.recoveryCode.findFirstOrThrow({ where: { userId: owner.id } })).usedAt);
   await assert.rejects(verifyMultiMethodRecoveryCode(request.requestId, request.requestKey, request.browserToken, recoveryCode, "USER"),
     "the recovery code cannot be replayed against the same request");
+
+  const resumed = await restoreProvenMultiMethodRecoveryBrowser(request.requestKey, request.browserToken, "USER");
+  assert.equal(resumed?.requestId, request.requestId,
+    "the same browser pair resumes the pending admin review without a request ID in the URL");
+  assert.deepEqual(resumed?.policy, { proofs: ["RECOVERY_CODE"], adminReview: true });
+  const consumedCode = await prisma.recoveryCode.findFirstOrThrow({ where: { userId: owner.id }, select: { id: true, usedAt: true } });
+  assert.ok(consumedCode.usedAt);
+  await prisma.recoveryCode.update({ where: { id: consumedCode.id }, data: { usedAt: new Date(consumedCode.usedAt.getTime() + 1_000) } });
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(request.requestKey, request.browserToken, "USER"), null,
+    "a consumed code must remain bound to this request's recorded verification time");
+  await prisma.recoveryCode.update({ where: { id: consumedCode.id }, data: { usedAt: consumedCode.usedAt } });
 
   await approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, request.requestId);
   const approved = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
