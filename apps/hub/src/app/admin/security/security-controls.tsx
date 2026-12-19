@@ -1,7 +1,7 @@
 "use client";
 
 import { startAuthentication } from "@simplewebauthn/browser";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { formatDateTime } from "@virki/auth/date-time";
 import { SUPER_ELEVATION_SCOPE, type ElevationScope } from "@virki/auth/elevation-scopes";
 import { executeAdminSecurityTaskAction, revokeElevationAction } from "./actions";
@@ -48,6 +48,8 @@ export function AdminSecurityWorkspace({
   recoveryRequests: RecoveryRequest[];
   activeSessions: number;
 }) {
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => { setHydrated(true); }, []);
   const [task, setTask] = useState<AdminTask>("access");
   const [selectedMethods, setSelectedMethods] = useState<ProofMethod[]>([]);
   const [result, setResult] = useState<AdminSecurityTaskState>({ status: "idle" });
@@ -64,7 +66,7 @@ export function AdminSecurityWorkspace({
   ] : [];
 
   function toggleMethod(method: ProofMethod) {
-    if (pending || result.requestKey || result.alreadyElevated) return;
+    if (!hydrated || pending || result.requestKey || result.alreadyElevated) return;
     setResult({ status: "idle" });
     setSelectedMethods((current) => current.includes(method)
       ? current.filter((item) => item !== method)
@@ -162,7 +164,7 @@ export function AdminSecurityWorkspace({
   const primaryLabel = pending ? "Aguarde…" : hasEmailCode ? "Confirmar código e continuar" : "Confirmar ação";
   const selectedTask = visibleTaskChoices.find((choice) => choice.id === task) ?? visibleTaskChoices[0]!;
 
-  return <section className="admin-security-workspace" aria-label="Tarefas de segurança do administrador">
+  return <section className="admin-security-workspace" aria-busy={!hydrated} aria-label="Tarefas de segurança do administrador">
     <aside className="admin-security-task-list">
       <div className="admin-security-task-buttons" role="group" aria-label="Escolha uma tarefa">
         {visibleTaskChoices.map((choice) => <button
@@ -170,7 +172,7 @@ export function AdminSecurityWorkspace({
           type="button"
           className={`admin-security-task-button${choice.id === task ? " is-selected" : ""}`}
           aria-pressed={choice.id === task}
-          disabled={pending}
+          disabled={!hydrated || pending}
           onClick={() => { setTask(choice.id); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
         ><strong>{choice.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
       </div>
@@ -200,7 +202,7 @@ export function AdminSecurityWorkspace({
           emailPending={hasEmailCode}
           proofComplete={proofComplete}
           setupMode={credentialSetup}
-          proofLocked={pending || Boolean(result.requestKey) || Boolean(result.alreadyElevated)}
+          proofLocked={!hydrated || pending || Boolean(result.requestKey) || Boolean(result.alreadyElevated)}
           onToggle={toggleMethod}
         />}
         {task === "passkeys" && passkeysUnlocked && <PasskeyManager

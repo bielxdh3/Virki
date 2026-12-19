@@ -376,6 +376,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationSection = workspace;
     const elevationForm = workspace.locator("form");
     adminJourneyPhase = "security-elevation";
+    await expect(workspace).toHaveAttribute("aria-busy", "false");
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
     const elevationPasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
     const elevationEmailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
