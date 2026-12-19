@@ -293,7 +293,7 @@ test("pending EMAIL_ADMIN recovery restores only after email proof and preserves
     "unverified email alone cannot restore a pending EMAIL_ADMIN request");
 });
 
-test("a consumed legacy USER recovery code resumes only after adding independent ADMIN review", async (context) => {
+test("a consumed legacy USER recovery code resumes only after revalidating it and adding independent ADMIN review", async (context) => {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 20 * 60_000);
   const verifiedAt = new Date(now.getTime() - 1_000);
@@ -304,7 +304,7 @@ test("a consumed legacy USER recovery code resumes only after adding independent
   const codeId = "legacy-consumed-code";
   const email = "legacy-code-resume@integration.invalid";
   const row = {
-    id: requestId, userId, purpose: "RECOVERY", status: "APPROVED", recoveryRole: "USER",
+    id: requestId, userId, purpose: "RECOVERY", status: "APPROVED", recoveryRole: "USER" as string,
     recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false,
     expiresAt, emailAddressHash: hashEmailAddress(email),
     requestKeyHash: hashRecoveryRequestKey(requestKey),
@@ -315,7 +315,7 @@ test("a consumed legacy USER recovery code resumes only after adding independent
     recoveryNewEmailExpiresAt: null, recoveryNewEmailVerifiedAt: null,
     recoveryTotpBindingHash: null, recoveryTotpUsedStep: null,
     recoveryPasskeyCredentialId: null, recoveryPasskeyBindingHash: null,
-    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+    user: { email, emailNormalized: email, role: "USER" as string, isActive: true, accountStatus: "ACTIVE" }
   };
   const originalFindFirst = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findFirst");
   const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
@@ -361,12 +361,27 @@ test("a consumed legacy USER recovery code resumes only after adding independent
   assert.equal(row.recoveryProofs[0], "RECOVERY_CODE");
   assert.equal(row.recoveryCodeId, codeId);
   assert.equal(row.recoveryCodeVerifiedAt, verifiedAt, "the consumed code proof is preserved and is never requested again");
-  assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken), false,
+  assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken, "USER"), false,
     "the consumed recovery code cannot authorize completion before the second method");
-  assert.equal(recoveryReviewReady(row), true, "the consumed code can enter independent ADMIN review");
+  assert.equal(recoveryReviewReady(row, "USER"), true, "the consumed code can enter independent ADMIN review");
   row.reviewedByUserId = "different-active-admin";
-  assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken), true,
+  assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken, "USER"), true,
     "the original code and fresh independent ADMIN approval satisfy the transitioned policy");
+  row.status = "APPROVED";
+  row.recoveryAdminReview = false;
+  row.reviewedByUserId = null;
+  row.approvedAt = verifiedAt;
+  row.recoveryCodeVerifiedAt = new Date(verifiedAt.getTime() + 1);
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now), null,
+    "a legacy request cannot transition when its consumed code timestamp no longer matches the code record");
+  assert.equal(row.status, "APPROVED");
+  assert.equal(row.recoveryAdminReview, false, "failed proof revalidation must not mutate the legacy request");
+  row.recoveryRole = "ADMIN";
+  row.user.role = "ADMIN";
+  assert.equal(recoveryReviewReady(row, "ADMIN"), false, "ADMIN recovery never treats a recovery code as a proof");
+  assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken, "ADMIN"), false);
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "ADMIN", now), null,
+    "a consumed code cannot restore an ADMIN recovery request");
 });
 
 test("damaged intent is reconstructed only from the original browser pair and live enrolled proof", async (context) => {
@@ -578,6 +593,9 @@ test("recovery methods require exactly two distinct proofs or one proof plus ind
     { proofs: [], adminReview: true },
     { proofs: ["PASSKEY", "TOTP", "EMAIL", "EMAIL"], adminReview: false },
   ]) assert.equal(normalizeRecoveryPolicy(policy), null);
+  assert.equal(normalizeRecoveryPolicy({ proofs: ["RECOVERY_CODE"], adminReview: true }, "ADMIN"), null);
+  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["RECOVERY_CODE"], adminReview: true }, "USER"),
+    { proofs: ["RECOVERY_CODE"], adminReview: true });
 });
 
 test("recovery policy accepts exactly two distinct methods, counting independent ADMIN approval", () => {
@@ -643,9 +661,13 @@ test("ADMIN account recovery rejects code proofs at request and GET-state bounda
     Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", originalFind);
   });
 
+  await assert.rejects(getMultiMethodRecoveryState(requestId, requestKey, browserToken, "ADMIN",
+    { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }, now),
+  "a forged ADMIN code selector must be rejected at the GET-state boundary");
   const state = await getMultiMethodRecoveryState(requestId, requestKey, browserToken, "ADMIN",
-    { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }, now);
+    { proofs: ["EMAIL", "TOTP"], adminReview: false }, now);
   assert.equal(state.status, "PENDING", "a stored ADMIN code policy must return only the indistinguishable empty state");
+  assert.deepEqual(state.proofs, ["EMAIL", "TOTP"]);
   assert.equal(state.recoveryCodeVerified, false);
   await assert.rejects(startMultiMethodRecovery(email, "ADMIN",
     { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }, "pt-BR"));

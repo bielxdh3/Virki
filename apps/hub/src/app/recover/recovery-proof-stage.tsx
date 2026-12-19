@@ -45,7 +45,7 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
     /> : null}
     {requiredProofs.includes("PASSKEY") ? <RecoveryPasskeyProof
       verified={verifiedProofs.includes("PASSKEY")} csrf={csrf} csrfFieldName={csrfFieldName} requestId={requestId}
-      supportsLegacyKey={requiredProofs.includes("EMAIL") || requiredProofs.includes("TOTP")}
+      legacyKeyFallbackProof={requiredProofs.find((proof) => proof !== "PASSKEY") ?? null}
       startAction={startPasskeyAction} finishAction={verifyPasskeyAction}
     /> : null}
     {needsAdminReview ? <p role="status">
@@ -110,9 +110,9 @@ function RecoveryCodeProof({ title, description, verified, action, csrf, csrfFie
   </div>;
 }
 
-function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, supportsLegacyKey, startAction, finishAction }: {
+function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, legacyKeyFallbackProof, startAction, finishAction }: {
   verified: boolean;
-  supportsLegacyKey: boolean;
+  legacyKeyFallbackProof: RecoveryProof | null;
   csrf: string;
   csrfFieldName: string;
   requestId: string;
@@ -126,6 +126,14 @@ function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, suppor
   // Keep it inert until the client effect has run: otherwise a fast browser
   // click silently does nothing, including on real account recovery pages.
   useEffect(() => { setHydrated(true); }, []);
+
+  const legacyKeyHint = legacyKeyFallbackProof === "EMAIL"
+    ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o e-mail e tente a chave de acesso novamente."
+    : legacyKeyFallbackProof === "TOTP"
+      ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o autenticador e tente a chave de acesso novamente."
+      : legacyKeyFallbackProof === "RECOVERY_CODE"
+        ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o código de reserva e tente a chave de acesso novamente."
+        : null;
 
   async function verify() {
     setError(false);
@@ -156,7 +164,7 @@ function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, suppor
     <h2>Chave de acesso</h2>
     {verified ? <p role="status">Confirmada.</p> : <>
       <p className="muted">Use a chave de acesso cadastrada no Virki para confirmar sua identidade.</p>
-      {supportsLegacyKey ? <p className="muted">Se uma chave de segurança antiga não aparecer, confirme primeiro o e-mail ou o autenticador e tente a chave de acesso novamente.</p> : null}
+      {legacyKeyHint ? <p className="muted">{legacyKeyHint}</p> : null}
       {error ? <p className="form-error" role="alert">Não foi possível confirmar a chave de acesso. Tente novamente.</p> : null}
       <button className="button-primary" type="button" disabled={pending || !hydrated} onClick={verify}>{pending ? "Validando…" : "Confirmar chave de acesso"}</button>
     </>}

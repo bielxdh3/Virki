@@ -42,8 +42,10 @@ test("ADMIN recovery choices never include recovery-code methods", async () => {
   const adminMethods = availableRecoveryMethods("ADMIN", true, true);
   assert.deepEqual(adminMethods, ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "EMAIL_ADMIN", "TOTP_ADMIN", "PASSKEY_ADMIN"]);
   assert.ok(adminMethods.every((method) => !method.includes("RECOVERY_CODE")));
-  assert.deepEqual(availableRecoveryMethods("USER", true, true), allPairMethods,
-    "USER recovery retains all supported two-method choices, including recovery code");
+  assert.deepEqual(availableRecoveryMethods("USER", true, true), [
+    "TOTP_EMAIL", "EMAIL_RECOVERY_CODE", "TOTP_RECOVERY_CODE", "PASSKEY_EMAIL", "PASSKEY_TOTP",
+    "PASSKEY_RECOVERY_CODE", "EMAIL_ADMIN", "TOTP_ADMIN", "RECOVERY_CODE_ADMIN", "PASSKEY_ADMIN"
+  ], "USER recovery retains all supported two-method choices, including recovery code");
 });
 
 test("the server recognizes every pair of two distinct recovery methods and no single or three-method selector", () => {

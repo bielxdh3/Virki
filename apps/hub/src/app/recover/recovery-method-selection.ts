@@ -42,6 +42,23 @@ const POLICIES: Record<RecoveryRequestMethod, RecoveryPolicy> = {
   RECOVERY_CODE_ADMIN: { proofs: ["RECOVERY_CODE"], adminReview: true }
 };
 
+export function availableRecoveryMethods(
+  role: "USER" | "ADMIN", passkeysAvailable: boolean, hasOtherActiveAdmin: boolean
+): RecoveryRequestMethod[] {
+  const methods: RecoveryRequestMethod[] = ["TOTP_EMAIL"];
+  if (role === "USER") methods.push("EMAIL_RECOVERY_CODE", "TOTP_RECOVERY_CODE");
+  if (passkeysAvailable) {
+    methods.push("PASSKEY_EMAIL", "PASSKEY_TOTP");
+    if (role === "USER") methods.push("PASSKEY_RECOVERY_CODE");
+  }
+  if (hasOtherActiveAdmin) {
+    methods.push("EMAIL_ADMIN", "TOTP_ADMIN");
+    if (role === "USER") methods.push("RECOVERY_CODE_ADMIN");
+  }
+  if (passkeysAvailable && hasOtherActiveAdmin) methods.push("PASSKEY_ADMIN");
+  return methods;
+}
+
 export function recoveryPolicyFromMethod(value: unknown): RecoveryPolicy | null {
   if (typeof value !== "string" || !Object.hasOwn(POLICIES, value)) return null;
   const policy = POLICIES[value as RecoveryRequestMethod];
