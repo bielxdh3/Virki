@@ -81,7 +81,13 @@ test("ADMIN credential setup keeps its two-method email proof pending after corr
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   let sessionId: string | undefined;
+  let fixtureCredentialWasAbsent = false;
   try {
+    const existingCredential = await prisma.administrativeCredential.findUnique({
+      where: { userId: fixture.admin.id }, select: { status: true }
+    });
+    expect(existingCredential).toBeNull();
+    fixtureCredentialWasAbsent = existingCredential === null;
     const token = randomBytes(32).toString("base64url");
     const session = await prisma.session.create({ data: {
       userId: fixture.admin.id, tokenHash: hashSessionToken(token),
@@ -138,17 +144,24 @@ test("ADMIN credential setup keeps its two-method email proof pending after corr
     expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } })).toBe(0);
     await expect(page.getByText(/Códigos de recuperação/u)).toHaveCount(0);
   } finally {
-    if (sessionId) {
-      await prisma.securityElevation.updateMany({
-        where: { userId: fixture.admin.id, sessionId, status: "PENDING" },
-        data: { status: "REVOKED", revokedAt: new Date() }
-      });
-      await prisma.session.updateMany({
-        where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() }
-      });
+    try {
+      if (sessionId) {
+        await prisma.securityElevation.updateMany({
+          where: { userId: fixture.admin.id, sessionId, status: "PENDING" },
+          data: { status: "REVOKED", revokedAt: new Date() }
+        });
+        await prisma.securityElevation.deleteMany({ where: { userId: fixture.admin.id, sessionId } });
+        await prisma.session.updateMany({
+          where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() }
+        });
+      }
+      if (fixtureCredentialWasAbsent) {
+        await prisma.administrativeCredential.deleteMany({ where: { userId: fixture.admin.id } });
+      }
+    } finally {
+      await context.close();
+      await prisma.$disconnect();
     }
-    await context.close();
-    await prisma.$disconnect();
   }
 });
 test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }) => {
@@ -327,7 +340,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
 
     adminJourneyPhase = "administrative-credential-setup";
     const workspace = page.locator(".admin-security-workspace");
-    let administrativePassword = randomBytes(32).toString("base64url");
+    const administrativePassword = randomBytes(32).toString("base64url");
     await workspace.getByRole("button", { name: /Configurar senha de administrador/u }).click();
     const credentialForm = workspace.locator("form");
     await credentialForm.getByRole("button", { name: /Senha de administrador/u }).click();

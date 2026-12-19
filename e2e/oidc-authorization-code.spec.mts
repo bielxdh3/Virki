@@ -511,13 +511,22 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await adminPage.getByLabel("Código", { exact: true }).fill(adminLoginCode!);
     await adminPage.getByRole("button", { name: "Continuar", exact: true }).click();
     await expect(adminPage).toHaveURL(`${hubUrl}/admin/security`);
+    await adminPage.waitForLoadState("networkidle");
 
     const workspace = adminPage.locator(".admin-security-workspace");
     const elevationForm = workspace.locator("form");
     await expect(elevationForm.locator('select[name="scope"]')).toBeVisible();
+    const accessTask = workspace.getByRole("button", { name: /Liberar acesso/u });
+    await accessTask.click();
+    await expect(accessTask).toHaveAttribute("aria-pressed", "true");
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_ACCESS_CHANGE");
-    await elevationForm.getByRole("button", { name: /Senha de administrador/u }).click();
-    await elevationForm.getByRole("button", { name: /Código por e-mail/u }).click();
+    const administrativePasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
+    const emailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
+    await administrativePasswordProof.click();
+    await expect(administrativePasswordProof).toHaveAttribute("aria-pressed", "true");
+    await emailProof.click();
+    await expect(emailProof).toHaveAttribute("aria-pressed", "true");
+    await expect(elevationForm.locator('input[name="administrativePassword"]')).toBeVisible();
     await elevationForm.locator('input[name="administrativePassword"]').fill(fixture.recoveryReviewer.administrativePassword);
     await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     await expect(elevationForm.locator('input[name="emailCode"]')).toBeVisible();
