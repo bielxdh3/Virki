@@ -2503,9 +2503,11 @@ test("Hub ADMIN recovery requires synthetic Access and exposes only eligible ind
     const hub = await openRecovery(browser, "hub");
     contexts.push(hub.context);
     await expect(hub.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-    for (const choice of ["RECOVERY_CODE", "EMAIL", "TOTP", "ADMIN_REVIEW"] as const) {
+    for (const choice of ["EMAIL", "TOTP", "ADMIN_REVIEW"] as const) {
       await expect(recoveryChoiceLocator(hub.page, choice)).toHaveCount(1);
     }
+    await expect(recoveryChoiceLocator(hub.page, "RECOVERY_CODE"),
+      "ADMIN recovery must never offer recovery codes").toHaveCount(0);
     await expect(recoveryChoiceLocator(hub.page, "PASSKEY")).toHaveCount(
       process.env.VIRKI_E2E_ADMIN_PASSKEYS === "true" ? 1 : 0);
     expect((await hub.context.cookies(hubUrl)).filter((cookie) => cookie.name.includes("recovery") && cookie.value.length > 0),
