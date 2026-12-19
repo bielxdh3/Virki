@@ -63,7 +63,7 @@ export async function GET(request: Request) {
     if (!userId) throw new Error("identity-not-linked");
     const ceremony = await startLoginCeremony(
       userId,
-      undefined,
+      readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME),
       "pt-BR",
       new Date(),
       true,
