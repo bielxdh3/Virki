@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSurface, getSurfaceBaseUrl, hasSameOrigin, requestHost, safeReturnTo, sameOriginFailureReason } from "./surface";
+import { getPortalAdminLoginHref, getSurface, getSurfaceBaseUrl, hasSameOrigin, requestHost, safeReturnTo, sameOriginFailureReason } from "./surface";
 
 test("surfaces use the verified Host header and exact configured hostnames", () => {
   const headers = new Headers({ host: "portal.biel.dev.br", "x-forwarded-host": "hub.biel.dev.br" });
@@ -21,6 +21,12 @@ test("production surface routing requires distinct configured hosts", () => {
   const install = { NODE_ENV: "production", VIRKI_PORTAL_HOSTNAME: "portal.example.test", VIRKI_HUB_HOSTNAME: "hub.example.test" };
   assert.equal(getSurface(new Headers({ host: "portal.example.test" }), install), "portal");
   assert.equal(getSurface(new Headers({ host: "hub.example.test" }), install), "hub");
+});
+
+test("portal admin login link keeps the local Hub port when no URL is configured", () => {
+  assert.equal(getPortalAdminLoginHref("portal", { NODE_ENV: "development" }), "http://hub.localhost:3001/login");
+  assert.equal(getPortalAdminLoginHref("portal", { NODE_ENV: "development", PORT: "3012" }), "http://hub.localhost:3012/login");
+  assert.equal(getPortalAdminLoginHref("portal", { NODE_ENV: "development", VIRKI_HUB_URL: "http://hub.localhost:3002" }), "http://hub.localhost:3002/login");
 });
 
 test("return targets remain relative and reject protocol-relative or auth-loop destinations", () => {

@@ -5,6 +5,7 @@ export const TRUSTED_REQUEST_PATH_HEADER = "x-virki-request-path";
 export type SurfaceHostnames = { portal: string | null; hub: string | null };
 type SurfaceEnvironment = Readonly<{
   NODE_ENV?: string;
+  PORT?: string;
   VIRKI_HUB_HOSTNAME?: string;
   VIRKI_PORTAL_HOSTNAME?: string;
   VIRKI_HUB_URL?: string;
@@ -128,7 +129,7 @@ export function getPortalAdminLoginHref(surface: Surface, env: SurfaceEnvironmen
   if (surface !== "portal") return null;
   const hubHostname = configuredSurfaceHostname("hub", env);
   if (!hubHostname) return null;
-  const baseUrl = getSurfaceBaseUrl(new Headers({ host: hubHostname }), `http://${hubHostname}`, env);
+  const baseUrl = getSurfaceBaseUrl(new Headers({ host: hubHostname }), `http://${hubHostname}:${env.PORT?.trim() || "3001"}`, env);
   return baseUrl ? new URL("/login", baseUrl).toString() : null;
 }
 
