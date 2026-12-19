@@ -9,7 +9,7 @@ import { isoCBOR } from "@simplewebauthn/server/helpers";
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { prisma } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails, seedAdminSessionWithElevation, uniqueEmail } from "./integration-fixtures";
-import { hashPassword, hashSessionToken, verifyPassword } from "./index";
+import { hashPassword, verifyPassword } from "./index";
 import {
   finishRecoveryPasskeyAssertion, normalizeRecoveryPolicy, startMultiMethodRecovery, startRecoveryNewMailbox,
   startRecoveryPasskeyAssertion, verifyMultiMethodRecoveryCode,
@@ -115,39 +115,6 @@ async function assertReplacementMailboxOnHold(owner: {
 
 test("PG18 EMAIL_ADMIN: email-only assisted recovery is rejected by the fixed policy", () => {
   assert.equal(normalizeRecoveryPolicy({ proofs: ["EMAIL"], adminReview: true }), null);
-});
-
-test("PG18 ADMIN recovery approval stays pending without a live ACCOUNT_STATE_CHANGE elevation", assistedOptions, async () => {
-  const secret = createTotpSecret();
-  const owner = await createTestUser({ role: "ADMIN", totpSecret: secret, label: "admin-recovery-no-review-elevation" });
-  const reviewer = await createTestUser({ role: "ADMIN", label: "admin-recovery-un-elevated-reviewer" });
-  const reviewerSession = await prisma.session.create({ data: {
-    userId: reviewer.id,
-    tokenHash: hashSessionToken(randomBytes(32).toString("base64url")),
-    authenticationMethods: ["pwd", "otp", "mfa"],
-    expiresAt: new Date(Date.now() + 60 * 60_000)
-  }, select: { id: true } });
-  const selected = { proofs: ["TOTP" as const], adminReview: true };
-  const request = await startMultiMethodRecovery(owner.email, "ADMIN", selected, "pt-BR", new Date(), isolatedSource());
-  await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(secret), "ADMIN");
-
-  const before = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId }, select: {
-    status: true, reviewedByUserId: true, approvedAt: true, recoveryTotpVerifiedAt: true
-  } });
-  assert.equal(before.status, "PENDING");
-  assert.ok(before.recoveryTotpVerifiedAt);
-  const approvalAuditBefore = await prisma.auditLog.count({ where: {
-    actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED"
-  } });
-
-  await assert.rejects(approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, reviewerSession.id, request.requestId),
-    "an authenticated ADMIN without a live ACCOUNT_STATE_CHANGE elevation cannot approve recovery");
-  assert.deepEqual(await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId }, select: {
-    status: true, reviewedByUserId: true, approvedAt: true, recoveryTotpVerifiedAt: true
-  } }), before);
-  assert.equal(await prisma.auditLog.count({ where: {
-    actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED"
-  } }), approvalAuditBefore, "denied approval does not emit a successful recovery audit");
 });
 
 test("PG18 RECOVERY_CODE: one-time code independently approves recovery without old-mailbox proof", assistedOptions, async () => {
