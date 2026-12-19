@@ -1105,6 +1105,12 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       recipientEmail: ownerEmail, kind: "ACCOUNT_RECOVERY"
     } })).toBe(0);
 
+    await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }).catch(() => {});
+    await cdp.detach().catch(() => {});
+    cdp = undefined;
+    authenticatorId = undefined;
+    await recoveryPage.close();
+
     await reviewerPage.reload();
     const workspace = reviewerPage.locator(".admin-security-workspace");
     await workspace.getByRole("button", { name: /Aprovar recuperação/u }).click();
@@ -1132,17 +1138,19 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     expect(elevationCode).toMatch(/^\d{6}$/u);
     await form.locator('input[name="emailCode"]').fill(elevationCode!);
     await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
-    expect(await form.getByRole("alert").textContent().catch(() => null),
-      "the verified ADMIN pair must complete the selected recovery review").toBeNull();
+    expect(await form.getByRole("alert").count(),
+      "the verified ADMIN pair must complete the selected recovery review without an error").toBe(0);
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
 
-    const approvedRecoveryResponse = await recoveryPage.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+    const approvedRecoveryPage = await recoveryContext.newPage();
+    const approvedRecoveryResponse = await approvedRecoveryPage.goto(`${portalUrl}/recover?requestId=${requestId}`,
+      { waitUntil: "domcontentloaded", timeout: 30_000 });
     expect(approvedRecoveryResponse?.status(), "approved recovery must render the new-mailbox gate").toBe(200);
-    const mailbox = recoveryPage.locator('section[aria-label="Verificação do novo e-mail"]');
+    const mailbox = approvedRecoveryPage.locator('section[aria-label="Verificação do novo e-mail"]');
     await expect(mailbox.getByLabel("Novo endereço de e-mail", { exact: true })).toBeVisible();
-    await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
+    await expect(approvedRecoveryPage.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     await mailbox.getByLabel("Novo endereço de e-mail", { exact: true }).fill(replacementEmail);
     await mailbox.getByRole("button", { name: "Enviar código ao novo e-mail", exact: true }).click();
     await expect(mailbox.getByLabel("Código recebido no novo e-mail", { exact: true })).toBeVisible();
@@ -1161,7 +1169,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     })).recoveryNewEmailVerifiedAt).toBeNull();
     await mailbox.getByLabel("Código recebido no novo e-mail", { exact: true }).fill(replacementCode!);
     await mailbox.getByRole("button", { name: "Confirmar novo e-mail", exact: true }).click();
-    await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toBeVisible();
+    await expect(approvedRecoveryPage.getByLabel("Nova senha", { exact: true })).toBeVisible();
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId }, select: { recoveryNewEmailVerifiedAt: true }
     })).recoveryNewEmailVerifiedAt).not.toBeNull();
@@ -1188,7 +1196,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const staleContext = await newContext();
     await staleContext.addCookies(priorCookies);
     const stalePage = await staleContext.newPage();
-    expect((await stalePage.goto(recoveryPage.url()))?.status()).toBe(200);
+    expect((await stalePage.goto(approvedRecoveryPage.url()))?.status()).toBe(200);
     await expect(stalePage.getByLabel("Nova senha", { exact: true })).toBeVisible();
     await expect(stalePage.locator('form input[name="requestId"]')).toHaveValue(requestId);
     const staleCsrf = await stalePage.locator('form input[name="csrfToken"]').inputValue();
@@ -1266,9 +1274,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } })).status)
         .toBe("APPROVED");
       expect(stalePostCount).toBe(1);
-    await recoveryPage.getByLabel("Nova senha", { exact: true }).fill(newPassword);
-    await recoveryPage.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
-    await expect(recoveryPage).toHaveURL(`${portalUrl}/account/security?recovered=password`, { timeout: 25_000 });
+    await approvedRecoveryPage.getByLabel("Nova senha", { exact: true }).fill(newPassword);
+    await approvedRecoveryPage.getByRole("button", { name: "Concluir recuperação", exact: true }).click();
+    await expect(approvedRecoveryPage).toHaveURL(`${portalUrl}/account/security?recovered=password`, { timeout: 25_000 });
     changed = await database.user.findUniqueOrThrow({ where: { id: owner.id } });
     expect(changed.email).toBe(ownerEmail);
     expect(changed.emailNormalized).toBe(ownerEmail);

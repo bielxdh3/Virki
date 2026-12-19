@@ -96,24 +96,6 @@ async function latestCode(db: PrismaClient, email: string, kind: string, key?: s
   return code!;
 }
 
-async function elevateWithUi(page: Page, db: PrismaClient, actor: Reviewer | Owner, scope: "ADMIN_CREDENTIAL_CHANGE" | "ACCOUNT_STATE_CHANGE") {
-  const section = page.locator(".admin-security-workspace");
-  const form = section.locator(".admin-security-task-panel form");
-  await form.locator('select[name="scope"]').selectOption(scope);
-  await section.locator(".admin-security-proof").getByRole("button", { name: /^Senha de administrador/u }).click();
-  await section.locator(".admin-security-proof").getByRole("button", { name: /^Código por e-mail/u }).click();
-  await form.getByLabel("Senha de administrador", { exact: true }).fill(actor.administrativePassword);
-  await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
-  await expect(form.getByLabel("Código por e-mail", { exact: true })).toBeVisible();
-  const verify = form;
-  const requestKey = await verify.locator('input[name="requestKey"]').inputValue();
-  await verify.getByLabel("Código por e-mail", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
-  await verify.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
-  await expect(page).toHaveURL(`${hub}/admin/security`);
-  await expect(section.locator(".admin-security-active article.list-row")
-    .filter({ hasText: scope === "ADMIN_CREDENTIAL_CHANGE" ? "Alterar segurança do administrador" : "Alterar contas" })).toBeVisible();
-}
-
 async function newHubContext(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext();
   try {
@@ -382,60 +364,68 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await independent.page.reload();
     await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
     await expect(reviewRow).toBeVisible();
-    await expect(reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
-    const beforeDeniedApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
+    const reviewForm = workspace.locator(".admin-security-task-panel form");
+    const confirmApproval = reviewForm.getByRole("button", { name: "Confirmar ação", exact: true });
+    await expect(confirmApproval, "ADMIN recovery must not expose a one-click approval").toBeDisabled();
+    await reviewForm.locator('select[name="requestId"]').selectOption(requestId);
+    await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Senha de administrador/u }).click();
+    await reviewForm.getByLabel("Senha de administrador", { exact: true }).fill(reviewer.administrativePassword);
+    await expect(confirmApproval, "one recovery-review factor cannot approve the request").toBeDisabled();
+    const pendingBeforeApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
       select: { status: true, reviewedByUserId: true, approvedAt: true, recoveryPasskeyVerifiedAt: true,
         requestKeyHash: true, expiresAt: true }
     });
-    expect(beforeDeniedApproval.status).toBe("PENDING");
-    expect(beforeDeniedApproval.reviewedByUserId).toBeNull();
-    expect(beforeDeniedApproval.approvedAt).toBeNull();
-    expect(beforeDeniedApproval.recoveryPasskeyVerifiedAt).not.toBeNull();
+    expect(pendingBeforeApproval.status).toBe("PENDING");
+    expect(pendingBeforeApproval.reviewedByUserId).toBeNull();
+    expect(pendingBeforeApproval.approvedAt).toBeNull();
+    expect(pendingBeforeApproval.recoveryPasskeyVerifiedAt).not.toBeNull();
     const successfulApprovalAuditBefore = await db.auditLog.count({
       where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" }
     });
-    // Server Component forms can submit as native POST before hydration;
-    // identifying the owned request body is safer than requiring next-action.
-    const deniedApprovalPost = independent.page.waitForResponse(response =>
-      new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().postData()?.includes(requestId)),
-    { timeout: 10_000 });
-    await reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click({ timeout: 6_000 });
-    const deniedApproval = await deniedApprovalPost;
-    expect(deniedApproval.status(), "the request must reach the authorization action, not fail at Access/CSRF/HTTP500")
-      .toBeGreaterThanOrEqual(200);
-    expect(deniedApproval.status()).toBeLessThan(400);
-    expect(deniedApproval.request().headers().origin).toBe(hub);
-    expect(deniedApproval.request().postData(), "the reviewer must POST the owned request ID to the Server Action")
-      .toContain(requestId);
-    await expect(independent.page).toHaveURL(`${hub}/admin/security?error=recovery#admin-content`);
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
-      select: { status: true, reviewedByUserId: true, approvedAt: true, recoveryPasskeyVerifiedAt: true,
-        requestKeyHash: true, expiresAt: true }
-    }), "a reviewer without ACCOUNT_STATE_CHANGE must leave the request PENDING with original factor proof")
-      .toEqual(beforeDeniedApproval);
+      select: { status: true, reviewedByUserId: true, approvedAt: true }
+    }), "the one-factor review attempt must leave the recovery pending")
+      .toEqual({ status: "PENDING", reviewedByUserId: null, approvedAt: null });
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }),
-      "denied approval must not write a successful account recovery approval audit")
+      "one factor must not write a successful account recovery approval audit")
       .toBe(successfulApprovalAuditBefore);
-    await elevateWithUi(independent.page, db, reviewer, "ACCOUNT_STATE_CHANGE");
-    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
-    const elevatedRow = workspace.locator("article.list-row").filter({ hasText: owner.email });
-    await expect(elevatedRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
+
+    await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Código por e-mail/u }).click();
+    await expect(confirmApproval, "recovery approval requires two different proof methods").toBeEnabled();
+    const emailChallengePost = independent.page.waitForResponse(response =>
+      new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
+      Boolean(response.request().postData()?.includes(requestId)),
+    { timeout: 10_000 });
+    await confirmApproval.click({ timeout: 6_000 });
+    const emailChallengeResponse = await emailChallengePost;
+    expect(emailChallengeResponse.status(), "the first ADMIN factor must start the bound email proof")
+      .toBeGreaterThanOrEqual(200);
+    expect(emailChallengeResponse.status()).toBeLessThan(400);
+    await expect(reviewForm.locator('input[name="emailCode"]')).toBeVisible();
+    expect(await reviewForm.locator('input[name="requestId"]').inputValue(),
+      "the selected recovery request must stay bound while the second ADMIN proof is pending").toBe(requestId);
+    const elevationKey = await reviewForm.locator('input[name="requestKey"]').inputValue();
+    const elevationCode = await latestCode(db, reviewer.email, "ADMIN_EMAIL_VERIFICATION", elevationKey);
+    await reviewForm.locator('input[name="emailCode"]').fill(elevationCode);
     const approvedActionPost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().postData()?.includes(requestId)),
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
+      Boolean(response.request().postData()?.includes(requestId)),
     { timeout: 10_000 });
-    await elevatedRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click({ timeout: 6_000 });
+    await reviewForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     const approvedActionResponse = await approvedActionPost;
-    expect(approvedActionResponse.status(), "elevated approval must reach a successful real Server Action")
+    expect(approvedActionResponse.status(), "two-factor approval must reach a successful real Server Action")
       .toBeGreaterThanOrEqual(200);
     expect(approvedActionResponse.status()).toBeLessThan(400);
     expect(approvedActionResponse.request().postData()).toContain(requestId);
-    await expect(independent.page).toHaveURL(`${hub}/admin/security?status=recovery#admin-content`);
+    await expect(workspace.getByRole("button", { name: "Aprovar recuperação (0)", exact: true }))
+      .toBeVisible();
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
-      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id });
+      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
+        recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }))
       .toBe(successfulApprovalAuditBefore + 1);
 
