@@ -45,7 +45,7 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
     /> : null}
     {requiredProofs.includes("PASSKEY") ? <RecoveryPasskeyProof
       verified={verifiedProofs.includes("PASSKEY")} csrf={csrf} csrfFieldName={csrfFieldName} requestId={requestId}
-      supportsLegacyKey={requiredProofs.includes("EMAIL") || requiredProofs.includes("TOTP")}
+      legacyKeyFallbackProof={requiredProofs.find((proof) => proof !== "PASSKEY") ?? null}
       startAction={startPasskeyAction} finishAction={verifyPasskeyAction}
     /> : null}
     {needsAdminReview ? <p role="status">
@@ -66,21 +66,21 @@ function RecoveryLongCodeProof({ verified, csrf, csrfFieldName, requestId, actio
 }) {
   const [state, submit, pending] = useActionState(action, initialState);
   useEffect(() => { if (state.status === "verified") window.location.reload(); }, [state.status]);
-  return <div className="form-stack" aria-label="Recovery code / Código de recuperação">
-    <h2>Recovery code / Código de recuperação</h2>
-    {verified ? <p role="status">Confirmed / Confirmado.</p> : <form className="form-stack" action={submit}>
+  return <div className="form-stack" aria-label="Código de reserva">
+    <h2>Código de reserva</h2>
+    {verified ? <p role="status">Código confirmado.</p> : <form className="form-stack" action={submit}>
       <input type="hidden" name={csrfFieldName} value={csrf} />
       <input type="hidden" name="requestId" value={requestId} />
-      <p className="muted">Enter one unused code saved when you enrolled TOTP. / Informe um código não utilizado salvo ao ativar o autenticador.</p>
+      <p className="muted">Informe um código de reserva não utilizado, salvo ao configurar o aplicativo autenticador.</p>
       {state.status === "error" ? <RecoveryCodeProofErrorMessage /> : null}
-      <label>Recovery code / Código de recuperação<input type="text" name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern={String.raw`[A-Fa-f0-9\-\s]{18,32}`} minLength={18} maxLength={32} required disabled={pending} /></label>
-      <button className="button-primary" disabled={pending} type="submit">{pending ? "Verifying / Validando" : "Confirm / Confirmar"}</button>
+      <label>Código de reserva<input type="text" name="code" autoComplete="off" autoCapitalize="characters" spellCheck={false} pattern={String.raw`[A-Fa-f0-9\-\s]{18,32}`} minLength={18} maxLength={32} required disabled={pending} /></label>
+      <button className="button-primary" disabled={pending} type="submit">{pending ? "Validando…" : "Confirmar"}</button>
     </form>}
   </div>;
 }
 
 export function RecoveryCodeProofErrorMessage() {
-  return <p className="form-error" role="alert">The recovery code could not be verified. / Não foi possível validar o código.</p>;
+  return <p className="form-error" role="alert">Não foi possível validar o código de reserva.</p>;
 }
 
 function RecoveryCodeProof({ title, description, verified, action, csrf, csrfFieldName, requestId }: {
@@ -110,9 +110,9 @@ function RecoveryCodeProof({ title, description, verified, action, csrf, csrfFie
   </div>;
 }
 
-function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, supportsLegacyKey, startAction, finishAction }: {
+function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, legacyKeyFallbackProof, startAction, finishAction }: {
   verified: boolean;
-  supportsLegacyKey: boolean;
+  legacyKeyFallbackProof: RecoveryProof | null;
   csrf: string;
   csrfFieldName: string;
   requestId: string;
@@ -126,6 +126,14 @@ function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, suppor
   // Keep it inert until the client effect has run: otherwise a fast browser
   // click silently does nothing, including on real account recovery pages.
   useEffect(() => { setHydrated(true); }, []);
+
+  const legacyKeyHint = legacyKeyFallbackProof === "EMAIL"
+    ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o e-mail e tente a chave de acesso novamente."
+    : legacyKeyFallbackProof === "TOTP"
+      ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o autenticador e tente a chave de acesso novamente."
+      : legacyKeyFallbackProof === "RECOVERY_CODE"
+        ? "Se uma chave de segurança antiga não aparecer, confirme primeiro o código de reserva e tente a chave de acesso novamente."
+        : null;
 
   async function verify() {
     setError(false);
@@ -153,12 +161,12 @@ function RecoveryPasskeyProof({ verified, csrf, csrfFieldName, requestId, suppor
   }
 
   return <div className="form-stack" aria-label="Chave de acesso">
-    <h2>Passkey</h2>
+    <h2>Chave de acesso</h2>
     {verified ? <p role="status">Confirmada.</p> : <>
-      <p className="muted">Use a passkey cadastrada no Virki para confirmar sua identidade.</p>
-      {supportsLegacyKey ? <p className="muted">Se uma chave de segurança antiga não aparecer, confirme primeiro o e-mail ou o autenticador e tente a passkey novamente.</p> : null}
-      {error ? <p className="form-error" role="alert">Não foi possível confirmar a passkey. Tente novamente.</p> : null}
-      <button className="button-primary" type="button" disabled={pending || !hydrated} onClick={verify}>{pending ? "Validando passkey…" : "Confirmar com passkey"}</button>
+      <p className="muted">Use a chave de acesso cadastrada no Virki para confirmar sua identidade.</p>
+      {legacyKeyHint ? <p className="muted">{legacyKeyHint}</p> : null}
+      {error ? <p className="form-error" role="alert">Não foi possível confirmar a chave de acesso. Tente novamente.</p> : null}
+      <button className="button-primary" type="button" disabled={pending || !hydrated} onClick={verify}>{pending ? "Validando…" : "Confirmar chave de acesso"}</button>
     </>}
   </div>;
 }

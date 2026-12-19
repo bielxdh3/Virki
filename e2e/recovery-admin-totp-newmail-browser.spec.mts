@@ -8,6 +8,7 @@ import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { selectRecoveryMethod } from "./recovery-methods.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error This JavaScript safety helper has no declaration file.
@@ -194,7 +195,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     if (accountRole === "USER") await addCloudflareAccessHeader(oppositePage);
     expect((await oppositePage.goto(`${oppositeOrigin}/recover`))?.status()).toBe(200);
     await oppositePage.getByLabel("E-mail da conta", { exact: true }).fill(ownedEmail);
-    await oppositePage.locator('input[name="method"][value="TOTP_ADMIN"]').check();
+    await selectRecoveryMethod(oppositePage, "TOTP_ADMIN");
     await oppositePage.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
     await expect(oppositePage).toHaveURL(/\/recover\?requestId=[A-Za-z0-9_-]{43}$/u);
     expect(await database.accountRecoveryRequest.count({ where: { userId: owner.id } })).toBe(0);
@@ -209,7 +210,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect((await recoveryPage.goto(`${recoveryOrigin}/recover`))?.status()).toBe(200);
     await expect(recoveryPage.getByRole("heading", { name: accountRole === "ADMIN" ? "Recuperar acesso administrativo" : "Recuperar conta" })).toBeVisible();
     await recoveryPage.getByLabel("E-mail da conta", { exact: true }).fill(ownedEmail);
-    await recoveryPage.locator('input[name="method"][value="TOTP_ADMIN"]').check();
+    await selectRecoveryMethod(recoveryPage, "TOTP_ADMIN");
     await recoveryPage.locator('textarea[name="comment"]').fill("Revisão TOTP_ADMIN e troca de caixa postal.");
     const requestPost = recoveryPage.waitForResponse((response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === "/recover");
@@ -561,7 +562,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(cancellationUrl.origin).toBe(portalUrl);
     expect(cancellationUrl.pathname).toBe("/recover/email-change/cancel");
     expect((cancellationUrl.searchParams.get("token") ?? "").length).toBeGreaterThan(0);
-    await expect(recoveryPage.getByRole("button", { name: "Finalize email change / Concluir troca de e-mail", exact: true }))
+    await expect(recoveryPage.getByRole("button", { name: "Concluir troca de e-mail", exact: true }))
       .toHaveCount(0);
     expect(await verifyPassword(changedUser.passwordHash ?? "", newPassword)).toBe(true);
     expect(await verifyPassword(changedUser.passwordHash ?? "", normalPassword)).toBe(false);
@@ -669,7 +670,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     });
     await recoveryPage.reload();
     const finalizeEmailChange = recoveryPage.getByRole("button", {
-      name: "Finalize email change / Concluir troca de e-mail", exact: true
+      name: "Concluir troca de e-mail", exact: true
     });
     await expect(finalizeEmailChange).toBeVisible();
     const finalizePost = recoveryPage.waitForResponse((response) =>

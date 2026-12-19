@@ -193,7 +193,7 @@ async function startSelectedRecovery(formData: FormData, expectedRole: "USER" | 
   // tab's just-committed TOTP proof cannot overwrite the original bearer pair.
   if (!canRetain && !retentionUnavailable && !recoveredIntent && !retainedLegacyId &&
       (!hasExistingRecoveryCookies || replaceConfirmed)) try {
-    // Enforce the role and method policy on the server; browser radios are never authoritative.
+    // Enforce the two-method pair on the server; browser checkboxes are never authoritative.
     if (!policy || !email ||
       (policy.adminReview ? formData.has("comment") && comment === null : formData.has("comment"))) throw new Error("Rejected.");
     recovery = await startMultiMethodRecovery(email.trim(), expectedRole, policy, "pt-BR", () => new Date(),

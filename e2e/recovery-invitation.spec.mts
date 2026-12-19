@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
+import { selectRecoveryMethod } from "./recovery-methods.mts";
 import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
 import { ELEVATION_PROTOCOL_VERSION } from "@virki/auth/administration";
@@ -170,7 +171,7 @@ test("public recovery form gives known and unknown addresses the same browser re
       const page = await context.newPage();
       await page.goto(`${portalUrl}/recover`);
       await page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-      await page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+      await selectRecoveryMethod(page, "TOTP_EMAIL");
       const actionResponsePromise = page.waitForResponse((response) => {
         const responseUrl = new URL(response.url());
         return response.request().method() === "POST" && responseUrl.origin === portalUrl && responseUrl.pathname === "/recover";

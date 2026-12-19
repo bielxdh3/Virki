@@ -9,6 +9,7 @@ import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, DEVICE_COOKIE_NAME } from "@virki/auth/security";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
+import { recoveryChoiceLocator, selectRecoveryMethod, type RecoveryRequestMethod } from "./recovery-methods.mts";
 // @ts-expect-error This reviewed JS guard has no separate type declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
@@ -107,9 +108,9 @@ async function openRecovery(browser: Browser, surface: "portal" | "hub") {
   }
 }
 
-async function startSelectedRecovery(page: Page, email: string, method: "TOTP_EMAIL" | "PASSKEY_EMAIL" | "PASSKEY_TOTP" | "PASSKEY_ADMIN"): Promise<string> {
+async function startSelectedRecovery(page: Page, email: string, method: RecoveryRequestMethod): Promise<string> {
   await page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-  await page.locator(`input[name="method"][value="${method}"]`).check();
+  await selectRecoveryMethod(page, method);
   const selectedPost = page.waitForResponse((response) => response.request().method() === "POST" &&
     new URL(response.url()).pathname === "/recover");
   await page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
@@ -161,7 +162,7 @@ async function resumeProvenBrowserAfterLostUrl(page: Page, base: string, id: str
 async function submitUnconsentedRecoveryStartWire(page: Page, email: string, expectedId: string | null, comment?: string): Promise<void> {
   await page.goto(portalUrl + "/recover");
   await page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-  await page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+  await selectRecoveryMethod(page, "TOTP_EMAIL");
   await page.getByRole("checkbox", { name: /Confirmo que quero substituir/u }).check();
   if (comment) await page.getByRole("button", { name: "Solicitar recuperação", exact: true }).evaluate((button, value) => {
     const form = button.closest("form");
@@ -376,7 +377,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
         contexts.push(csrf.context);
         const before = await database.accountRecoveryRequest.count({ where: { userId: owner.id } });
         await csrf.page.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
-        await csrf.page.locator('input[name="method"][value="' + method + '"]').check();
+        await selectRecoveryMethod(csrf.page, method);
         await csrf.page.locator('form input[name="csrfToken"]').first()
           .evaluate((input) => { (input as HTMLInputElement).value = "invalid-w20-csrf"; });
         const denied = csrf.page.waitForResponse((response) =>
@@ -424,7 +425,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
           if (response.request().method() === "POST" && new URL(response.url()).pathname === "/recover" &&
               response.request().headers()["next-action"]) actionCalls.push(response.url());
         });
-        await page.getByRole("button", { name: "Confirmar com passkey" }).click();
+        await page.getByRole("button", { name: "Confirmar chave de acesso" }).click();
         await expect(page.locator('[aria-label="Chave de acesso"]')).toContainText("Confirmada.", { timeout: 25_000 });
         expect(actionCalls.length, "start and finish passkey Server Actions must execute").toBeGreaterThanOrEqual(2);
         const partial = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
@@ -1064,7 +1065,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       }
     });
     const passkeyStage = recoveryPage.locator('[aria-label="Chave de acesso"]');
-    const passkeyButton = passkeyStage.getByRole("button", { name: "Confirmar com passkey" });
+    const passkeyButton = passkeyStage.getByRole("button", { name: "Confirmar chave de acesso" });
     // SSR must not expose a clickable button before the React WebAuthn handler
     // hydrates. The client enables it only when the handler is installed.
     await expect(passkeyButton).toBeEnabled();
@@ -1118,7 +1119,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const reviewRow = form.locator("article.list-row").filter({ hasText: ownerEmail });
     await expect(reviewRow).toBeVisible();
     await expect(reviewRow.locator('[data-recovery-review-details="true"]'))
-      .toContainText("Passkey + aprovação administrativa");
+      .toContainText("Método solicitado: Chave de acesso");
     await form.locator('select[name="requestId"]').selectOption(requestId);
     await form.getByRole("button", { name: /Senha de administrador/u }).click();
     await expect(form.getByRole("button", { name: "Confirmar ação", exact: true })).toBeDisabled();
@@ -1414,7 +1415,7 @@ test("USER fresh/fresh: two initial browser submissions serialize before any cap
     });
     for (const page of [first.page, second]) {
       await page.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
-      await page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+      await selectRecoveryMethod(page, "TOTP_EMAIL");
     }
     const firstClick = first.page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
     try {
@@ -1562,7 +1563,7 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
     const competingTab = await real.context.newPage();
     await competingTab.goto(portalUrl + "/recover");
     await competingTab.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
-    await competingTab.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(competingTab, "TOTP_EMAIL");
     await competingTab.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
     await expect(competingTab).toHaveURL(portalUrl + "/recover?restart=1");
     const totpStage = real.page.locator('[aria-label="Aplicativo autenticador"]');
@@ -1702,7 +1703,7 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
     }]);
     await independent.page.goto(`${portalUrl}/recover`);
     await independent.page.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
-    await independent.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(independent.page, "TOTP_EMAIL");
     await independent.page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
     await expect(independent.page).toHaveURL(`${portalUrl}/recover?restart=1`);
     await expect(independent.page.getByText("A recuperação anterior foi preservada.", { exact: false })).toBeVisible();
@@ -1743,7 +1744,7 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
     // the previous attempt was synthetic or a real unproven request.
     await independent.page.goto(`${portalUrl}/recover?restart=1`);
     await independent.page.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
-    await independent.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(independent.page, "TOTP_EMAIL");
     await independent.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u }).check();
     const retryPhases: string[] = [];
     const retryPostPaths: string[] = [];
@@ -2182,7 +2183,7 @@ for (const role of ["USER"] as const) {
         }
       });
       await startTab.getByLabel("E-mail da conta", { exact: true }).fill(modernEmail);
-      await startTab.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+      await selectRecoveryMethod(startTab, "TOTP_EMAIL");
       const modernPost = startTab.waitForResponse(response => response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/recover" && Boolean(response.request().headers()["next-action"]),
       { timeout: 25_000 });
@@ -2450,7 +2451,7 @@ test("recovery form rejects a tampered CSRF token without minting capability coo
   try {
     const before = await database.accountRecoveryRequest.count({ where: { userId: fixture.user.id } });
     await page.getByLabel("E-mail da conta", { exact: true }).fill(fixture.user.email);
-    await page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(page, "TOTP_EMAIL");
     await page.locator('form input[name="csrfToken"]').first().evaluate((input) => {
       (input as HTMLInputElement).value = "invalid-tampered-csrf";
     });
@@ -2467,7 +2468,7 @@ test("recovery form rejects a tampered CSRF token without minting capability coo
   }
 });
 
-test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal ADMIN method", async ({ browser }) => {
+test("Hub ADMIN recovery requires synthetic Access and exposes only eligible individual method choices", async ({ browser }) => {
   test.setTimeout(70_000);
   const { database } = await requireFixture();
   const contexts: BrowserContext[] = [];
@@ -2482,28 +2483,40 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     contexts.push(portal.context);
     await expect(portal.page.getByRole("heading", { level: 1, name: "Recuperar conta" })).toBeVisible();
     await expect(portal.page.getByRole("heading", { name: "Recuperar acesso administrativo" })).toHaveCount(0);
-    for (const method of ["RECOVERY_CODE", "TOTP_EMAIL", "TOTP_ADMIN"] as const) {
-      await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
+    expect(await database.user.count({ where: { role: "ADMIN", isActive: true, accountStatus: "ACTIVE" } }))
+      .toBeGreaterThanOrEqual(2);
+    for (const choice of ["RECOVERY_CODE", "EMAIL", "TOTP", "ADMIN_REVIEW"] as const) {
+      await expect(recoveryChoiceLocator(portal.page, choice)).toHaveCount(1);
     }
-    await expect(portal.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
-    for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
-      await expect(portal.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
-        process.env.VIRKI_E2E_PASSKEYS === "true" ? 1 : 0);
-    }
+    await expect(recoveryChoiceLocator(portal.page, "PASSKEY")).toHaveCount(
+      process.env.VIRKI_E2E_PASSKEYS === "true" ? 1 : 0);
+    await expect(portal.page.locator('input[type="hidden"][name="method"]')).toHaveValue("");
+    const portalSubmit = portal.page.getByRole("button", { name: "Solicitar recuperação", exact: true });
+    await expect(portalSubmit).toBeDisabled();
+    const emailChoice = recoveryChoiceLocator(portal.page, "EMAIL");
+    const totpChoice = recoveryChoiceLocator(portal.page, "TOTP");
+    await emailChoice.check();
+    await expect(portalSubmit).toBeDisabled();
+    await totpChoice.check();
+    await expect(portal.page.locator('input[type="hidden"][name="method"]')).toHaveValue("TOTP_EMAIL");
+    await expect(portalSubmit).toBeEnabled();
+    await expect(recoveryChoiceLocator(portal.page, "RECOVERY_CODE")).toBeDisabled();
+    await expect(recoveryChoiceLocator(portal.page, "ADMIN_REVIEW")).toBeDisabled();
+    await emailChoice.uncheck();
+    await expect(portal.page.locator('input[type="hidden"][name="method"]')).toHaveValue("");
+    await expect(portalSubmit).toBeDisabled();
+    await expect(recoveryChoiceLocator(portal.page, "RECOVERY_CODE")).toBeEnabled();
 
     const hub = await openRecovery(browser, "hub");
     contexts.push(hub.context);
     await expect(hub.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-    await expect(hub.page.locator('input[name="method"][value="RECOVERY_CODE"]'))
-      .toHaveCount(0);
-    for (const method of ["TOTP_EMAIL", "TOTP_ADMIN"] as const) {
-      await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(1);
+    for (const choice of ["EMAIL", "TOTP", "ADMIN_REVIEW"] as const) {
+      await expect(recoveryChoiceLocator(hub.page, choice)).toHaveCount(1);
     }
-    await expect(hub.page.locator('input[name="method"][value="EMAIL_ADMIN"]')).toHaveCount(0);
-    for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP", "PASSKEY_ADMIN"] as const) {
-      await expect(hub.page.locator(`input[name="method"][value="${method}"]`)).toHaveCount(
-        process.env.VIRKI_E2E_ADMIN_PASSKEYS === "true" ? 1 : 0);
-    }
+    await expect(recoveryChoiceLocator(hub.page, "RECOVERY_CODE"),
+      "ADMIN recovery must never offer recovery codes").toHaveCount(0);
+    await expect(recoveryChoiceLocator(hub.page, "PASSKEY")).toHaveCount(
+      process.env.VIRKI_E2E_ADMIN_PASSKEYS === "true" ? 1 : 0);
     expect((await hub.context.cookies(hubUrl)).filter((cookie) => cookie.name.includes("recovery") && cookie.value.length > 0),
       "merely viewing the ADMIN recovery form must not issue an authorizing recovery capability").toHaveLength(0);
     // Hub-native/Access-gated ADMIN and public USER recovery must obey the
@@ -2527,7 +2540,7 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
     }
     await hub.page.goto(hubUrl + "/recover");
     await hub.page.getByLabel("E-mail da conta", { exact: true }).fill(randomUUID() + "@e2e.invalid");
-    await hub.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(hub.page, "TOTP_EMAIL");
     await hub.page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
     await expect(hub.page).toHaveURL(hubUrl + "/recover?restart=1");
     await expect(hub.page.getByRole("heading", { name: "Recuperar acesso administrativo" }))
@@ -2548,7 +2561,7 @@ test("Hub ADMIN recovery requires synthetic Access and never exposes a Portal AD
         .toBe(prior.value);
     }
     await hub.page.getByLabel("E-mail da conta", { exact: true }).fill(randomUUID() + "@e2e.invalid");
-    await hub.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+    await selectRecoveryMethod(hub.page, "TOTP_EMAIL");
     await hub.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u }).check();
     expect(await hub.page.evaluate(() => {
       const input = document.querySelector<HTMLInputElement>('input[name="confirmRecoveryRestart"]');
@@ -2670,7 +2683,7 @@ for (const role of ["USER", "ADMIN"] as const) {
       // the real Server Action request after this navigation.
       if (role === "ADMIN") await addCloudflareAccessHeader(active.page, { hubOnlyBrowserRedirects: true });
       await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-      await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+      await selectRecoveryMethod(active.page, "TOTP_EMAIL");
       // The fixed UI requires an explicit checkbox, but this test deliberately
       // sends an actual Next Server Action POST with consent removed on the wire.
       const checkbox = active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u });
@@ -2769,7 +2782,7 @@ for (const role of ["USER", "ADMIN"] as const) {
       await active.page.goto(`${origin}/recover`);
       await expect(active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u })).toBeVisible();
       await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-      await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+      await selectRecoveryMethod(active.page, "TOTP_EMAIL");
       await active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u }).check();
       const sent = active.page.waitForResponse(response =>
         response.request().method() === "POST" && new URL(response.url()).pathname === "/recover");
@@ -2857,7 +2870,7 @@ for (const role of ["USER", "ADMIN"] as const) {
         expect((await context.cookies(origin)).some(cookie => cookie.name.includes("recovery_browser"))).toBe(false);
         await expect(active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u })).toBeVisible();
         await active.page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-        await active.page.locator('input[name="method"][value="TOTP_EMAIL"]').check();
+        await selectRecoveryMethod(active.page, "TOTP_EMAIL");
         await active.page.getByRole("checkbox", { name: /Confirmo que quero substituir/u }).check();
         if (role === "ADMIN") await addCloudflareAccessHeader(active.page, { hubOnlyBrowserRedirects: true });
 

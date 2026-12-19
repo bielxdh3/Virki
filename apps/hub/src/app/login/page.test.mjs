@@ -23,6 +23,7 @@ test("Google login errors distinguish provider availability from account-link fa
   t.mock.module("../../lib/surface", {
     namedExports: {
       getSurface: () => "portal",
+      getPortalAdminLoginHref: () => null,
       safeReturnTo: () => null,
       requestHost: () => "portal.localhost"
     }
