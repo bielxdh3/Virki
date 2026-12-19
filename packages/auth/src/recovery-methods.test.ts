@@ -310,7 +310,7 @@ test("a consumed legacy USER recovery code resumes only after adding independent
     requestKeyHash: hashRecoveryRequestKey(requestKey),
     recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
     emailVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null,
-    recoveryCodeVerifiedAt: verifiedAt, recoveryCodeId: codeId, reviewedByUserId: null,
+    recoveryCodeVerifiedAt: verifiedAt, recoveryCodeId: codeId, reviewedByUserId: null as string | null,
     approvedAt: verifiedAt, recoveryNewEmail: null, recoveryNewEmailChallengeHash: null,
     recoveryNewEmailExpiresAt: null, recoveryNewEmailVerifiedAt: null,
     recoveryTotpBindingHash: null, recoveryTotpUsedStep: null,
