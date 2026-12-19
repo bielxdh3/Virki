@@ -29,11 +29,12 @@ export async function GET(request: Request) {
   const attemptCookie = readCookie(request.headers.get("cookie"), GOOGLE_OIDC_ATTEMPT_COOKIE_NAME);
   const material = parseGoogleOidcAttemptCookie(attemptCookie);
   const stateValues = callbackUrl.searchParams.getAll("state");
+  const stateMatchesCookie = material !== null && stateValues.length === 1 && stateValues[0] === material.state;
   let attempt: Awaited<ReturnType<typeof consumeGoogleOidcAttempt>> | null = null;
   let redirectUrl: URL;
 
   try {
-    if (!material || stateValues.length !== 1 || stateValues[0] !== material.state) throw new Error("invalid-callback");
+    if (!material || !stateMatchesCookie) throw new Error("invalid-callback");
     attempt = await consumeGoogleOidcAttempt(material);
 
     const providerErrors = callbackUrl.searchParams.getAll("error");
@@ -128,7 +129,8 @@ export async function GET(request: Request) {
         });
       } catch { /* Authentication failures remain generic when audit storage is unavailable. */ }
     }
-    return clearAttemptCookie(noStoreRedirect(redirectUrl));
+    const response = noStoreRedirect(redirectUrl);
+    return stateMatchesCookie ? clearAttemptCookie(response) : response;
   }
 }
 
