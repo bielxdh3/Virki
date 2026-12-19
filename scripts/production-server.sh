@@ -420,7 +420,10 @@ verify_fresh_install_target() {
     fi
     fail 'First install refused because an unrelated release already exists.'
   done
-  [[ "$source_marker_present" == false ]] || verify_revision
+  if [[ "$source_marker_present" == true ]]; then
+    reconcile_optional_google_oidc_env_link "$release_dir/$revision"
+    verify_revision
+  fi
 
   local backup_entry
   backup_entry=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -print -quit) || fail 'First install could not inspect the backup directory.'

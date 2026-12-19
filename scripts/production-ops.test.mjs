@@ -455,6 +455,85 @@ test("deploy reconciles a newly provisioned optional Google OIDC file and reject
   }
 });
 
+test("first-install resume reconciles Google OIDC config provisioned after source staging", { timeout: 20_000 }, () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("validate_optional_google_oidc_env_file"),
+    sourceFunction("assert_optional_google_oidc_env_link"),
+    sourceFunction("reconcile_optional_google_oidc_env_link"),
+    sourceFunction("verify_revision"),
+    sourceFunction("verify_fresh_install_target"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-first-install-google-oidc-resume-"));
+  const root = path.join(temporaryDirectory, "root");
+  const stagedRevision = "f".repeat(40);
+  const archiveHash = "a".repeat(64);
+  const release = path.join(root, "releases", stagedRevision);
+  const googleEnv = path.join(root, ".env.google-oidc");
+
+  try {
+    mkdirSync(path.join(release, "infra"), { recursive: true, mode: 0o700 });
+    mkdirSync(path.join(root, "backups"), { recursive: true, mode: 0o700 });
+    for (const name of [".env", ".env.oidc", ".env.oidc-data"]) {
+      const protectedFile = path.join(root, name);
+      writeFileSync(protectedFile, "synthetic protected configuration\n", { mode: 0o600 });
+    }
+    writeFileSync(path.join(release, "infra/docker-compose.prod.yml"), "services: {}\n");
+    writeFileSync(path.join(release, "infra/docker-compose.cloudflare.yml"), "services: {}\n");
+    writeFileSync(path.join(release, ".virki-release"), `revision=${stagedRevision}\narchive_sha256=${archiveHash}\n`, { mode: 0o600 });
+    writeFileSync(path.join(root, ".virki-deploy-revision"), `${stagedRevision}\n`, { mode: 0o600 });
+    writeFileSync(path.join(root, ".virki-source-state"), [
+      "source=verified-archive", "branch=main", "clean=true", "ci=success", `revision=${stagedRevision}`,
+      `archive_sha256=${archiveHash}`, "",
+    ].join("\n"), { mode: 0o600 });
+
+    // The optional file is provisioned only after the release was staged.
+    writeFileSync(googleEnv, "synthetic OAuth configuration\n", { mode: 0o600 });
+    chmodSync(googleEnv, 0o600);
+
+    const result = spawnSync(bashExecutable, ["-c", [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "docker() { return 0; }",
+      "root=$(realpath -- \"$TEST_ROOT\")",
+      `revision=${stagedRevision}`,
+      "release_dir=\"$root/releases\"",
+      "for name in .env .env.oidc .env.oidc-data; do ln -s \"$root/$name\" \"$release_dir/$revision/$name\"; done",
+      "revision_path=\"$root/.virki-deploy-revision\"",
+      "source_state_path=\"$root/.virki-source-state\"",
+      "current_link=\"$root/current\"",
+      "first_install_path=\"$root/.virki-first-install\"",
+      "maintenance_path=\"$root/.virki-maintenance\"",
+      "verification_path=\"$root/.virki-migration-verification\"",
+      "backup_dir=\"$root/backups\"",
+      functions,
+      "verify_fresh_install_target",
+      "verify_revision",
+      "[[ -L \"$release_dir/$revision/.env.google-oidc\" ]] || fail 'Staged release was not reconciled.'",
+      "[[ \"$(readlink -- \"$release_dir/$revision/.env.google-oidc\")\" == \"$root/.env.google-oidc\" ]] || fail 'Staged release links to the wrong Google OIDC file.'",
+      "printf 'fresh-install-target-verified\\n'",
+    ].join("\n")], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: { ...process.env, TEST_ROOT: root },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "fresh-install-target-verified\n");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
 test("optional Google OIDC environment link validation uses the supplied recovery release tree", { skip: nativeLinuxHostSkip, timeout: 20_000 }, () => {
   const start = serverScript.indexOf("assert_optional_google_oidc_env_link() {");
   const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
@@ -992,7 +1071,7 @@ test("first-install failure keeps PostgreSQL and staging cleanup reachable", () 
 test("first install tolerates its own staged revision without allowing unrelated releases", () => {
   const check = serverScript.slice(serverScript.indexOf("verify_fresh_install_target() {"), serverScript.indexOf("\nverify_empty_first_install_recovery_database() {"));
   assert.match(check, /"\$source_marker_present" == true && "\$entry" == "\$release_dir\/\$revision" && -d "\$entry" && ! -L "\$entry"/u);
-  assert.match(check, /\[\[ "\$source_marker_present" == false \]\] \|\| verify_revision/u);
+  assert.match(check, /if \[\[ "\$source_marker_present" == true \]\]; then\s+reconcile_optional_google_oidc_env_link "\$release_dir\/\$revision"\s+verify_revision\s+fi/u);
 });
 
 test("first-install recovery recognizes the extension provisioned before Prisma migration", () => {
