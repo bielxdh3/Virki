@@ -568,10 +568,10 @@ export async function requireLiveRecoveryProofsInTransaction(
   }
 }
 
+// Anonymous availability stays global; reviewer credentials are checked per account at creation and approval.
 export async function hasIndependentAdministratorForRole(expectedRole: AccountRecoveryRole): Promise<boolean> {
   return (await prisma.user.count({ where: {
-    role: "ADMIN", accountStatus: "ACTIVE", isActive: true,
-    administrativeCredential: { is: { status: "ACTIVE", revokedAt: null } }
+    role: "ADMIN", accountStatus: "ACTIVE", isActive: true
   } })) >= (expectedRole === "ADMIN" ? 2 : 1);
 }
 

@@ -368,10 +368,10 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
     Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", originalFindFirst);
   });
 
-  assert.equal(await hasIndependentAdministratorForRole("USER"), false,
-    "an active ADMIN without an administrative credential cannot be offered as a reviewer");
-  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
-    "a revoked administrative credential cannot make an ADMIN an eligible reviewer");
+  assert.equal(await hasIndependentAdministratorForRole("USER"), true,
+    "the anonymous availability hint counts active ADMIN accounts without consulting reviewer credentials");
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true,
+    "two active ADMIN accounts keep independent review available without credential enumeration");
   const restored = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now);
   assert.equal(restored, null, "legacy code recovery must not transition when all distinct ADMINs lack active credentials");
   assert.equal(row.status, "APPROVED", "an unavailable reviewer must not downgrade the existing legacy request");
@@ -379,7 +379,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
   assert.equal(await hasIndependentAdministratorForRole("USER"), true);
   assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
-    "ADMIN recovery requires two distinct eligible ADMIN reviewers including its owner");
+    "ADMIN recovery availability requires at least two active ADMIN accounts");
   reviewerCredentials.push({ status: "ACTIVE", revokedAt: null });
   assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true);
   reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
@@ -431,6 +431,35 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   assert.equal(isRecoveryCapabilityAuthorized(row, requestKey, browserToken, "ADMIN"), false);
   assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "ADMIN", now), null,
     "a consumed code cannot restore an ADMIN recovery request");
+});
+
+test("ADMIN recovery availability uses active accounts when an uncredentialed owner has one eligible reviewer", async (context) => {
+  let activeAdminCount = 2;
+  const eligibleReviewerCount = 1;
+  const countQueries: Array<Record<string, unknown>> = [];
+  const originalUserCount = Object.getOwnPropertyDescriptor(prisma.user, "count");
+  assert.ok(originalUserCount);
+  Object.defineProperty(prisma.user, "count", {
+    ...originalUserCount,
+    value: async ({ where }: { where: Record<string, unknown> }) => {
+      countQueries.push(where);
+      return Object.hasOwn(where, "administrativeCredential") ? eligibleReviewerCount : activeAdminCount;
+    }
+  });
+  context.after(() => Object.defineProperty(prisma.user, "count", originalUserCount));
+
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true,
+    "two active ADMIN accounts include an uncredentialed owner and one eligible independent reviewer");
+  assert.deepEqual(countQueries[0], { role: "ADMIN", accountStatus: "ACTIVE", isActive: true },
+    "anonymous availability must use a global account count without credential or email lookup");
+
+  activeAdminCount = 1;
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
+    "one active ADMIN account cannot guarantee an independent administrator for an unknown owner");
+  assert.equal(await hasIndependentAdministratorForRole("USER"), true,
+    "one active ADMIN account can potentially review a USER recovery");
+  activeAdminCount = 0;
+  assert.equal(await hasIndependentAdministratorForRole("USER"), false);
 });
 
 test("damaged intent is reconstructed only from the original browser pair and live enrolled proof", async (context) => {
