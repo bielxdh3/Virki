@@ -394,6 +394,53 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.match(preflightScript, /stat -c '%a' -- "\$marker".*600/u);
 });
 
+test("optional Google OIDC environment link validation uses the supplied recovery release tree", { skip: nativeLinuxHostSkip, timeout: 20_000 }, () => {
+  const start = serverScript.indexOf("assert_optional_google_oidc_env_link() {");
+  const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+  assert.ok(start >= 0 && end > start, "the optional Google OIDC environment link validator is present");
+  const sourceFunction = serverScript.slice(start, end + 2);
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-google-oidc-release-link-"));
+  const root = path.join(temporaryDirectory, "root");
+  const activeSource = path.join(root, "releases", "active");
+  const predecessorSource = path.join(root, "releases", "predecessor");
+  const googleEnv = path.join(root, ".env.google-oidc");
+  try {
+    mkdirSync(activeSource, { recursive: true, mode: 0o700 });
+    mkdirSync(predecessorSource, { recursive: true, mode: 0o700 });
+    writeFileSync(googleEnv, "synthetic OAuth config\n", { mode: 0o600 });
+    chmodSync(googleEnv, 0o600);
+    symlinkSync(googleEnv, path.join(predecessorSource, ".env.google-oidc"));
+
+    const result = spawnSync(bashExecutable, ["-c", [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "root=\"$TEST_ROOT\"",
+      "source_dir=\"$TEST_ACTIVE_SOURCE\"",
+      sourceFunction,
+      "assert_optional_google_oidc_env_link \"$TEST_PREDECESSOR_SOURCE\"",
+      "printf 'validated requested release tree\\n'",
+    ].join("\n")], {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        TEST_ROOT: root,
+        TEST_ACTIVE_SOURCE: activeSource,
+        TEST_PREDECESSOR_SOURCE: predecessorSource,
+      },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /validated requested release tree/u);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
 test("native Linux role initialization scripts remain LF-only after Windows checkout", () => {
   const attributes = readFileSync(new URL("../.gitattributes", import.meta.url), "utf8");
   assert.match(attributes, /^\*\.sh text eol=lf$/mu);

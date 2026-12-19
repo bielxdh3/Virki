@@ -176,7 +176,8 @@ verify_cleanup_target() {
 }
 
 assert_optional_google_oidc_env_link() {
-  local source_dir=$1 file="$root/.env.google-oidc" source_file="$source_dir/.env.google-oidc"
+  local source_dir=$1 file="$root/.env.google-oidc" source_file
+  source_file="$source_dir/.env.google-oidc"
   if [[ -e "$file" || -L "$file" ]]; then
     [[ -f "$file" && ! -L "$file" && -L "$source_file" && "$(readlink -- "$source_file")" == "$file" ]] || fail 'Production source does not use the protected Hub Google OIDC environment file.'
   else

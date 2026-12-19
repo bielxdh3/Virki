@@ -16,16 +16,19 @@ export async function GET(request: Request) {
   if (surface !== "portal" && surface !== "local") return new NextResponse("Not found", { status: 404 });
   const baseUrl = getSurfaceBaseUrl(request.headers, request.url);
   if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } });
-  const credentials = readGoogleOidcCredentials();
+  const requested = new URL(request.url).searchParams;
+  const validatedReturnTo = safeReturnTo(requested.get("returnTo"), "portal", undefined);
+  const returnTo = validatedReturnTo ?? "/";
+  const reauth = requested.get("reauth") === "1";
   const loginUrl = new URL("/login", baseUrl);
+  if (validatedReturnTo) loginUrl.searchParams.set("returnTo", validatedReturnTo);
+  if (reauth) loginUrl.searchParams.set("reauth", "1");
+  const credentials = readGoogleOidcCredentials();
   if (!credentials) {
     loginUrl.searchParams.set("error", "google-unavailable");
     return noStoreRedirect(loginUrl);
   }
 
-  const requested = new URL(request.url).searchParams;
-  const returnTo = safeReturnTo(requested.get("returnTo"), "portal", undefined) ?? "/";
-  const reauth = requested.get("reauth") === "1";
   try {
     const material = createGoogleOidcAttemptMaterial();
     const metadata = await readGoogleOidcMetadata();
