@@ -181,20 +181,23 @@ test("successive Google logins reuse the browser device identity and still requi
   const deviceIdHash = hashDeviceToken(deviceToken);
   const materials = [createGoogleOidcAttemptMaterial(), createGoogleOidcAttemptMaterial()];
   const now = new Date();
-  const attempts = new Map(materials.map((material, index) => [hashAttempt("state", material.state), {
-    id: `google-device-login-attempt-${index}`,
-    stateHash: hashAttempt("state", material.state),
-    nonceHash: hashAttempt("nonce", material.nonce),
-    codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
-    intent: "LOGIN",
-    userId: null,
-    sessionId: null,
-    returnTo: "/workspace/goal?tab=review",
-    reauth: true,
-    expiresAt: new Date(now.getTime() + 60_000),
-    consumedAt: null as Date | null,
-    createdAt: now
-  }] as const));
+  const attempts = new Map(materials.map((material, index) => {
+    const attempt = {
+      id: `google-device-login-attempt-${index}`,
+      stateHash: hashAttempt("state", material.state),
+      nonceHash: hashAttempt("nonce", material.nonce),
+      codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+      intent: "LOGIN",
+      userId: null,
+      sessionId: null,
+      returnTo: "/workspace/goal?tab=review",
+      reauth: true,
+      expiresAt: new Date(now.getTime() + 60_000),
+      consumedAt: null as Date | null,
+      createdAt: now
+    };
+    return [hashAttempt("state", material.state), attempt] as const;
+  }));
   const materialsByCode = new Map([["first-google-code", materials[0]], ["second-google-code", materials[1]]]);
   const createdChallenges: Array<Record<string, unknown>> = [];
   const providerRequests: string[] = [];
@@ -282,7 +285,7 @@ test("successive Google logins reuse the browser device identity and still requi
   prisma.federatedIdentity.findUnique = (async () => {
     federatedIdentityLookups += 1;
     return { userId, user: { role: "USER", isActive: true, accountStatus: "ACTIVE" } };
-  }) as typeof originalFederatedIdentityFind;
+  }) as unknown as typeof originalFederatedIdentityFind;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const requestUrl = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     providerRequests.push(requestUrl.href);

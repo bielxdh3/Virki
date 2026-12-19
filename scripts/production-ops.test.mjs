@@ -685,7 +685,7 @@ test("first-install recovery rejects an unexpected Google link on a historical p
   }
 });
 
-test("start and restart accept a protected Google OIDC file provisioned after release staging", { timeout: 20_000 }, () => {
+test("start, restart, and stop handle a protected Google OIDC file provisioned after staging", { timeout: 20_000 }, () => {
   const sourceFunction = (name) => {
     const start = serverScript.indexOf(`${name}() {`);
     const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
@@ -709,17 +709,23 @@ test("start and restart accept a protected Google OIDC file provisioned after re
   const startAction = serverScript.indexOf("  start)\n", actionDispatch);
   const restartAction = serverScript.indexOf("  restart)\n", startAction);
   const startTunnelAction = serverScript.indexOf("  start-tunnel)\n", restartAction);
+  const stopAction = serverScript.indexOf("  stop)\n", startTunnelAction);
+  const maintenanceOnAction = serverScript.indexOf("  maintenance-on)\n", stopAction);
   assert.ok(startAction >= 0 && restartAction > startAction && startTunnelAction > restartAction,
     "the production start and restart action bodies are available after the revision gate");
+  assert.ok(stopAction > startTunnelAction && maintenanceOnAction > stopAction,
+    "the production stop action body is available after the revision gate");
   const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
     ? "C:\\Program Files\\Git\\bin\\bash.exe"
     : "bash";
   const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-start-google-oidc-provisioning-"));
   const revision = "d".repeat(40);
   const archiveHash = "e".repeat(64);
-  const actionBody = (action) => action === "start"
-    ? serverScript.slice(startAction, restartAction)
-    : serverScript.slice(restartAction, startTunnelAction);
+  const actionBody = (action) => {
+    if (action === "start") return serverScript.slice(startAction, restartAction);
+    if (action === "restart") return serverScript.slice(restartAction, startTunnelAction);
+    return serverScript.slice(stopAction, maintenanceOnAction);
+  };
   const runAction = (action, unexpectedGooglePath = false) => {
     const actionRoot = path.join(temporaryDirectory, `${action}${unexpectedGooglePath ? "-unexpected" : ""}`);
     mkdirSync(actionRoot);
@@ -804,11 +810,24 @@ test("start and restart accept a protected Google OIDC file provisioned after re
         `${action} must reconcile the optional link before its first service operation`);
       assert.match(actionLog, /compose:up --detach postgres\n/u, `${action} reaches its real Compose call path`);
     }
+    const stopped = runAction("stop");
+    assert.equal(stopped.error, undefined, String(stopped.error));
+    assert.equal(stopped.status, 0, `stop must reach its isolated Compose stub: ${stopped.stderr}`);
+    assert.match(readFileSync(path.join(temporaryDirectory, "stop", ".test-action.log"), "utf8"), /compose:stop\n/u,
+      "stop reaches the service shutdown command");
+    assert.equal(existsSync(path.join(temporaryDirectory, "stop", "releases", revision, ".env.google-oidc")), false,
+      "stop must not reconcile or create the optional Google OIDC release link");
     const unexpected = runAction("start", true);
     assert.equal(unexpected.error, undefined, String(unexpected.error));
     assert.equal(unexpected.status, 0, unexpected.stderr);
     assert.match(unexpected.stderr, /Production source does not use the protected Hub Google OIDC environment file/u);
     assert.equal(unexpected.stdout, "unexpected source content preserved\n");
+    const unexpectedStop = runAction("stop", true);
+    assert.equal(unexpectedStop.error, undefined, String(unexpectedStop.error));
+    assert.equal(unexpectedStop.status, 0, unexpectedStop.stderr);
+    assert.match(unexpectedStop.stderr, /Production source does not use the protected Hub Google OIDC environment file/u,
+      "stop must still reject an unexpected existing release path");
+    assert.equal(unexpectedStop.stdout, "unexpected source content preserved\n");
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
@@ -1959,7 +1978,10 @@ assert_production_mail_worker_ready
     serverScript.slice(serverScript.indexOf("resume_services() {"), serverScript.indexOf("\ninstall_source() {")),
     serverScript.slice(serverScript.indexOf("  start)\n"), serverScript.indexOf("  restart)\n")),
     serverScript.slice(serverScript.indexOf("  restart)\n"), serverScript.indexOf("  start-tunnel)\n")),
-    serverScript.slice(serverScript.indexOf("  start-tunnel)\n"), serverScript.indexOf("  stop)\n")),
+    serverScript.slice(
+      serverScript.indexOf("  start-tunnel)\n"),
+      serverScript.indexOf("  stop)\n", serverScript.indexOf("  start-tunnel)\n")),
+    ),
     serverScript.slice(serverScript.indexOf("  health)\n"), serverScript.indexOf("  logs)\n"))
   ]) {
     assert.match(segment, /assert_production_mail_worker_ready\s*\n\s*assert_health/u,
