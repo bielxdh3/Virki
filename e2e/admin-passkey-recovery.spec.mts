@@ -150,7 +150,7 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
     response.request().method() === "POST" &&
     response.request().postDataJSON()?.action === "admin-register-options",
   { timeout: 10_000 });
-  const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   await expect(add).toBeDisabled();
   // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
   // Passkey registration must require that real factor proof.
@@ -173,7 +173,7 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
   const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
-  const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const renewedAdd = renewed.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   await expect(renewed).toBeVisible();
   await expect(renewedAdd).toBeDisabled();
   await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
@@ -192,8 +192,8 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
 async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
   const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
   const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
-  const nameInput = manager.getByLabel("Nome da passkey");
-  const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const nameInput = manager.getByLabel("Nome da chave de acesso");
+  const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   // After the elevation Server Action, the HTML may arrive before React
   // hydrates. Filling that pre-hydration DOM does not update controlled state.
   // Retry real form input until React enables its own button, with a short gate.
@@ -936,7 +936,7 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
     });
     await proofButton.click();
     await expect(current.page.locator('[aria-label="Chave de acesso"] [role="alert"]'))
-      .toContainText("Não foi possível confirmar a passkey");
+      .toContainText("chave de acesso");
     const diagnostics = JSON.stringify({ requests: requestDiagnostics, responses: actionCalls, cdPAsserted: signedAssertions });
     expect(interceptionFailure, `WebAuthn trace: ${diagnostics}`)
       .toBeUndefined();

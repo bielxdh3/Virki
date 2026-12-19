@@ -1109,7 +1109,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const reviewRow = reviewerPage.locator("article.list-row").filter({ hasText: ownerEmail });
     await expect(reviewRow).toBeVisible();
     await expect(reviewRow.locator('[data-recovery-review-details="true"]'))
-      .toContainText("Passkey + aprovação administrativa");
+      .toContainText("Método solicitado: Chave de acesso");
     await reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
     await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?error=recovery#admin-content`);
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({
