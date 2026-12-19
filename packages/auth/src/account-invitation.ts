@@ -19,6 +19,23 @@ function containsControlCharacters(value: string): boolean {
   return false;
 }
 
+export class AccountInvitationInputError extends Error {
+  constructor() {
+    super("Invalid account invitation input.");
+    this.name = "AccountInvitationInputError";
+  }
+}
+
+export function validateAccountInvitationInput(emailValue: unknown, displayNameValue: unknown): { email: string; displayName: string | null } {
+  if (typeof emailValue !== "string" || typeof displayNameValue !== "string") throw new AccountInvitationInputError();
+  const email = emailValue.trim().toLowerCase();
+  const displayName = displayNameValue;
+  if (!isSingleMailboxAddress(email) || displayName.length > 80 || containsControlCharacters(displayName)) {
+    throw new AccountInvitationInputError();
+  }
+  return { email, displayName: displayName || null };
+}
+
 // Creates a USER with no password and a one-time invitation. The invitation is an APPROVED recovery
 // request, so the person sets their own password through the existing /recover link and the admin
 // never knows the credential. The account and its invitation e-mail are created atomically.
@@ -28,11 +45,7 @@ export async function provisionInvitedUserAccount(
   input: { email: string; displayName: string | null },
   now = new Date()
 ): Promise<{ userId: string }> {
-  const email = input.email.trim().toLowerCase();
-  const displayName = input.displayName ?? "";
-  if (!isSingleMailboxAddress(email) || displayName.length > 80 || containsControlCharacters(displayName)) {
-    throw new Error("Invalid account invitation input.");
-  }
+  const { email, displayName } = validateAccountInvitationInput(input.email, input.displayName ?? "");
   const actionBase = getRecoveryActionBaseUrl("USER");
   if (!actionBase) throw new Error("Account invitation link is unavailable.");
   const requestKey = randomBytes(24).toString("base64url");
@@ -41,7 +54,7 @@ export async function provisionInvitedUserAccount(
   return prisma.$transaction(async (transaction) => {
     await requireSecurityElevationInTransaction(transaction, actor.id, sessionId, "ACCOUNT_STATE_CHANGE", now);
     const user = await transaction.user.create({
-      data: { email, emailNormalized: email, displayName: input.displayName, passwordHash: null, role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null },
+      data: { email, emailNormalized: email, displayName, passwordHash: null, role: "USER", isActive: true, accountStatus: "ACTIVE", emailVerifiedAt: null },
       select: { id: true }
     });
     const invitation = await transaction.accountRecoveryRequest.create({
@@ -64,7 +77,7 @@ export async function provisionInvitedUserAccount(
       kind: "ACCOUNT_INVITATION",
       recipientEmail: email,
       locale: "pt-BR",
-      payload: { publicValues: { displayName: input.displayName ?? "" }, protectedValues: { actionUrl } },
+      payload: { publicValues: { displayName: displayName ?? "" }, protectedValues: { actionUrl } },
       now
     });
     await writeAuditLogInTransaction(transaction, {

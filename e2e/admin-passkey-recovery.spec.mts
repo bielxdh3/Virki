@@ -97,20 +97,21 @@ async function latestCode(db: PrismaClient, email: string, kind: string, key?: s
 }
 
 async function elevateWithUi(page: Page, db: PrismaClient, actor: Reviewer | Owner, scope: "ADMIN_CREDENTIAL_CHANGE" | "ACCOUNT_STATE_CHANGE") {
-  const section = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-  const start = section.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-  await start.locator('select[name="scope"]').selectOption(scope);
-  await start.getByLabel("Senha normal atual", { exact: true }).fill(actor.password);
-  await start.getByLabel("Senha administrativa", { exact: true }).fill(actor.administrativePassword);
-  await start.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-  const verify = section.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-  await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
+  const section = page.locator(".admin-security-workspace");
+  const form = section.locator(".admin-security-task-panel form");
+  await form.locator('select[name="scope"]').selectOption(scope);
+  await section.locator(".admin-security-proof").getByRole("button", { name: /^Senha de administrador/u }).click();
+  await section.locator(".admin-security-proof").getByRole("button", { name: /^Código por e-mail/u }).click();
+  await form.getByLabel("Senha de administrador", { exact: true }).fill(actor.administrativePassword);
+  await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+  await expect(form.getByLabel("Código por e-mail", { exact: true })).toBeVisible();
+  const verify = form;
   const requestKey = await verify.locator('input[name="requestKey"]').inputValue();
-  await verify.getByLabel("Código", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
-  await verify.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-  await expect(page).toHaveURL(`${hub}/admin/security?status=elevation#admin-content`);
-  await expect(page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-    .locator("article.list-row").filter({ hasText: scope === "ADMIN_CREDENTIAL_CHANGE" ? "Alterar credencial administrativa" : "Alterar contas" })).toBeVisible();
+  await verify.getByLabel("Código por e-mail", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
+  await verify.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+  await expect(page).toHaveURL(`${hub}/admin/security`);
+  await expect(section.locator(".admin-security-active article.list-row")
+    .filter({ hasText: scope === "ADMIN_CREDENTIAL_CHANGE" ? "Alterar segurança do administrador" : "Alterar contas" })).toBeVisible();
 }
 
 async function newHubContext(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
@@ -988,9 +989,9 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
     const openForm = async () => {
       await current.page.goto(`${hub}/admin/security`);
       await expect(current.page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-      const form = current.page.locator("section.surface")
-        .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-        .locator('form[data-super-elevation="passkey"]');
+      const workspace = current.page.locator(".admin-security-workspace");
+      await workspace.getByRole("button", { name: "Acesso completo com passkey", exact: false }).click();
+      const form = workspace.locator('form[data-super-elevation="passkey"]');
       await expect(form.getByRole("heading", { name: "Elevação completa com passkey", exact: true })).toBeVisible();
       return form;
     };
@@ -1039,9 +1040,8 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
     expect(rows[0]).toMatchObject({ status: "ACTIVE", userId: owner.id, sessionId: session.id });
     expect(rows[0]!.activatedAt).not.toBeNull();
     expect(rows[0]!.expiresAt.getTime() - rows[0]!.activatedAt!.getTime()).toBeLessThanOrEqual(60 * 60_000);
-    await expect(current.page.locator("section.surface")
-      .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-      .locator("article.list-row").filter({ hasText: "Todas as permissões de elevação" })).toBeVisible();
+    await expect(current.page.locator(".admin-security-workspace .admin-security-active article.list-row")
+      .filter({ hasText: "Acesso administrativo completo" })).toBeVisible();
     const audits = (await db.auditLog.findMany({
       where: { actorUserId: owner.id, eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS" }, select: { metadata: true }
     })).filter(row => (row.metadata as { scope?: unknown } | null)?.scope === "ADMIN_SUPER_ELEVATION");

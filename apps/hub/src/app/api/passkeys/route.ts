@@ -4,6 +4,7 @@ import { recordSecurityDenial, recordSessionCsrfDenial } from "../../../lib/audi
 import { isNativeHubPerimeterEnabled } from "../../../lib/hub-perimeter";
 import { writePreauthDenialAudit } from "../../../lib/preauth-denial-audit";
 import { shouldBoundNativePasskeyDenial } from "../../../lib/native-passkey-denial";
+import { passkeyElevationResponse } from "./elevation-response";
 import { adminMfaReady } from "../../../lib/admin-mfa-state";
 import { isAdminMfaEnrollmentSession } from "../../../lib/admin-policy";
 import { requestHost, getSurface, sameOriginFailureReason } from "../../../lib/surface";
@@ -20,7 +21,15 @@ import {
   startPasskeyAuthentication,
   startPasskeyRegistration
 } from "@virki/auth/passkeys";
-import { finishSuperSecurityElevationPasskey, startSuperSecurityElevationPasskey } from "@virki/auth/administration";
+import {
+  ADMIN_CREDENTIAL_SETUP_SCOPE,
+  finishSecurityElevationPasskey,
+  finishSuperSecurityElevationPasskey,
+  startSecurityElevationPasskey,
+  startSuperSecurityElevationPasskey,
+  type ElevationDuration,
+  type ElevationScope
+} from "@virki/auth/administration";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +57,13 @@ async function boundedJson(request: Request): Promise<Record<string, unknown> | 
 function property(body: Record<string, unknown>, key: string, max = 256): string {
   const value = body[key];
   return typeof value === "string" && value.length <= max ? value : "";
+}
+
+function elevationDuration(body: Record<string, unknown>): ElevationDuration {
+  const value = property(body, "duration", 16);
+  if (value === "manual") return { kind: "MANUAL", confirmed: body.manualConfirmed === true || body.manualConfirmed === "true" };
+  const minutes = Number(value);
+  return { kind: "TIMED", minutes: minutes as 15 | 60 | 240 | 1440 };
 }
 
 function cookieValue(header: string | null, name: string): string {
@@ -118,16 +134,25 @@ export async function POST(request: Request) {
     return session;
   }
   try {
-    if (action === "login-options" || action === "admin-login-options" || action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options" || action === "admin-super-elevation-options") {
+    if (action === "login-options" || action === "admin-login-options" || action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options" || action === "admin-elevated-register-options" || action === "admin-super-elevation-options" || action === "admin-security-options") {
       const browserToken = createPasskeyBrowserToken();
       let options;
       if (action === "admin-super-elevation-options") {
         const session = await requireProtectedSessionForRequest();
         options = await startSuperSecurityElevationPasskey({ actor: session.user, sessionId: session.id, administrativePassword: property(body, "administrativePassword"), browserToken, host });
-      } else if (action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options") {
+      } else if (action === "admin-security-options") {
+        const session = await requireProtectedSessionForRequest();
+        options = await startSecurityElevationPasskey({
+          actor: session.user, sessionId: session.id, proofMethods: body.proofMethods,
+          administrativePassword: property(body, "administrativePassword"), totpCode: property(body, "totpCode", 6),
+          browserToken, host, scope: property(body, "scope", 80) as ElevationScope | "ADMIN_SUPER_ELEVATION" | typeof ADMIN_CREDENTIAL_SETUP_SCOPE,
+          duration: elevationDuration(body)
+        });
+      } else if (action === "register-options" || action === "admin-register-options" || action === "admin-enroll-register-options" || action === "admin-elevated-register-options") {
         const enrollmentOnly = action === "admin-enroll-register-options";
+        const elevatedOnly = action === "admin-elevated-register-options";
         const session = await requireProtectedSessionForRequest(enrollmentOnly);
-        options = await startPasskeyRegistration(session.user.id, session.id, property(body, "password"), browserToken, host, property(body, "totpCode", 6), role, enrollmentOnly);
+        options = await startPasskeyRegistration(session.user.id, session.id, property(body, "password"), browserToken, host, property(body, "totpCode", 6), role, enrollmentOnly, elevatedOnly);
       } else {
         options = await startPasskeyAuthentication(browserToken, request.headers.get("cf-connecting-ip")?.trim() ?? "", property(body, "email", 320) || undefined, host, property(body, "password"), role);
       }
@@ -158,17 +183,33 @@ export async function POST(request: Request) {
       return response;
     }
 
-    if (action === "register-verify" || action === "rename" || action === "revoke" || action === "admin-register-verify" || action === "admin-enroll-register-verify" || action === "admin-rename" || action === "admin-revoke") {
+    if (action === "admin-security-verify") {
+      const session = await requireProtectedSessionForRequest();
+      const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
+      const result = await finishSecurityElevationPasskey({
+        actor: session.user, sessionId: session.id, proofMethods: body.proofMethods,
+        administrativePassword: property(body, "administrativePassword"), totpCode: property(body, "totpCode", 6),
+        browserToken, response: body.response as AuthenticationResponseJSON, host,
+        scope: property(body, "scope", 80) as ElevationScope | "ADMIN_SUPER_ELEVATION" | typeof ADMIN_CREDENTIAL_SETUP_SCOPE,
+        duration: elevationDuration(body), locale: "pt-BR"
+      });
+      const response = guardedJson(passkeyElevationResponse(result));
+      discardBrowserCookie(response);
+      return response;
+    }
+
+    if (action === "register-verify" || action === "rename" || action === "revoke" || action === "admin-register-verify" || action === "admin-enroll-register-verify" || action === "admin-revoke" || action === "admin-rename" || action === "admin-elevated-register-verify" || action === "admin-elevated-rename" || action === "admin-elevated-revoke") {
       const enrollmentOnly = action === "admin-enroll-register-verify";
+      const elevatedOnly = action === "admin-elevated-register-verify" || action === "admin-elevated-rename" || action === "admin-elevated-revoke";
       const session = await requireProtectedSessionForRequest(enrollmentOnly);
-      if (action === "register-verify" || action === "admin-register-verify" || enrollmentOnly) {
+      if (action === "register-verify" || action === "admin-register-verify" || enrollmentOnly || action === "admin-elevated-register-verify") {
         const browserToken = cookieValue(request.headers.get("cookie"), PASSKEY_BROWSER_COOKIE);
-        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly);
+        await finishPasskeyRegistration(session.user.id, session.id, browserToken, body.response as RegistrationResponseJSON, property(body, "name", 80), host, role, enrollmentOnly, elevatedOnly);
         const response = guardedJson({ success: true });
         discardBrowserCookie(response);
         return response;
       }
-      await mutatePasskey(session.user.id, session.id, property(body, "id", 80), property(body, "password"), action.endsWith("rename") ? "rename" : "revoke", property(body, "name", 80), property(body, "totpCode", 6), role, host);
+      await mutatePasskey(session.user.id, session.id, property(body, "id", 80), property(body, "password"), action.endsWith("rename") ? "rename" : "revoke", property(body, "name", 80), property(body, "totpCode", 6), role, host, elevatedOnly);
       return guardedJson({ success: true });
     }
 

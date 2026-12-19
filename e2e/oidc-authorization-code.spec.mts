@@ -511,30 +511,39 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     await adminPage.getByLabel("Código", { exact: true }).fill(adminLoginCode!);
     await adminPage.getByRole("button", { name: "Continuar", exact: true }).click();
     await expect(adminPage).toHaveURL(`${hubUrl}/admin/security`);
+    await adminPage.waitForLoadState("networkidle");
 
-    const elevationSection = adminPage.locator("section.surface").filter({ has: adminPage.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-    const elevationHeadings = await adminPage.locator("h1, h2").allTextContents();
-    const scopeSelectCount = await adminPage.locator('select[name="scope"]').count();
-    console.info(`E2E OIDC reviewer elevation page: path=${new URL(adminPage.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
-    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible({ timeout: 15_000 });
+    const workspace = adminPage.locator(".admin-security-workspace");
+    const elevationForm = workspace.locator("form");
+    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible();
+    const accessTask = workspace.getByRole("button", { name: /Liberar acesso/u });
+    await accessTask.click();
+    await expect(accessTask).toHaveAttribute("aria-pressed", "true");
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_ACCESS_CHANGE");
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.recoveryReviewer.password);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(fixture.recoveryReviewer.administrativePassword);
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-    await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
-    const requestKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
+    const administrativePasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
+    const emailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
+    await administrativePasswordProof.click();
+    await expect(administrativePasswordProof).toHaveAttribute("aria-pressed", "true");
+    await emailProof.click();
+    await expect(emailProof).toHaveAttribute("aria-pressed", "true");
+    await expect(elevationForm.locator('input[name="administrativePassword"]')).toBeVisible();
+    await elevationForm.locator('input[name="administrativePassword"]').fill(fixture.recoveryReviewer.administrativePassword);
+    await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(elevationForm.locator('input[name="emailCode"]')).toBeVisible();
+    const requestKey = await elevationForm.locator('input[name="requestKey"]').inputValue();
     const challengeMessage = await prisma.emailOutboxMessage.findFirst({
-      where: { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}`, recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" },
+      where: { idempotencyKey: "admin-elevation:" + hashRecoveryRequestKey(requestKey), recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" },
       select: { payload: true }
     });
     if (!challengeMessage) throw new Error("E2E reviewer elevation challenge is unavailable.");
     const challengeCode = decryptEmailPayload(challengeMessage.payload).code;
     if (!/^\d{6}$/u.test(challengeCode ?? "")) throw new Error("E2E reviewer elevation code is invalid.");
-    await verificationForm.getByLabel("Código", { exact: true }).fill(challengeCode!);
-    await verificationForm.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-    await expect(adminPage).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
+    await elevationForm.locator('input[name="emailCode"]').fill(challengeCode!);
+    await elevationForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await expect(adminPage).toHaveURL(hubUrl + "/admin/security");
+    await expect.poll(async () => (await prisma.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true }
+    })).status).toBe("ACTIVE");
 
     await adminPage.goto(`${hubUrl}/admin/access`);
     const grantForm = adminPage.locator("form").filter({ has: adminPage.getByRole("button", { name: "Conceder acesso", exact: true }) });

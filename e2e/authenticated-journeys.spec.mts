@@ -1,12 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
-import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
+import { hashSessionToken } from "@virki/auth";
 import { decryptEmailPayload } from "@virki/auth/email";
-import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
-import { verifySecurityCode } from "@virki/auth/security";
+import { hashRecoveryRequestKey } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
@@ -77,229 +76,95 @@ test("USER can sign in and sees only the granted enabled project", async ({ brow
   }
 });
 
-test("ADMIN recovers separate credential by email without saved codes", async ({ browser }) => {
-  test.setTimeout(180_000);
-  const context = await browser.newContext();
-  const prisma = createE2ePrismaClient();
-  try {
-    const loginSecret = randomBytes(24).toString("base64url");
-    const oldAdminSecret = randomBytes(24).toString("base64url");
-    const newAdminSecret = randomBytes(24).toString("base64url");
-    const email = `admin-recovery-${randomBytes(12).toString("hex")}@integration.invalid`;
-    const totpSecret = createTotpSecret();
-    const user = await prisma.user.create({ data: {
-      email, emailNormalized: email, displayName: "Email recovery E2E", role: "ADMIN",
-      emailVerifiedAt: new Date(), passwordHash: await hashPassword(loginSecret),
-      secondFactorMethod: "TOTP",
-      totpFactor: { create: {
-        secretCiphertext: encryptTotpSecret(totpSecret), keyVersion: 1,
-        confirmedAt: new Date(), status: "ACTIVE"
-      } },
-      administrativeCredential: { create: { passwordHash: await hashPassword(oldAdminSecret), status: "ACTIVE" } }
-    } });
-    const token = randomBytes(32).toString("base64url");
-    const session = await prisma.session.create({ data: {
-      userId: user.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 600_000),
-      authenticationMethods: ["pwd", "otp", "mfa"]
-    } });
-    await context.addCookies([{ name: sessionCookieName, value: token, url: hubUrl, httpOnly: true, secure: true, sameSite: "Lax" }]);
-    const page = await context.newPage();
-    await addCloudflareAccessHeader(page);
-    await page.goto(`${hubUrl}/admin/security`);
-    const credentialSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Credencial administrativa", exact: true }) });
-    const sendButton = credentialSection.getByRole("button", { name: "Enviar código de recuperação por e-mail" });
-    await expect(sendButton).toBeVisible();
-    await sendButton.locator("xpath=ancestor::form").locator('input[name="normalPassword"]').fill(loginSecret);
-    await sendButton.click();
-    const completeButton = credentialSection.getByRole("button", { name: "Confirmar código e trocar senha" });
-    await expect(completeButton).toBeVisible();
-    const form = completeButton.locator("xpath=ancestor::form");
-    const requestKey = await form.locator('input[name="requestKey"]').inputValue();
-    const emailedCode = await readLatestAdminVerificationCode(prisma, email, requestKey);
-    await form.locator('input[name="code"]').fill(emailedCode);
-    await form.locator('input[name="normalPassword"]').fill(loginSecret);
-    await form.locator('input[name="newPassword"]').fill(newAdminSecret);
-    await form.locator('input[name="confirmPassword"]').fill(`${newAdminSecret}x`);
-    await completeButton.click();
-    await expect(form.getByRole("alert")).toContainText("duas senhas administrativas precisam ser iguais");
-    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status).toBe("PENDING");
-    // A valid administrative recovery must consume the original email OTP
-    // through the real browser before testing an independent CSRF denial.
-    await form.locator('input[name="code"]').fill(emailedCode);
-    await form.locator('input[name="normalPassword"]').fill(loginSecret);
-    await form.locator('input[name="newPassword"]').fill(newAdminSecret);
-    await form.locator('input[name="confirmPassword"]').fill(newAdminSecret);
-    await completeButton.click();
-    await expect(credentialSection.getByRole("heading", { name: "Códigos de recuperação — exibidos uma vez" })).toBeVisible();
-    await expect(credentialSection.locator("ul li code")).toHaveCount(10);
-    const changedCredential = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: user.id } });
-    expect(changedCredential.keyVersion).toBe(2);
-    expect(await verifyPassword(changedCredential.passwordHash, newAdminSecret)).toBe(true);
-    expect((await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } })).status).toBe("CONSUMED");
-    expect(await prisma.auditLog.count({ where: { actorUserId: user.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED" } })).toBe(1);
-    expect((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).revokedAt).toBeNull();
-    const acknowledgement = credentialSection.getByRole("button", { name: "Já guardei os novos códigos" });
-    await expect(acknowledgement).toBeDisabled();
-    await credentialSection.getByRole("checkbox", { name: /Guardei os dez códigos de recuperação fora do Virki/u }).check();
-    await acknowledgement.click();
-    await expect(page).toHaveURL(`${hubUrl}/admin/security?status=email-recovered#admin-content`);
-    await expect(credentialSection.locator("ul li code")).toHaveCount(0);
-    // A DB hash change is insufficient: the replacement credential must
-    // authorize a NEW, scoped ADMIN elevation using the unchanged normal
-    // password, while the forgotten previous credential must be denied.
-    const elevationSection = page.locator("section.surface").filter({
-      has: page.getByRole("heading", { name: "Elevação temporária", exact: true })
-    });
-    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-    await elevationForm.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(loginSecret);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(oldAdminSecret);
-    const countBeforeOld = await prisma.securityElevation.count({
-      where: { userId: user.id, scope: "ACCOUNT_STATE_CHANGE" }
-    });
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    await expect(elevationForm.getByRole("alert")).toContainText("Não foi possível solicitar");
-    expect(await prisma.securityElevation.count({
-      where: { userId: user.id, scope: "ACCOUNT_STATE_CHANGE" }
-    })).toBe(countBeforeOld);
-
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(loginSecret);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(newAdminSecret);
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-    await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
-    const elevationKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
-    const elevationCode = await readLatestAdminVerificationCode(prisma, email, elevationKey);
-    await verificationForm.getByLabel("Código", { exact: true }).fill(elevationCode);
-    await verificationForm.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-    await expect(page).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
-    await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
-    expect((await prisma.securityElevation.findUniqueOrThrow({
-      where: { requestKeyHash: hashRecoveryRequestKey(elevationKey) }, select: { scope: true, status: true, sessionId: true }
-    }))).toEqual({ scope: "ACCOUNT_STATE_CHANGE", status: "ACTIVE", sessionId: session.id });
-    const normalLogin = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { passwordHash: true } });
-    expect(await verifyPassword(normalLogin.passwordHash!, loginSecret)).toBe(true);
-
-    // Independently exercise CSRF denial on a NEW valid email completion at
-    // the end of this browser journey. A real Next.js 403 may unmount its
-    // form, so do not assume React will keep the same hydrated tree alive.
-    // The earlier browser success already proves a genuine OTP can complete;
-    // this negative proves a valid proof is unchanged by forbidden CSRF.
-    await page.goto(`${hubUrl}/admin/security`);
-    const secondSend = credentialSection.getByRole("button", { name: "Enviar código de recuperação por e-mail" });
-    await expect(secondSend).toBeVisible();
-    await secondSend.locator("xpath=ancestor::form").locator('input[name="normalPassword"]').fill(loginSecret);
-    await secondSend.click();
-    const secondComplete = credentialSection.getByRole("button", { name: "Confirmar código e trocar senha" });
-    await expect(secondComplete).toBeVisible();
-    const negativeForm = secondComplete.locator("xpath=ancestor::form");
-    const negativeRequestKey = await negativeForm.locator('input[name="requestKey"]').inputValue();
-    const negativeCode = await readLatestAdminVerificationCode(prisma, email, negativeRequestKey);
-    const proofBefore = await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(negativeRequestKey) },
-      select: { status: true, scope: true, sessionId: true, challengeHash: true, expiresAt: true, credentialKeyVersion: true } });
-    expect(proofBefore).toMatchObject({ status: "PENDING", sessionId: session.id, credentialKeyVersion: 2 });
-    expect(proofBefore.expiresAt.getTime()).toBeGreaterThan(Date.now());
-    expect(verifySecurityCode(`${negativeCode}:${email.toLowerCase()}`, proofBefore.challengeHash)).toBe(true);
-    const credentialBeforeDenial = await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: user.id },
-      select: { keyVersion: true, passwordHash: true, status: true } });
-    const successAuditsBefore = await prisma.auditLog.count({ where: {
-      actorUserId: user.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED", result: "SUCCESS"
-    } });
-    const codesBeforeDenial = await prisma.administrativeRecoveryCode.findMany({ where: { userId: user.id },
-      select: { codeHash: true, usedAt: true }, orderBy: { codeHash: "asc" } });
-    await negativeForm.locator('input[name="code"]').fill(negativeCode);
-    await negativeForm.locator('input[name="normalPassword"]').fill(loginSecret);
-    const rejectedPassword = randomBytes(24).toString("base64url");
-    await negativeForm.locator('input[name="newPassword"]').fill(rejectedPassword);
-    await negativeForm.locator('input[name="confirmPassword"]').fill(rejectedPassword);
-    await negativeForm.locator('input[name="csrfToken"]').evaluate((input) => {
-      (input as HTMLInputElement).value = "invalid-email-completion-csrf";
-    });
-    const deniedCompletion = page.waitForResponse((response) =>
-      new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-    await secondComplete.click();
-    expect((await deniedCompletion).status(), "a genuine valid email OTP cannot bypass ADMIN completion CSRF").toBe(403);
-    expect(await prisma.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(negativeRequestKey) },
-      select: { status: true, scope: true, sessionId: true, challengeHash: true, expiresAt: true, credentialKeyVersion: true } }),
-    "forbidden CSRF must not consume, replace or revoke the original pending OTP proof").toEqual(proofBefore);
-    expect(await prisma.administrativeCredential.findUniqueOrThrow({ where: { userId: user.id },
-      select: { keyVersion: true, passwordHash: true, status: true } })).toEqual(credentialBeforeDenial);
-    expect(await prisma.administrativeRecoveryCode.findMany({ where: { userId: user.id },
-      select: { codeHash: true, usedAt: true }, orderBy: { codeHash: "asc" } })).toEqual(codesBeforeDenial);
-    expect(await prisma.auditLog.count({ where: {
-      actorUserId: user.id, eventType: "ADMIN_CREDENTIAL_EMAIL_RECOVERED", result: "SUCCESS"
-    } })).toBe(successAuditsBefore);
-  } finally {
-    await context.close();
-    // Retain immutable audit history; the isolated tmpfs test database is removed after the run.
-    await prisma.$disconnect();
-  }
-});
-
-test("ADMIN restarts a failed credential setup challenge with a fresh same-origin CSRF token", async ({ browser }) => {
+test("ADMIN credential setup keeps its two-method email proof pending after correctable errors", async ({ browser }) => {
   test.setTimeout(60_000);
   const context = await browser.newContext();
   const prisma = createE2ePrismaClient();
   let sessionId: string | undefined;
+  let fixtureCredentialWasAbsent = false;
   try {
+    const existingCredential = await prisma.administrativeCredential.findUnique({
+      where: { userId: fixture.admin.id }, select: { status: true }
+    });
+    expect(existingCredential).toBeNull();
+    fixtureCredentialWasAbsent = existingCredential === null;
     const token = randomBytes(32).toString("base64url");
     const session = await prisma.session.create({ data: {
-      userId: fixture.admin.id, tokenHash: hashSessionToken(token), expiresAt: new Date(Date.now() + 600_000), authenticationMethods: ["pwd", "otp", "mfa"]
+      userId: fixture.admin.id, tokenHash: hashSessionToken(token),
+      expiresAt: new Date(Date.now() + 600_000), authenticationMethods: ["pwd", "otp", "mfa"]
     }, select: { id: true } });
     sessionId = session.id;
     await context.addCookies([{ name: sessionCookieName, value: token, url: hubUrl, httpOnly: true, secure: true, sameSite: "Lax" }]);
     const page = await context.newPage();
     await addCloudflareAccessHeader(page);
-    await page.goto(`${hubUrl}/admin/security`);
-    const credentialSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Credencial administrativa", exact: true }) });
-    const setupForm = credentialSection.locator("form").first();
-    await setupForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await setupForm.getByRole("button", { name: "Enviar código de confirmação", exact: true }).click();
-    const firstChallengeForm = credentialSection.locator("form").first();
-    const firstRequestKey = await firstChallengeForm.locator('input[name="requestKey"]').inputValue();
-    const firstCsrf = await firstChallengeForm.locator('input[name="csrfToken"]').inputValue();
-    const firstCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, firstRequestKey);
-    const invalidCode = firstCode === "000000" ? "000001" : "000000";
-    await firstChallengeForm.getByLabel("Código enviado por e-mail", { exact: true }).fill(invalidCode);
+    await page.goto(hubUrl + "/admin/security");
+    const workspace = page.locator(".admin-security-workspace");
+    await workspace.getByRole("button", { name: /Configurar senha de administrador/u }).click();
+    const form = workspace.locator("form");
+    await form.getByRole("button", { name: /Senha de administrador/u }).click();
+    await form.getByRole("button", { name: /Código por e-mail/u }).click();
+    await form.locator('input[name="administrativePassword"]').fill(fixture.admin.password);
     const candidatePassword = randomBytes(32).toString("base64url");
-    await firstChallengeForm.locator('input[name="newPassword"]').fill(candidatePassword);
-    await firstChallengeForm.locator('input[name="confirmPassword"]').fill(candidatePassword + "x");
-    await firstChallengeForm.getByRole("button", { name: "Configurar credencial", exact: true }).click();
-    await expect(firstChallengeForm.getByRole("alert")).toContainText("duas senhas administrativas precisam ser iguais");
-    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
-    await firstChallengeForm.getByLabel("Código enviado por e-mail", { exact: true }).fill(invalidCode);
-    await firstChallengeForm.locator('input[name="newPassword"]').fill(candidatePassword);
-    await firstChallengeForm.locator('input[name="confirmPassword"]').fill(candidatePassword);
-    await firstChallengeForm.getByRole("button", { name: "Configurar credencial", exact: true }).click();
-    await expect(firstChallengeForm.getByRole("alert")).toContainText("Código inválido ou expirado");
-    const restartLink = credentialSection.getByRole("link", { name: "Iniciar configuração novamente", exact: true });
-    await expect(restartLink).toBeVisible();
-    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
+    await form.locator('input[name="newPassword"]').fill(candidatePassword);
+    await form.locator('input[name="confirmPassword"]').fill(candidatePassword);
+    await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(form.locator('input[name="emailCode"]')).toBeVisible();
+    const requestKey = await form.locator('input[name="requestKey"]').inputValue();
+    const originalCsrf = await form.locator('input[name="csrfToken"]').inputValue();
+    const code = await readLatestAdminVerificationCode(prisma, fixture.admin.email, requestKey);
+    const invalidCode = code === "000000" ? "000001" : "000000";
 
-    await restartLink.click();
-    await expect(page).toHaveURL(`${hubUrl}/admin/security?restart=credential#admin-content`);
-    const restartedForm = credentialSection.locator("form").first();
-    expect(await restartedForm.locator('input[name="requestKey"]').count()).toBe(0);
-    const freshCsrf = await restartedForm.locator('input[name="csrfToken"]').inputValue();
-    expect(freshCsrf).not.toBe(firstCsrf);
-    await restartedForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await restartedForm.getByRole("button", { name: "Enviar código de confirmação", exact: true }).click();
-    const newRequestKey = await credentialSection.locator("form").first().locator('input[name="requestKey"]').inputValue();
-    expect(newRequestKey).not.toBe(firstRequestKey);
-    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(firstRequestKey) }, select: { status: true } }))?.status).toBe("REVOKED");
-    expect((await prisma.securityElevation.findUnique({ where: { requestKeyHash: hashRecoveryRequestKey(newRequestKey) }, select: { status: true } }))?.status).toBe("PENDING");
+    await form.locator('input[name="emailCode"]').fill(code);
+    await form.locator('input[name="confirmPassword"]').fill(candidatePassword + "x");
+    await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await expect(form.getByRole("alert")).toContainText("As duas senhas precisam ser iguais");
+    expect((await prisma.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true }
+    })).status).toBe("PENDING");
+    await expect(form.locator('input[name="requestKey"]')).toHaveValue(requestKey);
+    await expect(form.locator('input[name="csrfToken"]')).toHaveValue(originalCsrf);
+    await expect(form.locator('input[name="emailCode"]')).toBeVisible();
+
+    await form.locator('input[name="confirmPassword"]').fill(candidatePassword);
+    await form.locator('input[name="emailCode"]').fill(invalidCode);
+    await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await expect(form.getByRole("alert")).toContainText("Não foi possível concluir");
+    expect((await prisma.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: hashRecoveryRequestKey(requestKey) }, select: { status: true }
+    })).status).toBe("PENDING");
+    await expect(form.locator('input[name="requestKey"]')).toHaveValue(requestKey);
+
+    await form.locator('input[name="emailCode"]').fill(code);
+    const setupReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
+    await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await setupReload;
+    expect(await prisma.administrativeCredential.findUnique({
+      where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true }
+    })).toEqual({ status: "ACTIVE", keyVersion: 1 });
+    expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } })).toBe(0);
+    await expect(page.getByText(/Códigos de recuperação/u)).toHaveCount(0);
   } finally {
-    if (sessionId) {
-      await prisma.securityElevation.updateMany({ where: { userId: fixture.admin.id, sessionId, status: "PENDING" }, data: { status: "REVOKED", revokedAt: new Date() } });
-      await prisma.session.updateMany({ where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() } });
+    try {
+      if (sessionId) {
+        await prisma.securityElevation.updateMany({
+          where: { userId: fixture.admin.id, sessionId, status: "PENDING" },
+          data: { status: "REVOKED", revokedAt: new Date() }
+        });
+        await prisma.securityElevation.deleteMany({ where: { userId: fixture.admin.id, sessionId } });
+        await prisma.session.updateMany({
+          where: { id: sessionId, revokedAt: null }, data: { revokedAt: new Date() }
+        });
+      }
+      if (fixtureCredentialWasAbsent) {
+        await prisma.administrativeCredential.deleteMany({ where: { userId: fixture.admin.id } });
+      }
+    } finally {
+      await context.close();
+      await prisma.$disconnect();
     }
-    await context.close();
-    await prisma.$disconnect();
   }
 });
-
-test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }) => {
+test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }, testInfo) => {
   // Multi-step ADMIN journey: every ADMIN sign-in now includes the emailed second-factor step.
   test.setTimeout(300_000);
   const context = await browser.newContext();
@@ -470,261 +335,124 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
 
     await page.getByRole("link", { name: "Segurança", exact: true }).click();
     await expect(page).toHaveURL(hubUrl + "/admin/security");
+    await page.waitForLoadState("networkidle");
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await assertAdminSkipLink(page);
 
-    adminJourneyPhase = "administrative-credential-verification";
-    const credentialSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Credencial administrativa", exact: true }) });
-    const credentialForm = credentialSection.locator("form").first();
-    let administrativePassword = randomBytes(32).toString("base64url");
-    await credentialForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await credentialForm.getByRole("button", { name: "Enviar código de confirmação", exact: true }).click();
-    const confirmationCodeInput = credentialForm.getByLabel("Código enviado por e-mail", { exact: true });
-    const startError = credentialForm.getByRole("alert");
-    let confirmationStarted = false;
-    try {
-      await expect(confirmationCodeInput.or(startError)).toBeVisible({ timeout: 15_000 });
-      confirmationStarted = await confirmationCodeInput.isVisible();
-    } catch {
-      // The scoped state below distinguishes a delayed or rejected flow without exposing its code.
-    }
-    if (!confirmationStarted) {
-      const ceremony = await prisma.securityElevation.findFirst({
-        where: { userId: fixture.admin.id, scope: "ADMIN_CREDENTIAL_SETUP", status: "PENDING" },
-        select: { requestKeyHash: true }
-      });
-      const outboxCount = ceremony
-        ? await prisma.emailOutboxMessage.count({
-          where: { idempotencyKey: `admin-elevation:${ceremony.requestKeyHash}`, kind: "ADMIN_EMAIL_VERIFICATION", recipientEmail: fixture.admin.email }
-        })
-        : 0;
-      const feedback = (await startError.textContent().catch(() => null))?.trim() || "none";
-      throw new Error(`E2E ADMIN verification did not reach the code form (feedback=${feedback}; pendingCeremony=${Boolean(ceremony)}; matchingOutboxMessage=${outboxCount === 1}).`);
-    }
-    const credentialRequestKey = await credentialForm.locator('input[name="requestKey"]').inputValue();
-    const credentialCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, credentialRequestKey);
-    await credentialForm.getByLabel("Código enviado por e-mail", { exact: true }).fill(credentialCode);
+    adminJourneyPhase = "administrative-credential-setup";
+    const workspace = page.locator(".admin-security-workspace");
+    const administrativePassword = randomBytes(32).toString("base64url");
+    const credentialTask = workspace.getByRole("button", { name: /Configurar senha de administrador/u });
+    await credentialTask.click();
+    await expect(credentialTask).toHaveAttribute("aria-pressed", "true");
+    const credentialForm = workspace.locator("form");
+    const credentialPasswordProof = credentialForm.getByRole("button", { name: /Senha de administrador/u });
+    const credentialEmailProof = credentialForm.getByRole("button", { name: /Código por e-mail/u });
+    await credentialPasswordProof.click();
+    await expect(credentialPasswordProof).toHaveAttribute("aria-pressed", "true");
+    await credentialEmailProof.click();
+    await expect(credentialEmailProof).toHaveAttribute("aria-pressed", "true");
+    const administrativePasswordInput = credentialForm.locator('input[name="administrativePassword"]');
+    await expect(administrativePasswordInput).toBeVisible();
+    await administrativePasswordInput.fill(fixture.admin.password);
     await credentialForm.locator('input[name="newPassword"]').fill(administrativePassword);
     await credentialForm.locator('input[name="confirmPassword"]').fill(administrativePassword);
-    await credentialForm.getByRole("button", { name: "Configurar credencial", exact: true }).click();
-    try {
-      await expect(credentialSection.getByRole("heading", { name: /Códigos de recuperação/u })).toBeVisible();
-      await expect(credentialSection.locator("ul li")).toHaveCount(10);
-    } catch {
-      const credentialState = await prisma.administrativeCredential.findUnique({
-        where: { userId: fixture.admin.id },
-        select: { status: true }
-      });
-      const ceremonyState = await prisma.securityElevation.findUnique({
-        where: { requestKeyHash: hashRecoveryRequestKey(credentialRequestKey) },
-        select: { status: true }
-      });
-      const recoveryCodeCount = await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } });
-      throw new Error(`E2E ADMIN recovery-code view is unavailable (credential=${credentialState?.status ?? "missing"}; ceremony=${ceremonyState?.status ?? "missing"}; storedCodeCount=${recoveryCodeCount}).`);
-    }
-    const initialAdministrativeRecoveryCode = (await credentialSection.locator("ul li").first().textContent())?.trim();
-    if (!initialAdministrativeRecoveryCode) throw new Error("E2E ADMIN recovery code is unavailable for the recovery journey.");
-    adminJourneyPhase = "credential-acknowledgment";
-    const credentialBeforeAcknowledgment = await prisma.administrativeCredential.findUnique({
+    await credentialForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(credentialForm.locator('input[name="emailCode"]')).toBeVisible();
+    const credentialRequestKey = await credentialForm.locator('input[name="requestKey"]').inputValue();
+    const credentialCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, credentialRequestKey);
+    await credentialForm.locator('input[name="emailCode"]').fill(credentialCode);
+    const credentialSetupReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
+    await credentialForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await credentialSetupReload;
+    await page.waitForLoadState("networkidle");
+    const credentialState = await prisma.administrativeCredential.findUniqueOrThrow({
       where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true }
     });
-    expect(credentialBeforeAcknowledgment?.status).toBe("ACTIVE");
-    expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id, usedAt: null } })).toBe(10);
-    const acknowledgementUrl = `${hubUrl}/admin/security?status=credential#admin-content`;
-    // There must be no native href navigation when a sensitive one-time
-    // control is visible before React hydrates. Otherwise the default anchor
-    // follows its href with a PUSH (rather than our scrub-and-REPLACE click),
-    // leaving an extra fragment entry behind and possibly a secret-bearing
-    // document in browser history.
-    const acknowledgeRecoveryCodes = credentialSection.getByRole("button", { name: "Continuar para elevação", exact: true });
-    await expect(acknowledgeRecoveryCodes).toHaveAttribute("type", "button");
-    await expect(acknowledgeRecoveryCodes).toBeDisabled();
-    await credentialSection.getByRole("checkbox", { name: /Guardei os dez códigos de recuperação fora do Virki/u }).check();
-    await expect(acknowledgeRecoveryCodes).toBeEnabled();
-    await expect(credentialSection.getByRole("link", { name: "Continuar para elevação", exact: true })).toHaveCount(0);
-    // Seed history after React has settled the checkbox state. The Next.js
-    // App Router must observe these History API entries: copying history.state
-    // with its private __NA flag bypasses Next's URL synchronization wrapper.
-    // A default null state is external, so Next synchronizes its canonical URL.
-    const fragments = await page.evaluate(() => {
-      const before = window.history.length;
-      window.history.pushState(null, "", "#recovery-code-predecessor");
-      const predecessor = window.location.hash;
-      window.history.pushState(null, "", "#recovery-code-acknowledgment");
-      return { before, predecessor, last: window.location.hash, added: window.history.length - before };
-    });
-    expect(fragments).toMatchObject({
-      predecessor: "#recovery-code-predecessor",
-      last: "#recovery-code-acknowledgment",
-      added: 2
-    });
-    await expect(page).toHaveURL(`${hubUrl}/admin/security#recovery-code-acknowledgment`);
-    await expect(credentialSection.locator("ul li code")).toHaveCount(10);
-    const recoveryCodeInput = credentialSection.getByLabel("Código de recuperação administrativa", { exact: true });
-    const recoveryForm = recoveryCodeInput.locator("xpath=ancestor::form");
-    const historyEntriesBeforeDismissal = await page.evaluate(() => window.history.length);
-    expect(historyEntriesBeforeDismissal).toBe(fragments.before + 2);
-    await acknowledgeRecoveryCodes.click();
-    await expect(page).toHaveURL(acknowledgementUrl);
-    // Native window.location.replace must not add a history entry. If the
-    // pre-hydration fallback follows an anchor href instead, Chrome PUSHes
-    // and one Back stops at the old one-time-code acknowledgment fragment.
-    expect(await page.evaluate(() => window.history.length)).toBe(historyEntriesBeforeDismissal);
-    await expect(page.getByRole("status")).toContainText("Credencial administrativa configurada");
-    await expect(credentialSection.locator("ul li code")).toHaveCount(0);
-    await expect(acknowledgeRecoveryCodes).toHaveCount(0);
-    await expect(recoveryCodeInput).toBeVisible();
-    await page.goBack();
-    try {
-      // In Chromium/Next, same-document hash history can coalesce a prior
-      // fragment entry. One Back can legitimately reach the pre-code
-      // #admin-content entry instead of #recovery-code-predecessor. Both are
-      // safe ONLY if the sensitive codes and acknowledgment UI stay absent.
-      // Never accept the code-bearing acknowledgment fragment or arbitrary
-      // routes, and preserve the non-PUSH history-length check above.
-      await expect.poll(() => {
-        const observed = new URL(page.url());
-        return observed.origin === hubUrl && observed.pathname === "/admin/security" &&
-          observed.search === "" &&
-          (observed.hash === "#recovery-code-predecessor" || observed.hash === "#admin-content");
-      }).toBe(true);
-    } catch {
-      // The general E2E log scrubber masks both query and hash, making
-      // distinct protected URLs look identical. Report ONLY a fixed
-      // allowlisted route/query/fragment classification (never raw URLs).
-      const observed = new URL(page.url());
-      const pathname = observed.origin === hubUrl && observed.pathname === "/admin/security" ? "security" : "other";
-      const query = observed.search === "" ? "none" : observed.search === "?status=credential" ? "credential" : "other";
-      const fragment = observed.hash === "#recovery-code-predecessor" ? "predecessor"
-        : observed.hash === "#recovery-code-acknowledgment" ? "acknowledgment"
-          : observed.hash === "#admin-content" ? "admin-content" : observed.hash === "" ? "none" : "other";
-      throw new Error(`E2E ADMIN browser Back history mismatch (route=${pathname}; query=${query}; fragment=${fragment}).`);
-    }
-    await expect(credentialSection.locator("ul li code")).toHaveCount(0);
-    await expect(acknowledgeRecoveryCodes).toHaveCount(0);
-    await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
-    await expect(recoveryForm).toBeVisible();
-    await page.goForward();
-    await expect(page).toHaveURL(acknowledgementUrl);
-    await expect(page.getByRole("status")).toContainText("Credencial administrativa configurada");
-    await expect(credentialSection.locator("ul li code")).toHaveCount(0);
-    await expect(acknowledgeRecoveryCodes).toHaveCount(0);
-    await expect(recoveryForm).toBeVisible();
-    expect(await prisma.administrativeCredential.findUnique({
-      where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true }
-    })).toEqual(credentialBeforeAcknowledgment);
-    expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id, usedAt: null } })).toBe(10);
-    const recoveredAdministrativePassword = randomBytes(32).toString("base64url");
-    await recoveryForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await recoveryForm.getByLabel("Código de recuperação administrativa", { exact: true }).fill("invalid-one-time-code");
-    await recoveryForm.getByLabel("Nova senha administrativa (16 caracteres ou mais)", { exact: true }).fill(recoveredAdministrativePassword);
-    await recoveryForm.getByRole("button", { name: "Recuperar credencial", exact: true }).click();
-    await expect(recoveryForm.getByRole("alert")).toContainText("Não foi possível recuperar a credencial");
-    await recoveryForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await recoveryForm.getByLabel("Código de recuperação administrativa", { exact: true }).fill(initialAdministrativeRecoveryCode);
-    await recoveryForm.getByLabel("Nova senha administrativa (16 caracteres ou mais)", { exact: true }).fill(recoveredAdministrativePassword);
-    const beforeTamperedRecovery = await prisma.administrativeCredential.findUniqueOrThrow({
-      where: { userId: fixture.admin.id }, select: { passwordHash: true, keyVersion: true }
-    });
-    // An actual Next Server Action 403 can unmount the React page that
-    // submitted it. Execute the invalid-CSRF action in a separate tab sharing
-    // the SAME authenticated ADMIN session, while preserving the original
-    // hydrated form and SAME unused recovery code in this tab for success.
-    const csrfDenialPage = await context.newPage();
-    try {
-      await addCloudflareAccessHeader(csrfDenialPage);
-      expect((await csrfDenialPage.goto(`${hubUrl}/admin/security`))?.status()).toBe(200);
-      const denialSection = csrfDenialPage.locator("section.surface").filter({
-        has: csrfDenialPage.getByRole("heading", { name: "Credencial administrativa", exact: true })
-      });
-      const denialForm = denialSection.getByLabel("Código de recuperação administrativa", { exact: true })
-        .locator("xpath=ancestor::form");
-      await denialForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-      await denialForm.getByLabel("Código de recuperação administrativa", { exact: true }).fill(initialAdministrativeRecoveryCode);
-      await denialForm.getByLabel("Nova senha administrativa (16 caracteres ou mais)", { exact: true }).fill(recoveredAdministrativePassword);
-      await denialForm.locator('input[name="csrfToken"]').evaluate((input) => {
-        (input as HTMLInputElement).value = "invalid-admin-backup-completion-csrf";
-      });
-      const deniedBackupAction = csrfDenialPage.waitForResponse((response) =>
-        new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === "/admin/security" &&
-        response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-      await denialForm.getByRole("button", { name: "Recuperar credencial", exact: true }).click();
-      expect((await deniedBackupAction).status(), "the actual administrative backup-code recovery action must enforce session CSRF").toBe(403);
-    } finally {
-      await csrfDenialPage.close();
-    }
-    expect(await prisma.administrativeCredential.findUniqueOrThrow({
-      where: { userId: fixture.admin.id }, select: { passwordHash: true, keyVersion: true }
-    })).toEqual(beforeTamperedRecovery);
-    expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id, usedAt: null } })).toBe(10);
-    // The original hydrated tab must consume exactly the SAME recovery code,
-    // proving the rejected CSRF action did not spend it or revoke the session.
-    await expect(recoveryForm).toBeVisible();
-    await recoveryForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await recoveryForm.getByLabel("Código de recuperação administrativa", { exact: true }).fill(initialAdministrativeRecoveryCode);
-    await recoveryForm.getByLabel("Nova senha administrativa (16 caracteres ou mais)", { exact: true }).fill(recoveredAdministrativePassword);
-    await recoveryForm.getByRole("button", { name: "Recuperar credencial", exact: true }).click();
-    await expect(credentialSection.getByRole("heading", { name: /Códigos de recuperação/u })).toBeVisible();
-    await expect(credentialSection.locator("ul li")).toHaveCount(10);
-    const obsoleteAdministrativePassword = administrativePassword;
-    administrativePassword = recoveredAdministrativePassword;
+    expect(credentialState).toEqual({ status: "ACTIVE", keyVersion: 1 });
+    expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } })).toBe(0);
+    await expect(page.getByText(/Códigos de recuperação/u)).toHaveCount(0);
 
-    const elevationSection = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-    const elevationForm = elevationSection.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
+    const elevationSection = workspace;
+    const elevationForm = workspace.locator("form");
     adminJourneyPhase = "security-elevation";
-    const elevationHeadings = await page.locator("h1, h2").allTextContents();
-    const scopeSelectCount = await page.locator('select[name="scope"]').count();
-    console.info(`E2E ADMIN elevation page: path=${new URL(page.url()).pathname}; headings=${elevationHeadings.join("|")}; scopeSelects=${scopeSelectCount}.`);
-    await expect(elevationForm.locator('select[name="scope"]')).toBeVisible({ timeout: 15_000 });
+    await expect(workspace).toHaveAttribute("aria-busy", "false");
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
-    const pendingBeforeObsolete = await prisma.securityElevation.count({
+    const elevationPasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
+    const elevationEmailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
+    const elevationProofCards = elevationForm.locator(".admin-security-proof-cards");
+    const proofPressedBeforeClick = await elevationPasswordProof.getAttribute("aria-pressed");
+    const proofCardsBeforeClickPath = testInfo.outputPath("admin-elevation-proof-before-click.png");
+    await elevationProofCards.screenshot({ path: proofCardsBeforeClickPath });
+    await context.tracing.start({ screenshots: false, snapshots: false, sources: false });
+    try {
+      expect(proofPressedBeforeClick).toBe("false");
+      await elevationPasswordProof.click();
+      await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+    } catch (error) {
+      const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
+      // Keep failure evidence to the proof choices and state values, without form contents or network data.
+      const proofTracePath = testInfo.outputPath("admin-elevation-proof-trace.zip");
+      const proofCardsAfterCheckPath = testInfo.outputPath("admin-elevation-proof-after-check.png");
+      const proofStatePath = testInfo.outputPath("admin-elevation-proof-state.json");
+      await context.tracing.stop({ path: proofTracePath });
+      await elevationProofCards.screenshot({ path: proofCardsAfterCheckPath });
+      await writeFile(proofStatePath, JSON.stringify({ before: proofPressedBeforeClick, after: proofPressedAfterCheck }));
+      await testInfo.attach("admin-elevation-proof-trace", { path: proofTracePath, contentType: "application/zip" });
+      await testInfo.attach("admin-elevation-proof-before-click", { path: proofCardsBeforeClickPath, contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-after-check", { path: proofCardsAfterCheckPath, contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-state", { path: proofStatePath, contentType: "application/json" });
+      throw error;
+    }
+    await context.tracing.stop();
+    await elevationEmailProof.click();
+    await expect(elevationEmailProof).toHaveAttribute("aria-pressed", "true");
+    const elevationAdministrativePasswordInput = elevationForm.locator('input[name="administrativePassword"]');
+    await expect(elevationAdministrativePasswordInput).toBeVisible();
+    const pendingBeforeInvalid = await prisma.securityElevation.count({
       where: { userId: fixture.admin.id, scope: "PROJECT_CONNECTION_MANAGE", status: "PENDING" }
     });
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(obsoleteAdministrativePassword);
-    const rejectedObsolete = page.waitForResponse(response =>
-      new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const obsoleteResponse = await rejectedObsolete;
-    expect(obsoleteResponse.status(), "obsolete privileged password denial must reach a real Next action").toBeGreaterThanOrEqual(200);
-    expect(obsoleteResponse.status(), "a 403/500 is not proof that the old ADMIN credential was rejected").toBeLessThan(400);
-    await expect(elevationForm.getByRole("alert")).toContainText("Não foi possível solicitar");
+    await elevationAdministrativePasswordInput.fill(randomBytes(32).toString("base64url"));
+    await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(elevationForm.getByRole("alert")).toContainText("Não foi possível concluir");
     expect(await prisma.securityElevation.count({
       where: { userId: fixture.admin.id, scope: "PROJECT_CONNECTION_MANAGE", status: "PENDING" }
-    }), "the old ADMIN password must not create an elevation challenge").toBe(pendingBeforeObsolete);
-    // An errored React action can reset the select to its default scope.
-    // Re-select the protected operation before proving the replacement works.
-    await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(fixture.admin.password);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(administrativePassword);
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const elevationVerificationForm = elevationSection.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-    await expect(elevationVerificationForm.getByLabel("Código", { exact: true })).toBeVisible();
-    const elevationRequestKey = await elevationVerificationForm.locator('input[name="requestKey"]').inputValue();
-    const elevationCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, elevationRequestKey);
-    await elevationVerificationForm.getByLabel("Código", { exact: true }).fill(elevationCode);
-    await elevationVerificationForm.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-    await expect(page).toHaveURL(hubUrl + "/admin/security?status=elevation#admin-content");
-    const connectionElevationArticle = elevationSection.locator("article").filter({ hasText: "Gerenciar conexões" });
-    try {
-      await expect(connectionElevationArticle).toBeVisible();
-    } catch {
-      const [verifiedElevation, authenticatedSession, renderedScopes] = await Promise.all([
-        prisma.securityElevation.findUnique({
-          where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
-          select: { status: true, scope: true, userId: true, sessionId: true, expiresAt: true, manualUntilRevoked: true }
-        }),
-        prisma.session.findUnique({ where: { tokenHash: hashSessionToken(sessionCookie.value) }, select: { id: true, userId: true, revokedAt: true, expiresAt: true } }),
-        elevationSection.locator("article:visible .row-main strong").allTextContents()
-      ]);
-      const sessionMatches = Boolean(verifiedElevation && authenticatedSession && verifiedElevation.sessionId === authenticatedSession.id);
-      const sessionUserMatches = authenticatedSession?.userId === fixture.admin.id;
-      const elevationIsValid = Boolean(verifiedElevation && verifiedElevation.status === "ACTIVE" && (verifiedElevation.manualUntilRevoked || verifiedElevation.expiresAt > new Date()));
-      const sessionIsValid = Boolean(authenticatedSession && !authenticatedSession.revokedAt && authenticatedSession.expiresAt > new Date());
-      throw new Error(`E2E active elevation was not rendered (dbStatus=${verifiedElevation?.status ?? "missing"}; dbScope=${verifiedElevation?.scope ?? "missing"}; adminMatches=${verifiedElevation?.userId === fixture.admin.id}; sessionUserMatches=${sessionUserMatches}; sessionMatches=${sessionMatches}; elevationValid=${elevationIsValid}; sessionValid=${sessionIsValid}; renderedScopes=${renderedScopes.join("|") || "none"}).`);
-    }
+    })).toBe(pendingBeforeInvalid);
 
+    await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
+    await elevationAdministrativePasswordInput.fill(administrativePassword);
+    await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(elevationForm.locator('input[name="emailCode"]')).toBeVisible();
+    const elevationRequestKey = await elevationForm.locator('input[name="requestKey"]').inputValue();
+    const elevationCode = await readLatestAdminVerificationCode(prisma, fixture.admin.email, elevationRequestKey);
+    const pendingElevation = await prisma.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
+      select: { status: true, scope: true, userId: true, sessionId: true, credentialKeyVersion: true }
+    });
+    expect(pendingElevation).toEqual({
+      status: "PENDING", scope: "PROJECT_CONNECTION_MANAGE", userId: fixture.admin.id,
+      sessionId: (await prisma.session.findUniqueOrThrow({ where: { tokenHash: hashSessionToken(sessionCookie.value) }, select: { id: true } })).id,
+      credentialKeyVersion: credentialState.keyVersion
+    });
+    await elevationForm.locator('input[name="emailCode"]').fill(elevationCode);
+    const elevationReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
+    await elevationForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await elevationReload;
+    const verifiedElevation = await prisma.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
+      select: { status: true, scope: true, userId: true, sessionId: true, expiresAt: true, manualUntilRevoked: true }
+    });
+    expect(verifiedElevation).toMatchObject({
+      status: "ACTIVE", scope: "PROJECT_CONNECTION_MANAGE", userId: fixture.admin.id
+    });
+    const elevationSession = await prisma.session.findUniqueOrThrow({
+      where: { tokenHash: hashSessionToken(sessionCookie.value) }, select: { id: true, userId: true, revokedAt: true, expiresAt: true }
+    });
+    expect(verifiedElevation.sessionId).toBe(elevationSession.id);
+    expect(elevationSession.userId).toBe(fixture.admin.id);
+    expect(elevationSession.revokedAt).toBeNull();
+    expect(elevationSession.expiresAt.getTime()).toBeGreaterThan(Date.now());
+    await expect(elevationSection.locator("article").filter({ hasText: "Gerenciar conexões" })).toBeVisible();
     await page.getByRole("link", { name: "Conexões", exact: true }).click();
     await expect(page).toHaveURL(hubUrl + "/admin/connections");
     lifecycleConnectionSlug = `secret-lifecycle-${randomBytes(8).toString("hex")}`;

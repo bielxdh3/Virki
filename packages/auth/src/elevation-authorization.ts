@@ -1,5 +1,5 @@
 import type { Prisma } from "@virki/database";
-import { SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
+import { ELEVATION_PROTOCOL_VERSION, SUPER_ELEVATION_SCOPE, type ElevationScope } from "./elevation-scopes";
 
 export class AdministrationMutationError extends Error {
   constructor() {
@@ -53,6 +53,7 @@ export async function requireSecurityElevationInTransaction(
       AND ("scope" = ${scope} OR (${allowSuperElevation}::boolean AND "scope" = ${SUPER_ELEVATION_SCOPE}))
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
+      AND "protocolVersion" = ${ELEVATION_PROTOCOL_VERSION}
     FOR UPDATE
   `;
   if (lockedRows.length === 0 || !lockedRows.some((row) => row.credentialKeyVersion === credential.keyVersion)) throw new AdministrationMutationError();
@@ -67,6 +68,7 @@ export async function requireSecurityElevationInTransaction(
       AND ("scope" = ${scope} OR (${allowSuperElevation}::boolean AND "scope" = ${SUPER_ELEVATION_SCOPE}))
       AND "status" = 'ACTIVE'::"SecurityElevationStatus"
       AND "revokedAt" IS NULL
+      AND "protocolVersion" = ${ELEVATION_PROTOCOL_VERSION}
       AND "credentialKeyVersion" = ${credential.keyVersion}
       AND ("manualUntilRevoked" = TRUE OR "expiresAt" > (${checkedAt} AT TIME ZONE 'UTC'))
   `;
@@ -111,6 +113,7 @@ export async function assertSecurityElevationCurrentAfterWrite(
       WHERE e."id" = ${revokedByThisMutationElevationId}
         AND e."userId" = ${userId} AND e."sessionId" = ${sessionId}
         AND (e."scope" = ${scope} OR e."scope" = ${SUPER_ELEVATION_SCOPE})
+        AND e."protocolVersion" = ${ELEVATION_PROTOCOL_VERSION}
         AND e."status" = 'REVOKED'::"SecurityElevationStatus" AND e."revokedAt" IS NOT NULL
         AND (e."manualUntilRevoked" = TRUE OR e."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))
         AND e."credentialKeyVersion" + 1 = c."keyVersion"
@@ -130,6 +133,7 @@ export async function assertSecurityElevationCurrentAfterWrite(
       JOIN "User" u ON u."id" = e."userId"
     WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId}
       AND (e."scope" = ${scope} OR (${requiredActiveElevationId === undefined}::boolean AND e."scope" = ${SUPER_ELEVATION_SCOPE}))
+      AND e."protocolVersion" = ${ELEVATION_PROTOCOL_VERSION}
       AND (${requiredActiveElevationId === undefined}::boolean OR e."id" = ${requiredActiveElevationId ?? ""})
       AND e."status" = 'ACTIVE'::"SecurityElevationStatus" AND e."revokedAt" IS NULL
       AND (e."manualUntilRevoked" = TRUE OR e."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC'))

@@ -4,17 +4,22 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PasskeyManager } from "./passkey-manager";
+import { passkeyManagerProofPayload } from "./passkey-manager-proof";
 
 const base = { csrfToken: "test-csrf", initialPasskeys: [], requiresTotp: true };
 
-function renderPasskeys(role: "USER" | "ADMIN", nativePerimeter: boolean, adminMfaEnrollmentOnly = false): string {
+function renderPasskeys(role: "USER" | "ADMIN", nativePerimeter: boolean, adminMfaEnrollmentOnly = false, adminElevationOnly = false): string {
   // The repository's tsx test runner uses classic JSX, unlike Next's app build.
   // Match the existing security-controls.test.tsx harness without changing UI code.
   const globals = globalThis as typeof globalThis & { React?: typeof React };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "React");
   globals.React = React;
   try {
-    return renderToStaticMarkup(React.createElement(PasskeyManager, { ...base, role, nativePerimeter, requiresTotp: adminMfaEnrollmentOnly ? false : base.requiresTotp, adminMfaEnrollmentOnly }));
+    return renderToStaticMarkup(React.createElement(PasskeyManager, {
+      ...base, role, nativePerimeter,
+      requiresTotp: adminMfaEnrollmentOnly || adminElevationOnly ? false : base.requiresTotp,
+      adminMfaEnrollmentOnly, adminElevationOnly
+    }));
   } finally {
     if (previous) Object.defineProperty(globalThis, "React", previous);
     else Reflect.deleteProperty(globalThis, "React");
@@ -59,4 +64,16 @@ test("restricted ADMIN passkey enrollment receives the Hub security CSRF scope",
 test("ADMIN page sends the server-side perimeter decision to passkey copy", () => {
   const page = readFileSync(new URL("../../admin/security/page.tsx", import.meta.url), "utf8");
   assert.match(page, /nativePerimeter=\{isNativeHubPerimeterEnabled\(\)\}/u);
+});
+
+test("elevated ADMIN passkey manager hides and omits password proof", () => {
+  const html = renderPasskeys("ADMIN", true, false, true);
+  assert.match(html, /Gerencie as chaves de acesso deste Hub/u);
+  assert.doesNotMatch(html, /Senha atual para autorizar altera/u);
+  assert.doesNotMatch(html, /Para remover uma passkey é necessário confirmar sua senha/u);
+  assert.match(html, /volte para a tarefa e confirme dois meios/u);
+  assert.deepEqual(passkeyManagerProofPayload(true, "synthetic-password", "123456"), {});
+  assert.deepEqual(passkeyManagerProofPayload(false, "synthetic-password", "123456"), {
+    password: "synthetic-password", totpCode: "123456"
+  });
 });

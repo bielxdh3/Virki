@@ -3,12 +3,12 @@
 import { withHubAuditRequest } from "../../lib/audit-request";
 
 import { randomBytes } from "node:crypto";
-import { hashAuditSessionReference, isSingleMailboxAddress, normalizeEmail, writeAuditLogInTransaction } from "@virki/auth";
-import { provisionInvitedUserAccount } from "@virki/auth/account-invitation";
+import { hashAuditSessionReference, writeAuditLogInTransaction } from "@virki/auth";
+import { AccountInvitationInputError, provisionInvitedUserAccount, validateAccountInvitationInput } from "@virki/auth/account-invitation";
 import { revokeUserAuthenticationProofsInTransaction } from "@virki/auth/security";
 import { encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
 import { deleteProjectConnectionInTransaction, PROJECT_CONNECTION_MUTATION_ISOLATION_LEVEL, setProjectConnectionEnabledInTransaction } from "@virki/auth/oidc-connection";
-import { AdministrationMutationError, assertSecurityElevationCurrentAfterWrite, grantProjectAccess, revokeProjectAccess, requireSecurityElevation, requireSecurityElevationInTransaction } from "@virki/auth/administration";
+import { AdministrationMutationError, assertSecurityElevationCurrentAfterWrite, grantProjectAccess, hasActiveSecurityElevation, revokeProjectAccess, requireSecurityElevation, requireSecurityElevationInTransaction } from "@virki/auth/administration";
 import { prisma } from "@virki/database";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
@@ -18,6 +18,7 @@ import { requireAdminMutation, readFormRawString, readFormString } from "../../l
 import { compareAndSetProjectConnectionSecret } from "../../lib/connection-secret-rotation";
 import { ConnectionInputError, projectConnectionConfigurationRevision, validateProjectConnectionInput } from "../../lib/connection-policy";
 import { accountStateTransitionWhere } from "./accounts/account-state-policy";
+import { classifyAccountCreationFailure } from "./accounts/account-create-feedback";
 import { ACTION_FIELD_MAX_LENGTH, EMAIL_INPUT_MAX_LENGTH, readActionDraftString, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
 
 export type ConnectionActionState = {
@@ -55,18 +56,32 @@ export async function createAccountAction(formData: FormData): Promise<void> {
   return withHubAuditRequest(async () => {
   const actor = await requireAdminMutation(formData, "admin-account-create");
   const rawEmail = readBoundedFormString(formData, "email", EMAIL_INPUT_MAX_LENGTH);
+  let invitation: { email: string; displayName: string | null };
   try {
-    if (rawEmail === null) throw new Error("Invalid account input.");
-    await requireSecurityElevation(actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE");
-    const email = normalizeEmail(rawEmail.trim());
-    const displayName = readFormString(formData, "displayName");
-    if (!isSingleMailboxAddress(email) || displayName.length > 80) throw new Error("Invalid account input.");
-    await provisionInvitedUserAccount(actor.user, actor.id, { email, displayName: displayName || null });
+    invitation = validateAccountInvitationInput(rawEmail, readFormString(formData, "displayName"));
+  } catch (error) {
+    if (!(error instanceof AccountInvitationInputError)) throw error;
+    await recordSecurityDenial(await headers(), "admin-mutation", "rejected", actor);
+    redirect("/admin/accounts?error=invalid");
+  }
+  if (!await hasActiveSecurityElevation(actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE")) {
+    await recordSecurityDenial(await headers(), "admin-mutation", "rejected", actor);
+    redirect("/admin/accounts?error=elevation-required");
+  }
+  try {
+    await provisionInvitedUserAccount(actor.user, actor.id, invitation);
     revalidatePath("/admin/accounts");
     redirect("/admin/accounts?status=created");
   } catch (error) {
     if (isRedirect(error)) throw error;
     await recordSecurityDenial(await headers(), "admin-mutation", "rejected", actor);
+    const failure = classifyAccountCreationFailure(error);
+    if (failure === "duplicate") redirect("/admin/accounts?error=duplicate");
+    if (failure === "invalid") redirect("/admin/accounts?error=invalid");
+    if (failure === "elevation-required") {
+      const stillElevated = await hasActiveSecurityElevation(actor.user.id, actor.id, "ACCOUNT_STATE_CHANGE");
+      redirect(`/admin/accounts?error=${stillElevated ? "create" : "elevation-required"}`);
+    }
     redirect("/admin/accounts?error=create");
   }
   });
