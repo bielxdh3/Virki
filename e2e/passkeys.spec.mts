@@ -71,8 +71,13 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       // password-assisted fallback for non-discoverable security keys.
       await context.clearCookies();
       await page.goto(`${url}/login`);
-      await page.getByLabel("E-mail (opcional, para selecionar uma chave não detectável)").fill(fixture.user.email);
-      await page.getByLabel("Senha para selecionar a chave cadastrada").fill(fixture.user.password);
+      // Clear any WebAuthn username autofill, then type to update the controlled React state.
+      const assistedEmail = page.getByLabel("E-mail (opcional, para selecionar uma chave não detectável)");
+      await assistedEmail.fill("");
+      await assistedEmail.pressSequentially(fixture.user.email);
+      const assistedPassword = page.getByLabel("Senha para selecionar a chave cadastrada");
+      await expect(assistedPassword).toBeVisible();
+      await assistedPassword.fill(fixture.user.password);
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const assistedCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));
