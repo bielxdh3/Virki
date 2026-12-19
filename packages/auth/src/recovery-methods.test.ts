@@ -303,6 +303,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
   const browserToken = randomBytes(32).toString("base64url");
   const codeId = "legacy-consumed-code";
   const email = "legacy-code-resume@integration.invalid";
+  let eligibleReviewerCount = 1;
   const row = {
     id: requestId, userId, purpose: "RECOVERY", status: "APPROVED", recoveryRole: "USER" as string,
     recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: false,
@@ -341,7 +342,8 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
       }
     },
     recoveryCode: { findFirst: async ({ where }: { where: { id: string; userId: string; usedAt: Date } }) =>
-      where.id === codeId && where.userId === userId && where.usedAt.getTime() === verifiedAt.getTime() ? { id: codeId } : null }
+      where.id === codeId && where.userId === userId && where.usedAt.getTime() === verifiedAt.getTime() ? { id: codeId } : null },
+    user: { count: async () => eligibleReviewerCount }
   } as unknown as Prisma.TransactionClient;
   Object.defineProperty(prisma, "$transaction", {
     ...originalTransaction,
@@ -376,6 +378,24 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
     "a legacy request cannot transition when its consumed code timestamp no longer matches the code record");
   assert.equal(row.status, "APPROVED");
   assert.equal(row.recoveryAdminReview, false, "failed proof revalidation must not mutate the legacy request");
+  row.recoveryRole = "USER";
+  row.user.role = "USER";
+  row.status = "APPROVED";
+  row.recoveryProofs = ["RECOVERY_CODE"];
+  row.recoveryAdminReview = false;
+  row.recoveryCodeVerifiedAt = verifiedAt;
+  row.recoveryCodeId = codeId;
+  row.approvedAt = verifiedAt;
+  row.reviewedByUserId = null;
+  eligibleReviewerCount = 0;
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now), null,
+    "without an eligible ADMIN, restoration must request a new valid pair instead of waiting for impossible approval");
+  assert.equal(row.status, "APPROVED", "an unavailable reviewer must not downgrade an approved legacy request");
+  assert.equal(row.recoveryAdminReview, false, "an unavailable reviewer must not create an approval wait");
+  assert.deepEqual(row.recoveryProofs, ["RECOVERY_CODE"], "the consumed proof remains recorded when no reviewer exists");
+  assert.equal(row.recoveryCodeVerifiedAt, verifiedAt);
+  assert.equal(row.recoveryCodeId, codeId);
+  eligibleReviewerCount = 1;
   row.recoveryRole = "ADMIN";
   row.user.role = "ADMIN";
   assert.equal(recoveryReviewReady(row, "ADMIN"), false, "ADMIN recovery never treats a recovery code as a proof");
@@ -860,7 +880,7 @@ test("verified old mailbox alone cannot veto independent recovery; approved riva
   const email = "email-partial-lockout@integration.invalid";
   const owner = { id: "email-partial-owner", email, emailNormalized: email, displayName: "Owner", role: "USER", isActive: true, accountStatus: "ACTIVE" };
   const now = new Date();
-  let rival: "EMAIL_ONLY" | "APPROVED" = "EMAIL_ONLY";
+  let rival: "EMAIL_ONLY" | "APPROVED" | "LEGACY_CODE_ONLY" = "EMAIL_ONLY";
   const persisted: string[] = [];
   const transaction = {
     $queryRaw: async (literals: TemplateStringsArray) => literals.join("").includes('FROM "User"') ? [{ id: owner.id }] : [],
@@ -868,9 +888,23 @@ test("verified old mailbox alone cannot veto independent recovery; approved riva
     user: { count: async () => 1, findUnique: async () => ({ ...owner, secondFactorMethod: "TOTP" }) },
     totpFactor: { findUnique: async () => ({ status: "ACTIVE", confirmedAt: now }) },
     accountRecoveryRequest: {
-      findFirst: async ({ where, orderBy }: { where?: { status?: string }; orderBy?: { createdAt: string } }) => {
+      findFirst: async ({ where, orderBy }: {
+        where?: {
+          status?: string;
+          NOT?: { purpose?: string; recoveryRole?: string; recoveryProofs?: { equals?: string[] }; recoveryAdminReview?: boolean };
+        };
+        orderBy?: { createdAt: string };
+      }) => {
         if (orderBy) return { createdAt: new Date(now.getTime() - 61_000) };
-        return rival === "APPROVED" && where?.status === "APPROVED" ? { id: "previous-recovery" } : null;
+        if (where?.status !== "APPROVED") return null;
+        if (rival === "APPROVED") return { id: "previous-recovery" };
+        if (rival === "LEGACY_CODE_ONLY") {
+          const excluded = where.NOT;
+          return excluded?.purpose === "RECOVERY" && excluded.recoveryRole === "USER" &&
+            excluded.recoveryAdminReview === false && excluded.recoveryProofs?.equals?.join(",") === "RECOVERY_CODE"
+            ? null : { id: "previous-legacy-code-recovery" };
+        }
+        return null;
       },
       findMany: async () => [],
       create: async ({ data }: { data: { id: string } }) => { persisted.push(data.id); return { id: data.id }; }
@@ -893,7 +927,11 @@ test("verified old mailbox alone cannot veto independent recovery; approved riva
   const policy = { proofs: ["TOTP" as const], adminReview: true };
   const created = await startMultiMethodRecovery(email, "USER", policy, "pt-BR", now);
   assert.deepEqual(persisted, [created.requestId], "EMAIL-only proof must not veto new TOTP+independent reviewer recovery");
+  rival = "LEGACY_CODE_ONLY";
+  const afterLegacyCode = await startMultiMethodRecovery(email, "USER", policy, "pt-BR", now);
+  assert.equal(persisted.length, 2, "an unusable approved one-code request must not block a fresh valid two-method request");
+  assert.ok(persisted.includes(afterLegacyCode.requestId));
   rival = "APPROVED";
   await startMultiMethodRecovery(email, "USER", policy, "pt-BR", now);
-  assert.deepEqual(persisted, [created.requestId], "APPROVED recovery MUST block a rival initiation");
+  assert.deepEqual(persisted, [created.requestId, afterLegacyCode.requestId], "a current valid APPROVED recovery MUST block a rival initiation");
 });

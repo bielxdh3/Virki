@@ -19,7 +19,19 @@ A pessoa escolhe exatamente dois métodos distintos. Nenhum método funciona soz
 | TOTP_ADMIN | Código atual do aplicativo autenticador e aprovação de outro ADMIN |
 | RECOVERY_CODE_ADMIN | Código de reserva e aprovação de outro ADMIN |
 
-O servidor aceita somente esses pares e valida a política novamente ao iniciar, verificar as confirmações, aprovar e concluir a solicitação. A interface não é uma barreira de autorização. Pedidos antigos que contenham somente código de reserva são inválidos para conclusão; a pessoa precisa iniciar uma solicitação com dois métodos válidos.
+`RECOVERY_CODE_ADMIN` só está disponível para recuperar uma conta USER. A recuperação de uma conta ADMIN nunca oferece nem aceita código de reserva.
+
+O servidor aceita somente os pares permitidos para a função da conta e valida a política novamente ao iniciar, verificar as confirmações, aprovar e concluir a solicitação. A interface não é uma barreira de autorização.
+
+## Retomar uma solicitação com prova preservada
+
+Uma solicitação USER legada que já consumiu um código de reserva pode ser retomada sem emitir outro código quando o navegador apresenta os dois cookies originais da solicitação e o servidor confirma novamente a conta, o registro do código consumido e o instante exato do consumo. Com outro ADMIN ativo e elegível, a solicitação exige uma nova aprovação independente; o código consumido permanece registrado e não é pedido novamente.
+
+Sem um ADMIN elegível, o servidor não cria uma espera por aprovação que ninguém possa concluir. O código consumido permanece registrado, mas não autoriza sozinho a troca de senha. A pessoa precisa iniciar uma nova solicitação com dois métodos disponíveis. Solicitações expiradas ou sem os dois cookies originais também precisam de uma nova solicitação.
+
+## Iniciar uma nova solicitação
+
+Escolha dois métodos disponíveis quando a prova consumida não puder ser retomada, os cookies originais não coincidirem ou não houver ADMIN elegível para a aprovação independente. Um código de reserva já consumido não pode ser usado outra vez. Para substituir o progresso anterior neste navegador, é necessário confirmar explicitamente a nova solicitação.
 
 O pedido fica vinculado de forma imutável aos dois métodos escolhidos. Para mudar a seleção, é necessário iniciar outro pedido com consentimento explícito para substituir o progresso anterior neste navegador. Cookies, links, dispositivos lembrados e a troca posterior do e-mail não contam como método de recuperação.
 

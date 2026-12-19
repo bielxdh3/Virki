@@ -215,6 +215,12 @@ async function hasLivePendingRecoveryProof(
   });
 }
 
+async function hasEligibleRecoveryReviewer(tx: Prisma.TransactionClient, targetUserId: string): Promise<boolean> {
+  return (await tx.user.count({ where: {
+    role: "ADMIN", isActive: true, accountStatus: "ACTIVE", id: { not: targetUserId }
+  } })) > 0;
+}
+
 async function createMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
   locale: EmailLocale, now: RecoveryClock, clientAddress?: string, comment?: string,
@@ -265,7 +271,7 @@ async function createMultiMethodRecovery(
       if (factor?.status !== "ACTIVE" || !factor.confirmedAt || owner?.secondFactorMethod !== "TOTP") return null;
     }
     if (policy.proofs.includes("RECOVERY_CODE") && await tx.recoveryCode.count({ where: { userId: account.id, usedAt: null } }) < 1) return null;
-    if (policy.adminReview && await tx.user.count({ where: { role: "ADMIN", isActive: true, accountStatus: "ACTIVE", id: { not: account.id } } }) < 1) return null;
+    if (policy.adminReview && !await hasEligibleRecoveryReviewer(tx, account.id)) return null;
     // Limit repeated anonymous requests without letting a compromised former
     // mailbox monopolize the account. EMAIL alone is not an independent owner
     // proof: it cannot veto a new PASSKEY/TOTP or ADMIN-reviewed recovery.
@@ -280,7 +286,13 @@ async function createMultiMethodRecovery(
       OR: [
         { purpose: "INVITATION" },
         { purpose: "RECOVERY", recoveryProofs: { isEmpty: false } }
-      ]
+      ],
+      // A consumed single-code legacy request is not a valid two-method
+      // approval and must not block a new request that asks for two proofs.
+      NOT: {
+        purpose: "RECOVERY", recoveryRole: "USER",
+        recoveryProofs: { equals: ["RECOVERY_CODE"] }, recoveryAdminReview: false
+      }
     }, select: { id: true } });
     if (approved || await hasLivePendingRecoveryProof(
       tx, account.id, expectedRole, hashEmailAddress(currentOwner.emailNormalized ?? currentOwner.email),
@@ -654,6 +666,7 @@ async function transitionConsumedLegacyUserCode(
       id: row.recoveryCodeId, userId: row.userId, usedAt: row.recoveryCodeVerifiedAt
     }, select: { id: true } });
     if (!consumedCode) return null;
+    if (!await hasEligibleRecoveryReviewer(tx, row.userId)) return null;
     const changed = await tx.accountRecoveryRequest.updateMany({
       where: {
         id: requestId, userId: row.userId, status: row.status, recoveryRole: "USER",
