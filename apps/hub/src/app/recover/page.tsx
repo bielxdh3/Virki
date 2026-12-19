@@ -66,7 +66,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
     ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
     ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
     ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])]
-    .filter((method) => recoveryPolicyFromMethod(method, expectedRole) !== null);
+    .filter((method): method is RecoveryRequestMethod => recoveryPolicyFromMethod(method, expectedRole) !== null);
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
   const now = new Date();
   const candidate = params?.switch === "1" && params.requestId && candidateKey
