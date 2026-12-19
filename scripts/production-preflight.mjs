@@ -42,6 +42,11 @@ for name in .env .env.oidc .env.oidc-data .ghcr-read-token; do
   [[ -f "$file" && ! -L "$file" ]] || fail "PROTECTED_ENV_FILE_MISSING_OR_UNSAFE:$name"
   [[ "$(stat -c '%a' -- "$file")" == 600 && "$(stat -c '%u' -- "$file")" == "$(id -u)" ]] || fail "PROTECTED_ENV_METADATA_INVALID:$name"
 done
+google_env="$root/.env.google-oidc"
+if [[ -e "$google_env" || -L "$google_env" ]]; then
+  [[ -f "$google_env" && ! -L "$google_env" ]] || fail GOOGLE_OIDC_FILE_METADATA_INVALID
+  [[ "$(stat -c '%a' -- "$google_env")" == 600 && "$(stat -c '%u' -- "$google_env")" == "$(id -u)" ]] || fail GOOGLE_OIDC_FILE_METADATA_INVALID
+fi
 printf 'VIRKI_PROBE_ID=%s\\n' "$host"
 printf 'VIRKI_PROBE_WD=%s\\n' "$root"
 printf 'VIRKI_PROBE_PLATFORM=linux-native\\n'
@@ -170,6 +175,9 @@ function describeProbeFailure(result) {
     MARKER_CONTENT_INVALID: "production host marker does not match the host and root.",
   };
   if (Object.hasOwn(hostCheckMessages, hostCheck)) return hostCheckMessages[hostCheck];
+  if (hostCheck === "GOOGLE_OIDC_FILE_METADATA_INVALID") {
+    return "Remote production Google OIDC environment file has unsafe ownership or permissions.";
+  }
   for (const name of [".env", ".env.oidc", ".env.oidc-data", ".ghcr-read-token"]) {
     if (hostCheck === `PROTECTED_ENV_FILE_MISSING_OR_UNSAFE:${name}`) {
       return `protected production environment file ${name} is missing or is not a regular file.`;

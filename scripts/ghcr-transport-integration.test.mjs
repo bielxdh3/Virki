@@ -16,7 +16,7 @@ const end = source.indexOf("\ncompose_args() {", start);
 assert.ok(start >= 0 && end > start, "The test must exercise actual production image transport functions.");
 const functions = source.slice(start, end);
 const preactivationStart = source.indexOf('if [[ "$action" == deploy || "$action" == first-install || "$action" == first-install-recovery ]]; then');
-const preactivationEnd = source.indexOf("\nverify_revision", preactivationStart);
+const preactivationEnd = source.indexOf("\nverify_action_revision", preactivationStart);
 assert.ok(preactivationStart >= 0 && preactivationEnd > preactivationStart,
   "The test must exercise the actual first-install preactivation dispatch.");
 const preactivationDispatch = source.slice(preactivationStart, preactivationEnd);

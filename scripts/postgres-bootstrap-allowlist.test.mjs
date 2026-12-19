@@ -35,6 +35,21 @@ test("PostgreSQL bootstrap allowlist accepts every table introduced by committed
     "schema upgrades must not make bootstrap role reconciliation reject legitimate Virki tables");
 });
 
+test("Google federation retains Hub-only identities and issuer expiry-only cleanup access", () => {
+  const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
+  assert.match(bootstrap, /REVOKE UPDATE, DELETE ON TABLE public\."FederatedIdentity" FROM virki_hub/u);
+  assert.match(bootstrap, /GRANT SELECT, INSERT ON TABLE public\."FederatedIdentity" TO virki_hub/u);
+  for (const role of ["virki_hub", "virki_issuer"]) {
+    const grantAt = bootstrap.indexOf(`EXECUTE format('GRANT DELETE ON TABLE public.%I TO ${role}'`);
+    const loopAt = bootstrap.lastIndexOf("FOREACH table_name IN ARRAY ARRAY[", grantAt);
+    const listEnd = bootstrap.indexOf("] LOOP", loopAt);
+    assert.ok(grantAt >= 0 && loopAt >= 0 && listEnd > loopAt, `${role} cleanup table grant list must be explicit`);
+    assert.ok(bootstrap.slice(loopAt, listEnd).includes("'GoogleOidcAttempt'"), `${role} cleanup must include expired Google attempts`);
+  }
+  assert.match(bootstrap, /GRANT SELECT \("expiresAt"\), DELETE ON TABLE public\."GoogleOidcAttempt" TO virki_issuer/u);
+  assert.doesNotMatch(bootstrap, /GRANT SELECT ON TABLE public\."GoogleOidcAttempt" TO virki_issuer/u);
+});
+
 test("PostgreSQL role bootstrap never waits for an interactive password prompt", () => {
   const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
   const invocations = bootstrap.split(/\r?\n/u).filter((line) => /^\s*psql\b/u.test(line));

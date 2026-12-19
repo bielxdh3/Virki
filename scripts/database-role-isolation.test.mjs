@@ -13,12 +13,12 @@ const roleSetupPath = path.join(repositoryRoot, "infra", "postgres-init", "10-vi
 const e2eRoleSetupPath = path.join(repositoryRoot, "scripts", "e2e", "20-virki-e2e-runtime-test-role.sh");
 const postgresImage = "postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3";
 const runtimeDeleteTableNames = [
-  "AccountRecoveryRequest", "AdministrativeRecoveryCode", "DeviceChallenge", "LoginRateLimit",
+  "AccountRecoveryRequest", "AdministrativeRecoveryCode", "DeviceChallenge", "GoogleOidcAttempt", "LoginRateLimit",
   "OidcArtifact", "PasskeyChallenge", "ProjectConnection", "RecoveryCode", "RecoveryEmailRebind",
   "SecurityElevation", "Session", "TrustedDevice"
 ];
 const cleanupDeleteTableNames = [
-  "AccountRecoveryRequest", "DeviceChallenge", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
+  "AccountRecoveryRequest", "DeviceChallenge", "GoogleOidcAttempt", "LoginRateLimit", "OidcArtifact", "PasskeyChallenge",
   "RecoveryEmailRebind", "SecurityElevation", "Session", "TrustedDevice"
 ];
 const serviceRoleEnvArgs = [
@@ -471,6 +471,15 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND NOT has_table_privilege('virki_hub', 'public."User"', 'DELETE')
       AND NOT has_table_privilege('virki_hub', 'public."User"', 'TRUNCATE')
       AND has_table_privilege('virki_hub', 'public."Session"', 'DELETE')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'INSERT')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'UPDATE')
+      AND has_table_privilege('virki_hub', 'public."GoogleOidcAttempt"', 'DELETE')
+      AND has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'SELECT')
+      AND has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'INSERT')
+      AND NOT has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'UPDATE')
+      AND NOT has_table_privilege('virki_hub', 'public."FederatedIdentity"', 'DELETE')
+      AND has_type_privilege('virki_hub', 'public."GoogleOidcAttemptIntent"', 'USAGE')
       AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'UPDATE')
       AND NOT has_table_privilege('virki_hub', 'public."AuditLog"', 'DELETE')
       AND has_any_column_privilege('virki_hub', 'public."AuditLog"', 'INSERT')
@@ -490,6 +499,11 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'INSERT')
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'UPDATE')
       AND has_table_privilege('virki_issuer', 'public."OidcArtifact"', 'DELETE')
+      AND has_column_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'expiresAt', 'SELECT')
+      AND has_table_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'DELETE')
+      AND NOT has_column_privilege('virki_issuer', 'public."GoogleOidcAttempt"', 'stateHash', 'SELECT')
+      AND NOT has_table_privilege('virki_issuer', 'public."FederatedIdentity"', 'SELECT')
+      AND NOT has_table_privilege('virki_issuer', 'public."FederatedIdentity"', 'DELETE')
       AND NOT has_table_privilege('virki_issuer', 'public."Session"', 'DELETE')
       AND NOT has_table_privilege('virki_issuer', 'public."User"', 'TRUNCATE')
       AND NOT has_table_privilege('virki_issuer', 'public."AuditLog"', 'SELECT')
@@ -571,6 +585,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
     }
     runPsql(name, "virki_hub", hubPassword, `DELETE FROM public."Session" WHERE false;`, "verify Hub's required cleanup delete grant");
     runPsql(name, "virki_issuer", issuerPassword, `DELETE FROM public."OidcArtifact" WHERE false;`, "verify issuer's expiring OIDC artifact delete grant");
+    runPsql(name, "virki_issuer", issuerPassword, `DELETE FROM public."GoogleOidcAttempt" WHERE "expiresAt" <= CURRENT_TIMESTAMP AND false;`, "verify issuer's expired Google attempt cleanup grant");
     runPsql(name, "virki_session_cleanup", sessionCleanupPassword, `DELETE FROM public."Session" WHERE false; DELETE FROM public."LoginRateLimit" WHERE false;`, "verify session-cleanup's narrow delete grants");
 
     const publicConnect = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT NOT has_database_privilege('virki_connect_probe', current_database(), 'CONNECT') AND NOT has_table_privilege('virki_connect_probe', 'public."User"', 'TRUNCATE') AND NOT EXISTS (SELECT 1 FROM pg_database AS db_entry CROSS JOIN LATERAL aclexplode(COALESCE(db_entry.datacl, acldefault('d', db_entry.datdba))) AS privilege WHERE db_entry.datname = current_database() AND privilege.grantee = 0 AND privilege.privilege_type = 'CONNECT');`, "inspect public database connectivity");
@@ -631,7 +646,7 @@ async function verifyDatabaseRoles(kind, migrationRunner, testRunId) {
       assertMigrationLedgerReadDenied(name, role, role === "virki_runtime" ? runtimePassword : e2ePassword, "final migration ledger privilege check");
     }
 
-    const runtimePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND has_table_privilege('virki_runtime', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime', 'public."User"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."RecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."AdministrativeRecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."PasskeyChallenge"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."ProjectConnection"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."Session"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."LoginRateLimit"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."OidcArtifact"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."AuditLog"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailOutboxMessage"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailDeliveryAttempt"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRUNCATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'REFERENCES') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRIGGER') AND has_type_privilege('virki_runtime', 'public."UserRole"', 'USAGE') AND NOT has_function_privilege('virki_runtime', 'public.digest(text,text)', 'EXECUTE');`, "inspect runtime grants");
+    const runtimePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT has_database_privilege('virki_runtime', current_database(), 'CONNECT') AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_database_privilege('virki_runtime', current_database(), 'TEMPORARY') AND has_schema_privilege('virki_runtime', 'public', 'USAGE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND has_table_privilege('virki_runtime', 'public."User"', 'SELECT') AND has_table_privilege('virki_runtime', 'public."User"', 'INSERT') AND has_table_privilege('virki_runtime', 'public."User"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."RecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."AdministrativeRecoveryCode"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."PasskeyChallenge"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."ProjectConnection"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."Session"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."LoginRateLimit"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."OidcArtifact"', 'DELETE') AND has_table_privilege('virki_runtime', 'public."GoogleOidcAttempt"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."AuditLog"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailOutboxMessage"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."EmailDeliveryAttempt"', 'DELETE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRUNCATE') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'REFERENCES') AND NOT has_table_privilege('virki_runtime', 'public."User"', 'TRIGGER') AND has_type_privilege('virki_runtime', 'public."UserRole"', 'USAGE') AND NOT has_function_privilege('virki_runtime', 'public.digest(text,text)', 'EXECUTE');`, "inspect runtime grants");
     assert.equal(runtimePrivileges.trim(), "t", "Runtime must retain application deletion paths without User, audit, or mail-table deletion.");
     const runtimeDeleteTableNamesSql = runtimeDeleteTableNames.map((tableName) => `'${tableName}'`).join(", ");
     const runtimeDeletePrivileges = runPsql(name, "virki_bootstrap", bootstrapPassword, `SELECT

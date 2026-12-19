@@ -121,6 +121,14 @@ verify_linux_host() {
   [[ "$kernel" != *microsoft* && "$kernel" != *wsl* ]] || fail 'WSL is not an accepted production host.'
 }
 
+validate_optional_google_oidc_env_file() {
+  local file="$root/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && "$(stat -c '%a' -- "$file")" == 600 ]] || fail 'Remote production Google OIDC environment file has unsafe ownership or permissions.'
+    [[ "$(stat -c '%u' -- "$file")" == "$(id -u)" ]] || fail 'Remote production Google OIDC environment file owner does not match the SSH account.'
+  fi
+}
+
 verify_host() {
   verify_linux_host
   [[ -d "$root" && ! -L "$root" && "$(readlink -f -- "$root")" == "$root" ]] || fail 'Pre-provisioned production root does not match.'
@@ -142,6 +150,7 @@ verify_host() {
     [[ -f "$file" && ! -L "$file" && "$(stat -c '%a' -- "$file")" == 600 ]] || fail 'Remote production secret files are missing or have unsafe permissions.'
     [[ "$(stat -c '%u' -- "$file")" == "$(id -u)" ]] || fail 'Remote production secret file owner does not match the SSH account.'
   done
+  validate_optional_google_oidc_env_file
   if [[ -e "$current_link" || -L "$current_link" ]]; then
     [[ -L "$current_link" ]] || fail 'Production source path is not a managed release link.'
     local current_target
@@ -166,6 +175,32 @@ verify_cleanup_target() {
   grep -Fxq "path=$root" "$marker_path" || return 1
 }
 
+assert_optional_google_oidc_env_link() {
+  local source_dir=$1 file="$root/.env.google-oidc" source_file
+  source_file="$source_dir/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    [[ -f "$file" && ! -L "$file" && -L "$source_file" && "$(readlink -- "$source_file")" == "$file" ]] || fail 'Production source does not use the protected Hub Google OIDC environment file.'
+  else
+    if [[ -L "$source_file" ]]; then
+      [[ "$(readlink -- "$source_file")" == "$file" ]] || fail 'Production source has an unexpected Hub Google OIDC environment file.'
+    else
+      [[ ! -e "$source_file" ]] || fail 'Production source has an unexpected Hub Google OIDC environment file.'
+    fi
+  fi
+}
+
+reconcile_optional_google_oidc_env_link() {
+  local source_dir=$1 file="$root/.env.google-oidc" source_file
+  source_file="$source_dir/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    validate_optional_google_oidc_env_file
+    if [[ ! -e "$source_file" && ! -L "$source_file" ]]; then
+      ln -s "$file" "$source_file" || fail 'Production source could not link the protected Hub Google OIDC environment file.'
+    fi
+  fi
+  assert_optional_google_oidc_env_link "$source_dir"
+}
+
 acquire_state_lock() {
   if [[ -e "$lock_path" || -L "$lock_path" ]]; then
     [[ -f "$lock_path" && ! -L "$lock_path" && "$(stat -c '%a' -- "$lock_path")" == 600 && "$(stat -c '%u' -- "$lock_path")" == "$(id -u)" ]] || fail 'Production operation lock file is unsafe.'
@@ -176,6 +211,9 @@ acquire_state_lock() {
 }
 
 verify_revision() {
+  local action_context=${1:-}
+  [[ $# -le 1 && ( -z "$action_context" || "$action_context" == start || "$action_context" == restart || "$action_context" == stop ) ]] ||
+    fail 'Production revision verification mode is invalid.'
   [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected production revision is invalid.'
   [[ -f "$revision_path" && ! -L "$revision_path" && "$(cat -- "$revision_path")" == "$revision" ]] || fail 'Requested revision does not match the production source marker.'
   local release="$release_dir/$revision" archive_hash
@@ -195,6 +233,27 @@ verify_revision() {
   [[ -L "$source_dir/.env" && "$(readlink -- "$source_dir/.env")" == "$root/.env" ]] || fail 'Production source does not use the remote environment file.'
   [[ -L "$source_dir/.env.oidc" && "$(readlink -- "$source_dir/.env.oidc")" == "$root/.env.oidc" ]] || fail 'Production source does not use the remote OIDC environment file.'
   [[ -L "$source_dir/.env.oidc-data" && "$(readlink -- "$source_dir/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'Production source does not use the remote OIDC data-key file.'
+  local optional_google_oidc_source="$source_dir/.env.google-oidc"
+  if [[ ( "$action_context" == start || "$action_context" == restart || "$action_context" == stop ) &&
+    -f "$root/.env.google-oidc" && ! -L "$root/.env.google-oidc" &&
+    ! -e "$optional_google_oidc_source" && ! -L "$optional_google_oidc_source" ]]; then
+    : # Start/restart reconciles this link; stop leaves it absent after release identity is verified.
+  else
+    assert_optional_google_oidc_env_link "$source_dir"
+  fi
+}
+
+verify_action_revision() {
+  case "$action" in
+    start|restart)
+      verify_revision "$action"
+      reconcile_optional_google_oidc_env_link "$source_dir"
+      ;;
+    stop)
+      verify_revision "$action"
+      ;;
+    *) verify_revision ;;
+  esac
 }
 
 assert_active_source() {
@@ -384,7 +443,10 @@ verify_fresh_install_target() {
     fi
     fail 'First install refused because an unrelated release already exists.'
   done
-  [[ "$source_marker_present" == false ]] || verify_revision
+  if [[ "$source_marker_present" == true ]]; then
+    reconcile_optional_google_oidc_env_link "$release_dir/$revision"
+    verify_revision
+  fi
 
   local backup_entry
   backup_entry=$(find "$backup_dir" -mindepth 1 -maxdepth 1 -print -quit) || fail 'First install could not inspect the backup directory.'
@@ -443,14 +505,18 @@ verify_first_install_recovery_project() {
 }
 
 verify_first_install_recovery_release() {
-  local release_revision=$1 expected_hash=$2 release_marker
+  local release_revision=$1 expected_hash=$2 allow_missing_google_oidc_link=${3:-false} release_marker optional_google_oidc_file
   release_marker="$release_dir/$release_revision/.virki-release"
+  optional_google_oidc_file="$release_dir/$release_revision/.env.google-oidc"
   [[ -d "$release_dir/$release_revision" && ! -L "$release_dir/$release_revision" ]] || fail 'First-install recovery release is missing or unsafe.'
   [[ -f "$release_marker" && ! -L "$release_marker" && "$(stat -c '%a' -- "$release_marker")" == 600 && "$(stat -c '%u' -- "$release_marker")" == "$(id -u)" && "$(wc -l < "$release_marker")" -eq 2 ]] || fail 'First-install recovery release marker is missing or unsafe.'
   grep -Fxq "revision=$release_revision" "$release_marker" && grep -Fxq "archive_sha256=$expected_hash" "$release_marker" || fail 'First-install recovery release marker does not match its source state.'
   [[ -L "$release_dir/$release_revision/.env" && "$(readlink -- "$release_dir/$release_revision/.env")" == "$root/.env" ]] || fail 'First-install recovery release does not use the protected production environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc" && "$(readlink -- "$release_dir/$release_revision/.env.oidc")" == "$root/.env.oidc" ]] || fail 'First-install recovery release does not use the protected OIDC environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc-data" && "$(readlink -- "$release_dir/$release_revision/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'First-install recovery release does not use the protected OIDC data-key file.'
+  if [[ "$allow_missing_google_oidc_link" != true || -e "$optional_google_oidc_file" || -L "$optional_google_oidc_file" ]]; then
+    assert_optional_google_oidc_env_link "$release_dir/$release_revision"
+  fi
 }
 
 write_first_install_recovery_marker() {
@@ -513,10 +579,11 @@ verify_first_install_recovery_target() {
   [[ -f "$prior_release_marker" && ! -L "$prior_release_marker" ]] || fail 'First-install recovery predecessor release marker is missing or unsafe.'
   prior_hash=$(awk -F= '$1 == "archive_sha256" { print substr($0, index($0, "=") + 1) }' "$prior_release_marker")
   [[ "$prior_hash" =~ ^[0-9a-f]{64}$ ]] || fail 'First-install recovery predecessor archive marker is invalid.'
-  verify_first_install_recovery_release "$recovery_prior_revision" "$prior_hash"
+  verify_first_install_recovery_release "$recovery_prior_revision" "$prior_hash" true
   [[ "$source_revision" != "$recovery_prior_revision" || "$state_hash" == "$prior_hash" ]] || fail 'First-install recovery predecessor source and release markers differ.'
   if [[ -d "$release_dir/$revision" || -L "$release_dir/$revision" ]]; then
-    verify_first_install_recovery_release "$revision" "$recovery_archive_hash"
+    verify_first_install_recovery_release "$revision" "$recovery_archive_hash" true
+    reconcile_optional_google_oidc_env_link "$release_dir/$revision"
     accepted_release_present=true
   fi
   [[ "$source_revision" != "$revision" || "$accepted_release_present" == true ]] || fail 'First-install recovery accepted release is missing.'
@@ -547,7 +614,7 @@ verify_first_install_recovery_target() {
   for path in "$root"/.[!.]*; do
     [[ -e "$path" || -L "$path" ]] || continue
     case "${path##*/}" in
-      .env|.env.oidc|.env.oidc-data|.ghcr-read-token|.virki-production-host|.virki-deploy-revision|.virki-source-state|.virki-migration-verification|.virki-first-install-recovery|.virki-operations.lock|.deploy-tmp) ;;
+      .env|.env.oidc|.env.oidc-data|.env.google-oidc|.ghcr-read-token|.virki-production-host|.virki-deploy-revision|.virki-source-state|.virki-migration-verification|.virki-first-install-recovery|.virki-operations.lock|.deploy-tmp) ;;
       .env.pre-external-reuse.*)
         [[ -f "$path" && ! -L "$path" && "$(stat -c '%a' -- "$path")" == 600 && "$(stat -c '%u' -- "$path")" == "$(id -u)" ]] || fail 'First-install recovery found an unsafe protected backup file.'
         ;;
@@ -605,7 +672,7 @@ verify_first_install_role_contract() {
   sql="SELECT CASE WHEN count(*) = 3 AND bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls AND NOT rolinherit) THEN 'valid' ELSE 'invalid' END FROM pg_roles WHERE rolname IN ('virki_runtime', 'virki_migrator', 'virki_audit_maintenance')"
   role_attributes=$(if [[ -n "$container" ]]; then clone_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$role_attributes" == valid ]] || fail 'Fresh Virki database role attributes do not match the least-privilege contract.'
-  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"User\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"RecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"AdministrativeRecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"PasskeyChallenge\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"ProjectConnection\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"Session\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"LoginRateLimit\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"OidcArtifact\"', 'DELETE') AND NOT EXISTS (SELECT 1 FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p', 'v', 'm', 'f') AND relation.relname NOT IN ('AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice') AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')) AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
+  sql="SELECT CASE WHEN has_table_privilege('virki_runtime', 'public.\"User\"', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"User\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"RecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"AdministrativeRecoveryCode\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"PasskeyChallenge\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"ProjectConnection\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"Session\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"LoginRateLimit\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"OidcArtifact\"', 'DELETE') AND has_table_privilege('virki_runtime', 'public.\"GoogleOidcAttempt\"', 'DELETE') AND NOT EXISTS (SELECT 1 FROM pg_class AS relation JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace WHERE namespace.nspname = 'public' AND relation.relkind IN ('r', 'p', 'v', 'm', 'f') AND relation.relname NOT IN ('AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'GoogleOidcAttempt', 'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection', 'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice') AND has_table_privilege('virki_runtime', relation.oid, 'DELETE')) AND NOT has_database_privilege('virki_runtime', current_database(), 'CREATE') AND NOT has_schema_privilege('virki_runtime', 'public', 'CREATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'DELETE') AND (SELECT pg_get_userbyid(relowner) = 'virki_migrator' FROM pg_class WHERE oid = 'public.\"User\"'::regclass) AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'public.\"AuditLog\"', 'TRUNCATE') AND has_schema_privilege('virki_audit_maintenance', 'virki_security', 'USAGE') AND NOT has_schema_privilege('virki_audit_maintenance', 'virki_security', 'CREATE') AND has_function_privilege('virki_audit_maintenance', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT has_function_privilege('virki_runtime', 'virki_security.delete_expired_audit_logs()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.delete_expired_audit_logs()', 'EXECUTE')) AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'DELETE') AND NOT has_table_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'TRUNCATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'SELECT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'INSERT') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'UPDATE') AND NOT has_any_column_privilege('virki_audit_maintenance', 'virki_security.audit_retention_policy', 'REFERENCES') AND (SELECT pg_get_userbyid(namespace.nspowner) = 'virki_migrator' FROM pg_namespace AS namespace WHERE namespace.nspname = 'virki_security') AND (SELECT pg_get_userbyid(policy.relowner) = 'virki_migrator' FROM pg_class AS policy WHERE policy.oid = 'virki_security.audit_retention_policy'::regclass) AND (SELECT retention_days = $audit_retention_days FROM virki_security.audit_retention_policy WHERE singleton = true) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] AND pg_get_function_result(routine.oid) = 'TABLE(deleted_count bigint, retention_days integer)' FROM pg_proc AS routine WHERE routine.oid = 'virki_security.delete_expired_audit_logs()'::regprocedure) THEN 'valid' ELSE 'invalid' END"
   privileges=$(if [[ -n "$container" ]]; then clone_migration_query "$container" "$sql"; else database_query "$sql"; fi)
   [[ "$privileges" == valid ]] || fail 'Fresh Virki database grants do not match the least-privilege contract.'
   sql="SELECT CASE WHEN has_column_privilege('virki_runtime', 'public.\"AuditLog\"', 'createdAt', 'INSERT') AND NOT has_table_privilege('virki_runtime', 'public.\"AuditLog\"', 'INSERT') AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.\"AuditLog\"'::regclass AND tgname = 'virki_audit_log_created_at_guard' AND NOT tgisinternal AND tgenabled = 'O' AND tgfoid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND (SELECT pg_get_userbyid(routine.proowner) = 'virki_migrator' AND NOT routine.prosecdef AND routine.proconfig = ARRAY['search_path=pg_catalog'] FROM pg_proc AS routine WHERE routine.oid = 'virki_security.enforce_audit_log_timestamp()'::regprocedure) AND NOT has_function_privilege('virki_runtime', 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE') AND NOT EXISTS (SELECT 1 FROM pg_roles AS runtime_test WHERE runtime_test.rolname = 'virki_runtime_test' AND has_function_privilege(runtime_test.oid, 'virki_security.enforce_audit_log_timestamp()', 'EXECUTE')) THEN 'valid' ELSE 'invalid' END"
@@ -2098,6 +2165,7 @@ assert_first_admin_rescue_prepared_image() {
      -L "$source_dir/.env.oidc" && "$(readlink -- "$source_dir/.env.oidc")" == "$root/.env.oidc" &&
      -L "$source_dir/.env.oidc-data" && "$(readlink -- "$source_dir/.env.oidc-data")" == "$root/.env.oidc-data" ]] ||
      fail 'Approved first ADMIN rescue source is not bound to protected remote environment.'
+  assert_optional_google_oidc_env_link "$source_dir"
   cmp -- "$source_dir/$migration_schema" "$release_dir/$first_admin_rescue_predecessor/$migration_schema" >/dev/null ||
     fail 'First ADMIN rescue forbids Prisma schema changes.'
   diff --brief --recursive -- "$source_dir/$migration_directory" "$release_dir/$first_admin_rescue_predecessor/$migration_directory" >/dev/null ||
@@ -2754,7 +2822,7 @@ install_source() {
     mkdir -m 700 -- "$stage"
     tar --extract --file "$archive" --directory "$stage" --no-same-owner --no-same-permissions
     [[ -f "$stage/scripts/production-server.sh" && -f "$stage/infra/docker-compose.prod.yml" && -f "$stage/infra/docker-compose.cloudflare.yml" ]] || fail 'Source archive is incomplete.'
-    for reserved in .env .env.oidc .env.oidc-data backups releases current .virki-release .virki-production-host; do
+    for reserved in .env .env.oidc .env.oidc-data .env.google-oidc backups releases current .virki-release .virki-production-host; do
       [[ ! -e "$stage/$reserved" && ! -L "$stage/$reserved" ]] || fail 'Source archive contains a reserved production path.'
     done
     [[ -z "$(find "$stage" -type l -print -quit)" ]] || fail 'Source archive contains a symbolic link.'
@@ -2768,6 +2836,7 @@ install_source() {
     chmod 600 -- "$stage/.virki-release"
     mv -- "$stage" "$release"
   fi
+  reconcile_optional_google_oidc_env_link "$release"
   local role_script="$release/infra/postgres-init/10-virki-database-roles.sh"
   [[ -f "$role_script" && ! -L "$role_script" ]] || fail 'PostgreSQL role initializer is missing or unsafe.'
   chmod 644 -- "$role_script"
@@ -2971,7 +3040,7 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
   load_production_images
   install_source
 fi
-verify_revision
+verify_action_revision
 
 if [[ "$action" == deploy || "$action" == backup-verify || "$action" == backup-verify-prepared || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
   assert_backup_encryption_ready

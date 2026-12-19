@@ -13,6 +13,8 @@ const PUBLIC_ROUTES = new Set([
   "/login/verify",
   "/api/login/factor",
   "/api/login/verify",
+  "/api/login/google/start",
+  "/api/login/google/callback",
   "/api/passkeys",
   "/api/logout",
   "/api/health",
@@ -23,6 +25,7 @@ const PUBLIC_ROUTES = new Set([
   "/recover/email-change/cancel",
   "/recover/email-change/complete"
 ]);
+const USER_ONLY_GOOGLE_ROUTES = new Set(["/api/login/google/start", "/api/login/google/callback"]);
 const OIDC_ROOT_ROUTES = new Set([
   "/auth",
   "/token",
@@ -117,7 +120,7 @@ export async function evaluateProxyRequest(request: NextRequest, env: Readonly<R
     const proof = createHubRenderProof(sessionToken, env as NodeJS.ProcessEnv);
     if (proof) forwardedHeaders.set(HUB_RENDER_PROVENANCE_HEADER, proof);
   }
-  if (/^\/(?:|login(?:\/verify)?|api\/(?:passkeys|login(?:\/(?:verify|factor))?|logout)|admin(?:\/(?:accounts|access|security|audit|connections))?|account\/security|recover(?:\/open)?)$/u.test(pathname)) forwardedHeaders.set("x-virki-audit-route", pathname);
+  if (/^\/(?:|login(?:\/verify)?|api\/(?:passkeys|login(?:\/(?:verify|factor|google\/(?:start|callback)))?|logout|account\/security\/google\/start)|admin(?:\/(?:accounts|access|security|audit|connections))?|account\/security|recover(?:\/open)?)$/u.test(pathname)) forwardedHeaders.set("x-virki-audit-route", pathname);
   forwardedHeaders.set("x-virki-audit-method", request.method);
   forwardedHeaders.set("x-nonce", nonce);
   forwardedHeaders.set("Content-Security-Policy", csp);
@@ -206,6 +209,7 @@ function loginUrl(request: NextRequest, surface: "hub" | "portal" | "local", env
 }
 
 function isPublicPath(pathname: string, surface: "hub" | "portal" | "local"): boolean {
+  if (surface === "hub" && USER_ONLY_GOOGLE_ROUTES.has(pathname)) return false;
   if (
     PUBLIC_ROUTES.has(pathname) ||
     pathname.startsWith("/_next/") ||
