@@ -1138,6 +1138,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     expect(elevationCode).toMatch(/^\d{6}$/u);
     await form.locator('input[name="emailCode"]').fill(elevationCode!);
     await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await expect(workspace.getByRole("button", { name: "Aprovar recuperação (0)", exact: true }),
+      "wait for the client-side Server Action and refreshed recovery queue before checking persisted approval")
+      .toBeVisible();
     expect(await form.getByRole("alert").count(),
       "the verified ADMIN pair must complete the selected recovery review without an error").toBe(0);
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {

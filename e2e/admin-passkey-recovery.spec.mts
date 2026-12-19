@@ -369,7 +369,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(confirmApproval, "ADMIN recovery must not expose a one-click approval").toBeDisabled();
     await reviewForm.locator('select[name="requestId"]').selectOption(requestId);
     await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Senha de administrador/u }).click();
-    await reviewForm.getByLabel("Senha de administrador", { exact: true }).fill(reviewer.administrativePassword);
+    await expect(reviewForm.getByLabel("Senha de administrador", { exact: true }),
+      "a single factor must not expose its credential field").toHaveCount(0);
     await expect(confirmApproval, "one recovery-review factor cannot approve the request").toBeDisabled();
     const pendingBeforeApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
@@ -394,6 +395,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
 
     await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Código por e-mail/u }).click();
     await expect(confirmApproval, "recovery approval requires two different proof methods").toBeEnabled();
+    await expect(reviewForm.getByLabel("Senha de administrador", { exact: true }),
+      "the password field appears only after a distinct second factor is selected").toBeVisible();
+    await reviewForm.getByLabel("Senha de administrador", { exact: true }).fill(reviewer.administrativePassword);
     const emailChallengePost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
