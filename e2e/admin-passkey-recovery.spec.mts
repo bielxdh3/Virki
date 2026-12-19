@@ -143,7 +143,7 @@ async function installVirtualAuthenticator(context: BrowserContext, page: Page,
 async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owner) {
   await page.goto(`${hub}/admin/security`);
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
+  const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
   await expect(manager).toBeVisible();
   const optionsResponse = () => page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/passkeys" &&
@@ -172,7 +172,7 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   // otherwise App Router can preserve stale client state across the action.
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
+  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
   const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(renewed).toBeVisible();
   await expect(renewedAdd).toBeDisabled();
@@ -348,8 +348,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     assertRecoveryCookies(await target.context.cookies(hub), requestId);
     assertRecoveryCookies(await synthetic.context.cookies(hub), unknownId);
     await expect(synthetic.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo", exact: true })).toBeVisible();
-    await expect(synthetic.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar com passkey" })).toBeVisible();
-    await expect(target.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar com passkey" })).toBeVisible();
+    await expect(synthetic.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar chave de acesso" })).toBeVisible();
+    await expect(target.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar chave de acesso" })).toBeVisible();
     expect(await publicRecoveryView(synthetic.page),
       "unknown ADMIN and enrolled ADMIN must have the same visible recovery page and actionable controls before proof")
       .toEqual(await publicRecoveryView(target.page));
@@ -365,7 +365,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "an unverified PASSKEY_ADMIN request must not reach the independent reviewer's approvable queue").toHaveCount(0);
 
     const factor = target.page.locator('[aria-label="Chave de acesso"]');
-    await factor.getByRole("button", { name: "Confirmar com passkey" }).click();
+    await factor.getByRole("button", { name: "Confirmar chave de acesso" }).click();
     await expect(factor.getByRole("status")).toContainText("Confirmada.");
     expect((await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } })).recoveryPasskeyVerifiedAt).not.toBeNull();
     await expect(target.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
@@ -872,7 +872,7 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
       reviewedByUserId: null, bootstrapSessionId: null });
     expect(await current.page.evaluate(() => window.isSecureContext), "Hub WebAuthn requires a secure browser context").toBe(true);
     const proofButton = current.page.locator('[aria-label="Chave de acesso"]')
-      .getByRole("button", { name: "Confirmar com passkey", exact: true });
+      .getByRole("button", { name: "Confirmar chave de acesso", exact: true });
     await expect(proofButton).toBeEnabled();
     // Let Chromium sign with the still-active resident credential. Intercept
     // the genuine Next assertion-finish POST only AFTER the browser has signed,

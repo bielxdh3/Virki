@@ -425,7 +425,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
           if (response.request().method() === "POST" && new URL(response.url()).pathname === "/recover" &&
               response.request().headers()["next-action"]) actionCalls.push(response.url());
         });
-        await page.getByRole("button", { name: "Confirmar com passkey" }).click();
+        await page.getByRole("button", { name: "Confirmar chave de acesso" }).click();
         await expect(page.locator('[aria-label="Chave de acesso"]')).toContainText("Confirmada.", { timeout: 25_000 });
         expect(actionCalls.length, "start and finish passkey Server Actions must execute").toBeGreaterThanOrEqual(2);
         const partial = await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } });
@@ -1064,7 +1064,7 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       }
     });
     const passkeyStage = recoveryPage.locator('[aria-label="Chave de acesso"]');
-    const passkeyButton = passkeyStage.getByRole("button", { name: "Confirmar com passkey" });
+    const passkeyButton = passkeyStage.getByRole("button", { name: "Confirmar chave de acesso" });
     // SSR must not expose a clickable button before the React WebAuthn handler
     // hydrates. The client enables it only when the handler is installed.
     await expect(passkeyButton).toBeEnabled();

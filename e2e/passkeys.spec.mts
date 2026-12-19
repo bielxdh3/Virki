@@ -45,7 +45,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
     } });
     try {
       await page.goto(`${url}/account/security`);
-      await expect(page.getByRole("heading", { name: /Passkeys/ })).toBeVisible();
+      await expect(page.getByRole("heading", { name: /Chaves de acesso/ })).toBeVisible();
       await page.getByLabel("Senha atual para autorizar alterações").fill(fixture.user.password);
       await page.getByLabel("Nome da passkey").fill("Chave virtual E2E");
       await page.getByRole("button", { name: "Adicionar passkey" }).click();
