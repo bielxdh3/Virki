@@ -1,12 +1,13 @@
 import type { Prisma } from "@virki/database";
 
 type CleanupTransaction = Pick<Prisma.TransactionClient,
-  "passkeyChallenge" | "deviceChallenge" | "accountRecoveryRequest" | "recoveryEmailRebind" | "trustedDevice" | "securityElevation"
+  "passkeyChallenge" | "deviceChallenge" | "googleOidcAttempt" | "accountRecoveryRequest" | "recoveryEmailRebind" | "trustedDevice" | "securityElevation"
 >;
 
 export type ExpiredAuthenticationRecordCounts = {
   passkeyChallenges: number;
   deviceChallenges: number;
+  googleOidcAttempts: number;
   accountRecoveryRequests: number;
   recoveryEmailRebinds: number;
   trustedDevices: number;
@@ -29,9 +30,10 @@ export async function deleteExpiredAuthenticationRecords(
   now: Date
 ): Promise<ExpiredAuthenticationRecordCounts> {
   await expireActiveSecurityElevations(transaction, now);
-  const [passkeyChallenges, deviceChallenges, accountRecoveryRequests, recoveryEmailRebinds, trustedDevices, securityElevations] = await Promise.all([
+  const [passkeyChallenges, deviceChallenges, googleOidcAttempts, accountRecoveryRequests, recoveryEmailRebinds, trustedDevices, securityElevations] = await Promise.all([
     transaction.passkeyChallenge.deleteMany({ where: { expiresAt: { lte: now } } }),
     transaction.deviceChallenge.deleteMany({ where: { expiresAt: { lte: now } } }),
+    transaction.googleOidcAttempt.deleteMany({ where: { expiresAt: { lte: now } } }),
     transaction.accountRecoveryRequest.deleteMany({ where: { expiresAt: { lte: now } } }),
     transaction.recoveryEmailRebind.deleteMany({ where: { expiresAt: { lte: now } } }),
     transaction.trustedDevice.deleteMany({ where: { rememberedUntil: { lte: now } } }),
@@ -40,6 +42,7 @@ export async function deleteExpiredAuthenticationRecords(
   return {
     passkeyChallenges: passkeyChallenges.count,
     deviceChallenges: deviceChallenges.count,
+    googleOidcAttempts: googleOidcAttempts.count,
     accountRecoveryRequests: accountRecoveryRequests.count,
     recoveryEmailRebinds: recoveryEmailRebinds.count,
     trustedDevices: trustedDevices.count,

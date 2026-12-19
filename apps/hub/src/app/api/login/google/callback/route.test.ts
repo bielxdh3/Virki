@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
+import { after, test } from "node:test";
+import { prisma } from "@virki/database";
+import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
+import { DEVICE_COOKIE_NAME, hashDeviceToken } from "@virki/auth/security";
+import { GET } from "./route";
+
+after(async () => {
+  await prisma.$disconnect();
+});
+
+test("Google provider cancellation consumes state and a replay cannot restart it", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalTransaction = prisma.$transaction;
+  const originalAuditCreate = prisma.auditLog.create;
+  const material = createGoogleOidcAttemptMaterial();
+  const now = new Date();
+  const attempt: {
+    id: string;
+    stateHash: string;
+    nonceHash: string;
+    codeVerifierHash: string;
+    intent: string;
+    userId: string | null;
+    sessionId: string | null;
+    returnTo: string;
+    reauth: boolean;
+    expiresAt: Date;
+    consumedAt: Date | null;
+    createdAt: Date;
+  } = {
+    id: "google-cancel-attempt",
+    stateHash: hashAttempt("state", material.state),
+    nonceHash: hashAttempt("nonce", material.nonce),
+    codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+    intent: "LOGIN", userId: null, sessionId: null, returnTo: "/workspace/goal?tab=review", reauth: true,
+    expiresAt: new Date(now.getTime() + 60_000), consumedAt: null, createdAt: now
+  };
+  let consumeCount = 0;
+  let auditCreateCount = 0;
+  prisma.$transaction = (async (operation: unknown) => {
+    const transaction = {
+      googleOidcAttempt: {
+        findUnique: async ({ where }: { where: { stateHash: string } }) => where.stateHash === attempt.stateHash ? { ...attempt } : null,
+        updateMany: async ({ where, data }: { where: { id: string; stateHash: string; consumedAt: null }; data: { consumedAt: Date } }) => {
+          if (where.id !== attempt.id || where.stateHash !== attempt.stateHash || attempt.consumedAt) return { count: 0 };
+          attempt.consumedAt = data.consumedAt;
+          consumeCount += 1;
+          return { count: 1 };
+        }
+      }
+    };
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  prisma.auditLog.create = (async () => { auditCreateCount += 1; return {}; }) as unknown as typeof originalAuditCreate;
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test"
+    });
+    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
+    const callback = new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
+      headers: { host: "portal.example.test", cookie }
+    });
+    const cancelled = await GET(callback);
+    assert.equal(cancelled.status, 303);
+    assert.ok(attempt.consumedAt && attempt.consumedAt <= attempt.expiresAt);
+    assert.equal(consumeCount, 1);
+    assert.equal(auditCreateCount, 1, "the failure audit must use the test stub");
+    const loginUrl = new URL(cancelled.headers.get("location")!);
+    assert.equal(loginUrl.searchParams.get("error"), "google-login");
+    assert.equal(loginUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+    assert.equal(loginUrl.searchParams.get("reauth"), "1", "an active session must stay in the requested reauthentication flow");
+    assert.match(cancelled.headers.get("set-cookie") ?? "", /Max-Age=0/u);
+
+    const replay = await GET(callback);
+    assert.equal(replay.status, 303);
+    assert.equal(new URL(replay.headers.get("location")!).searchParams.get("error"), "google-login");
+    assert.equal(consumeCount, 1, "replay cannot consume or restart the already used attempt");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.auditLog.create = originalAuditCreate;
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("Google callback from an older attempt preserves the current attempt cookie", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalTransaction = prisma.$transaction;
+  const originalAuditCreate = prisma.auditLog.create;
+  const material = createGoogleOidcAttemptMaterial();
+  const staleMaterial = createGoogleOidcAttemptMaterial();
+  const now = new Date();
+  const attempt = {
+    id: "google-current-attempt",
+    stateHash: hashAttempt("state", material.state),
+    nonceHash: hashAttempt("nonce", material.nonce),
+    codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+    intent: "LOGIN",
+    userId: null,
+    sessionId: null,
+    returnTo: "/workspace/goal?tab=review",
+    reauth: true,
+    expiresAt: new Date(now.getTime() + 60_000),
+    consumedAt: null as Date | null,
+    createdAt: now
+  };
+  let consumeCount = 0;
+  let auditCreateCount = 0;
+  prisma.$transaction = (async (operation: unknown) => {
+    const transaction = {
+      googleOidcAttempt: {
+        findUnique: async ({ where }: { where: { stateHash: string } }) => where.stateHash === attempt.stateHash ? { ...attempt } : null,
+        updateMany: async ({ where, data }: { where: { id: string; stateHash: string; consumedAt: null }; data: { consumedAt: Date } }) => {
+          if (where.id !== attempt.id || where.stateHash !== attempt.stateHash || attempt.consumedAt) return { count: 0 };
+          attempt.consumedAt = data.consumedAt;
+          consumeCount += 1;
+          return { count: 1 };
+        }
+      }
+    };
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  prisma.auditLog.create = (async () => { auditCreateCount += 1; return {}; }) as unknown as typeof originalAuditCreate;
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test"
+    });
+    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
+    const staleCallback = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${staleMaterial.state}&error=access_denied`, {
+      headers: { host: "portal.example.test", cookie }
+    }));
+    assert.equal(staleCallback.status, 303);
+    assert.equal(new URL(staleCallback.headers.get("location")!).searchParams.get("error"), "google-login");
+    assert.equal(staleCallback.headers.get("set-cookie"), null, "an older callback must not expire the current attempt cookie");
+    assert.equal(attempt.consumedAt, null);
+    assert.equal(consumeCount, 0);
+    assert.equal(auditCreateCount, 0, "an unmatched state must not be audited as a consumed attempt");
+
+    const currentCallback = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
+      headers: { host: "portal.example.test", cookie }
+    }));
+    assert.equal(currentCallback.status, 303);
+    const consumedAt = attempt.consumedAt as Date | null;
+    assert.ok(consumedAt && consumedAt <= attempt.expiresAt);
+    assert.equal(consumeCount, 1);
+    assert.equal(auditCreateCount, 1);
+    assert.match(currentCallback.headers.get("set-cookie") ?? "", /Max-Age=0/u);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.auditLog.create = originalAuditCreate;
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("successive Google logins reuse the browser device identity and still require fresh TOTP proof", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET", "VIRKI_OIDC_ADAPTER_KEY", "VIRKI_TOTP_ENCRYPTION_KEY"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalFetch = globalThis.fetch;
+  const originalTransaction = prisma.$transaction;
+  const originalAuditCreate = prisma.auditLog.create;
+  const originalFederatedIdentityFind = prisma.federatedIdentity.findUnique;
+  const userId = "google-login-device-user";
+  const deviceToken = "d".repeat(43);
+  const deviceIdHash = hashDeviceToken(deviceToken);
+  const materials = [createGoogleOidcAttemptMaterial(), createGoogleOidcAttemptMaterial()];
+  const now = new Date();
+  const attempts = new Map(materials.map((material, index) => {
+    const attempt = {
+      id: `google-device-login-attempt-${index}`,
+      stateHash: hashAttempt("state", material.state),
+      nonceHash: hashAttempt("nonce", material.nonce),
+      codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+      intent: "LOGIN",
+      userId: null,
+      sessionId: null,
+      returnTo: "/workspace/goal?tab=review",
+      reauth: true,
+      expiresAt: new Date(now.getTime() + 60_000),
+      consumedAt: null as Date | null,
+      createdAt: now
+    };
+    return [hashAttempt("state", material.state), attempt] as const;
+  }));
+  const materialsByCode = new Map([["first-google-code", materials[0]], ["second-google-code", materials[1]]]);
+  const createdChallenges: Array<Record<string, unknown>> = [];
+  const providerRequests: string[] = [];
+  let accountLookups = 0;
+  let federatedIdentityLookups = 0;
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const publicJwk = publicKey.export({ format: "jwk" });
+  const clientId = "virki-google-test-client";
+  const signIdToken = (nonce: string) => {
+    const issuedAt = Math.floor(Date.now() / 1_000);
+    const encodedHeader = Buffer.from(JSON.stringify({ alg: "RS256", kid: "virki-google-test-key", typ: "JWT" })).toString("base64url");
+    const encodedPayload = Buffer.from(JSON.stringify({
+      iss: "https://accounts.google.com",
+      aud: clientId,
+      exp: issuedAt + 300,
+      iat: issuedAt,
+      sub: "stable-google-subject",
+      nonce
+    })).toString("base64url");
+    const signingInput = `${encodedHeader}.${encodedPayload}`;
+    const signature = createSign("RSA-SHA256").update(signingInput).sign(privateKey).toString("base64url");
+    return `${signingInput}.${signature}`;
+  };
+  const jsonResponse = (value: unknown) => new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { "content-type": "application/json", "cache-control": "max-age=1" }
+  });
+  const transaction = {
+    googleOidcAttempt: {
+      findUnique: async ({ where }: { where: { stateHash: string } }) => {
+        const attempt = attempts.get(where.stateHash);
+        return attempt ? { ...attempt } : null;
+      },
+      updateMany: async ({ where, data }: { where: { id: string; stateHash: string }; data: { consumedAt: Date } }) => {
+        const attempt = attempts.get(where.stateHash);
+        if (!attempt || attempt.id !== where.id || attempt.consumedAt) return { count: 0 };
+        attempt.consumedAt = data.consumedAt;
+        return { count: 1 };
+      }
+    },
+    user: {
+      findUnique: async () => {
+        accountLookups += 1;
+        return {
+          id: userId,
+          email: "google-user@example.test",
+          emailNormalized: "google-user@example.test",
+          emailVerifiedAt: now,
+          displayName: "Google Test User",
+          role: "USER",
+          isActive: true,
+          accountStatus: "ACTIVE",
+          secondFactorMethod: "TOTP",
+          totpFactor: { status: "ACTIVE" }
+        };
+      }
+    },
+    $queryRaw: async () => [{ id: userId }],
+    trustedDevice: {
+      updateMany: async () => ({ count: 0 }),
+      findUnique: async ({ where }: { where: { userId_deviceIdHash: { deviceIdHash: string } } }) =>
+        where.userId_deviceIdHash.deviceIdHash === deviceIdHash
+          ? { status: "TRUSTED", revokedAt: null, rememberedUntil: new Date(Date.now() + 60_000), strongVerifiedAt: new Date(Date.now() - 1_000) }
+          : null
+    },
+    deviceChallenge: {
+      findFirst: async () => null,
+      updateMany: async () => ({ count: 1 }),
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        createdChallenges.push(data);
+        return { id: `google-device-challenge-${createdChallenges.length}` };
+      }
+    },
+    loginRateLimit: {
+      findUnique: async () => null,
+      create: async () => ({}),
+      update: async () => ({})
+    }
+  };
+  prisma.$transaction = (async (operation: unknown) => {
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return (operation as (value: never) => Promise<unknown>)(transaction as never);
+  }) as typeof originalTransaction;
+  prisma.auditLog.create = (async () => ({ id: "google-login-audit" })) as unknown as typeof originalAuditCreate;
+  prisma.federatedIdentity.findUnique = (async () => {
+    federatedIdentityLookups += 1;
+    return { userId, user: { role: "USER", isActive: true, accountStatus: "ACTIVE" } };
+  }) as unknown as typeof originalFederatedIdentityFind;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const requestUrl = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    providerRequests.push(requestUrl.href);
+    if (requestUrl.href === "https://accounts.google.com/.well-known/openid-configuration") {
+      return jsonResponse({
+        issuer: "https://accounts.google.com",
+        authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+        token_endpoint: "https://oauth2.googleapis.com/token",
+        jwks_uri: "https://www.googleapis.com/oauth2/v3/certs",
+        response_types_supported: ["code"],
+        subject_types_supported: ["public"],
+        scopes_supported: ["openid"],
+        code_challenge_methods_supported: ["S256"],
+        id_token_signing_alg_values_supported: ["RS256"],
+        token_endpoint_auth_methods_supported: ["client_secret_post"]
+      });
+    }
+    if (requestUrl.href === "https://oauth2.googleapis.com/token") {
+      const code = new URLSearchParams(String(init?.body ?? "")).get("code") ?? "";
+      const material = materialsByCode.get(code);
+      if (!material) throw new Error("Unexpected Google authorization code in test.");
+      return jsonResponse({ id_token: signIdToken(material.nonce) });
+    }
+    if (requestUrl.href === "https://www.googleapis.com/oauth2/v3/certs") {
+      return jsonResponse({ keys: [{ ...publicJwk, kid: "virki-google-test-key", alg: "RS256", use: "sig" }] });
+    }
+    throw new Error("Unexpected Google OIDC test endpoint.");
+  }) as typeof globalThis.fetch;
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test",
+      VIRKI_GOOGLE_OIDC_CLIENT_ID: clientId,
+      VIRKI_GOOGLE_OIDC_CLIENT_SECRET: "test-only-secret",
+      VIRKI_OIDC_ADAPTER_KEY: "ab".repeat(32),
+      VIRKI_TOTP_ENCRYPTION_KEY: "cd".repeat(32)
+    });
+    for (const [index, material] of materials.entries()) {
+      const code = index === 0 ? "first-google-code" : "second-google-code";
+      const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; ${DEVICE_COOKIE_NAME}=${deviceToken}`;
+      const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&code=${code}`, {
+        headers: { host: "portal.example.test", cookie }
+      }));
+      assert.equal(response.status, 303);
+      const verifyUrl = new URL(response.headers.get("location")!);
+      assert.equal(verifyUrl.pathname, "/login/verify",
+        `Google callback did not reach fresh proof: ${JSON.stringify({ providerRequests, accountLookups, federatedIdentityLookups, createdChallenges: createdChallenges.length })}`);
+      assert.equal(verifyUrl.searchParams.get("factor"), "totp", "each federated login must keep the required TOTP step");
+      assert.equal(verifyUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+      assert.equal(verifyUrl.searchParams.get("reauth"), "1");
+      assert.equal(response.cookies.get(DEVICE_COOKIE_NAME)?.value, deviceToken,
+        "a successful Google callback must keep the existing browser device identity");
+    }
+    assert.equal(createdChallenges.length, 2, "successive Google logins each create a fresh proof ceremony");
+    assert.deepEqual([...new Set(createdChallenges.map((challenge) => challenge.deviceIdHash))], [deviceIdHash],
+      "both proof ceremonies must belong to the same browser device");
+    for (const challenge of createdChallenges) {
+      assert.equal(challenge.factorChoice, "TOTP");
+      assert.equal(challenge.primaryAuthenticationMethod, "federated");
+      assert.equal(challenge.requiresTotp, true);
+    }
+    assert.notEqual(createdChallenges[0]?.ceremonyIdHash, createdChallenges[1]?.ceremonyIdHash,
+      "each Google login must start a distinct fresh proof ceremony");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.auditLog.create = originalAuditCreate;
+    prisma.federatedIdentity.findUnique = originalFederatedIdentityFind;
+    globalThis.fetch = originalFetch;
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("Google callback with invalid browser state fails before reading provider tokens", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test"
+    });
+    const response = await GET(new Request("https://portal.example.test/api/login/google/callback?code=attacker-controlled", {
+      headers: { host: "portal.example.test" }
+    }));
+    assert.equal(response.status, 303);
+    assert.equal(new URL(response.headers.get("location")!).searchParams.get("error"), "google-login");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  } finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+function hashAttempt(kind: string, value: string): string {
+  return createHash("sha256").update(`Virki Google OIDC ${kind} v1\0`, "utf8").update(value, "utf8").digest("hex");
+}

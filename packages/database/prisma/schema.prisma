@@ -68,6 +68,11 @@ enum DeviceChallengeStatus {
   REVOKED
 }
 
+enum GoogleOidcAttemptIntent {
+  LOGIN
+  LINK
+}
+
 enum LoginChallengeFactor {
   EMAIL
   TOTP
@@ -124,6 +129,8 @@ model User {
   auditLogs                AuditLog[]
   projectGrants            UserProjectGrant[]
   oidcPairwiseSubjects     OidcPairwiseSubject[]
+  federatedIdentities      FederatedIdentity[]
+  googleOidcAttempts       GoogleOidcAttempt[]
   connectionsCreated       ProjectConnection[] @relation("ConnectionCreator")
   totpFactor               TotpFactor?
   recoveryCodes            RecoveryCode[]
@@ -153,6 +160,7 @@ model Session {
   revokedAt  DateTime?
   user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   passkeyChallenges PasskeyChallenge[]
+  googleOidcAttempts GoogleOidcAttempt[]
   recoveryEmailRebinds RecoveryEmailRebind[]
   bootstrapRecovery AccountRecoveryRequest? @relation("RecoveryBootstrapSession")
 
@@ -291,6 +299,40 @@ model OidcArtifact {
   @@index([expiresAt])
 }
 
+model FederatedIdentity {
+  id          String   @id @default(cuid())
+  userId      String
+  issuer      String
+  subjectHash String
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, subjectHash])
+  @@unique([userId, issuer])
+  @@index([userId])
+}
+
+model GoogleOidcAttempt {
+  id                 String                  @id @default(cuid())
+  stateHash          String                  @unique
+  nonceHash          String
+  codeVerifierHash   String
+  intent             GoogleOidcAttemptIntent
+  userId             String?
+  sessionId          String?
+  returnTo           String
+  reauth             Boolean                 @default(false)
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  createdAt          DateTime                @default(now())
+  user               User?                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session            Session?                @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([sessionId, consumedAt])
+  @@index([userId, consumedAt])
+}
+
 model AuditLog {
   id             String   @id @default(cuid())
   eventType      String
@@ -404,6 +446,7 @@ model DeviceChallenge {
   codeHash          String
   requiresTotp      Boolean              @default(false)
   factorChoice       LoginChallengeFactor?
+  primaryAuthenticationMethod String      @default("pwd")
   emailVerifiedAt   DateTime?
   status            DeviceChallengeStatus @default(PENDING)
   expiresAt         DateTime

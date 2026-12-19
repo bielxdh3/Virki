@@ -423,8 +423,11 @@ export async function startLoginCeremony(
   trustedClientAddress?: string,
   factorSelection?: LoginFactorSelection,
   verifiedLoginPassword?: string,
-  proofClock: () => Date = () => now
+  proofClock: () => Date = () => now,
+  primaryAuthenticationMethod: "pwd" | "federated" = "pwd"
 ): Promise<LoginCeremonyStart> {
+  if (primaryAuthenticationMethod === "federated" &&
+    (expectedRole !== "USER" || !forceFreshProof || verifiedLoginPassword !== undefined)) throw new LoginCeremonyStartError("account-state");
   const candidateToken = deviceToken && isDeviceToken(deviceToken) ? deviceToken : undefined;
   let stage: LoginCeremonyFailureStage = "transaction-start";
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -512,7 +515,7 @@ export async function startLoginCeremony(
         const totpOnly = factorChoice === "TOTP" || (factorChoice === null && Boolean(user.emailVerifiedAt) && requiresTotp && isTrusted);
         stage = "challenge-revoke";
         const recent = await transaction.deviceChallenge.findFirst({
-          where: { userId, deviceIdHash, requiresTotp, factorChoice, status: totpOnly ? "VERIFIED" : "PENDING", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now }, createdAt: { gt: new Date(now.getTime() - LOGIN_EMAIL_CEREMONY_REUSE_MS), lte: now } },
+          where: { userId, deviceIdHash, requiresTotp, factorChoice, primaryAuthenticationMethod, status: totpOnly ? "VERIFIED" : "PENDING", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now }, createdAt: { gt: new Date(now.getTime() - LOGIN_EMAIL_CEREMONY_REUSE_MS), lte: now } },
           orderBy: { createdAt: "desc" },
           select: { ceremonyIdCiphertext: true, ceremonyIdHash: true }
         });
@@ -537,7 +540,7 @@ export async function startLoginCeremony(
         const codeHash = hashSecurityCode(code);
         stage = "challenge-create";
         const ceremonyIdHash = hashRecoveryRequestKey(ceremonyId);
-        await transaction.deviceChallenge.create({ data: { userId, ceremonyIdHash, ceremonyIdCiphertext: encryptLoginCeremonySelector(ceremonyId, ceremonyIdHash), deviceIdHash, emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), codeHash, requiresTotp, factorChoice, status: totpOnly ? "VERIFIED" : "PENDING", expiresAt: new Date(now.getTime() + SECURITY_CEREMONY_TTL_MS), createdAt: now } });
+        await transaction.deviceChallenge.create({ data: { userId, ceremonyIdHash, ceremonyIdCiphertext: encryptLoginCeremonySelector(ceremonyId, ceremonyIdHash), deviceIdHash, emailAddressHash: hashEmailAddress(user.emailNormalized ?? user.email), codeHash, requiresTotp, factorChoice, primaryAuthenticationMethod, status: totpOnly ? "VERIFIED" : "PENDING", expiresAt: new Date(now.getTime() + SECURITY_CEREMONY_TTL_MS), createdAt: now } });
         if (!totpOnly) {
           stage = "outbox-enqueue";
           await enqueueEmailMessageForClient(transaction, {
@@ -1351,10 +1354,18 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
 }
 
 async function consumeChallengeAndCreateSession(transaction: Prisma.TransactionClient, challengeId: string, userId: string, deviceIdHash: string, now: Date, authenticationMethods: string[] = ["pwd"], rememberDevice = true): Promise<CreatedLoginSession> {
+  const challenge = await transaction.deviceChallenge.findUnique({
+    where: { id: challengeId },
+    select: { primaryAuthenticationMethod: true, user: { select: { role: true } } }
+  });
+  if (!challenge || (challenge.primaryAuthenticationMethod === "federated" && challenge.user.role !== "USER")) throw new SecurityMutationError();
   const consumed = await transaction.deviceChallenge.updateMany({ where: { id: challengeId, status: "VERIFIED", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
   if (consumed.count !== 1) throw new SecurityMutationError();
   if (rememberDevice) await establishRememberedLoginGrant(transaction, userId, deviceIdHash, now);
-  return createSessionInTransaction(transaction, userId, now, authenticationMethods, deviceIdHash);
+  const verifiedMethods = challenge.primaryAuthenticationMethod === "federated"
+    ? ["federated", ...authenticationMethods.filter((method) => method !== "pwd" && method !== "federated")]
+    : authenticationMethods;
+  return createSessionInTransaction(transaction, userId, now, verifiedMethods, deviceIdHash);
 }
 
 async function createSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, now: Date, authenticationMethods: string[] = ["pwd"], deviceIdHash?: string): Promise<CreatedLoginSession> {

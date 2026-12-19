@@ -43,6 +43,8 @@ services:
     env_file:
       - path: ../.env.oidc-data
         required: true
+      - path: ../.env.google-oidc
+        required: false
     environment:
       NODE_ENV: production
       VIRKI_HUB_URL: ${VIRKI_HUB_URL:-https://${VIRKI_HUB_HOSTNAME}}

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   LEGACY_RUNTIME_DATABASE_WARNING,
@@ -93,4 +94,15 @@ test("protected environment parsing rejects duplicate dedicated keys without pri
   const secret = "9".repeat(64);
   assert.throws(() => parseProtectedEnvironmentFile(`VIRKI_HUB_DB_PASSWORD=${secret}\nVIRKI_HUB_DB_PASSWORD=${secret}\n`),
     (error) => error instanceof RuntimeDatabaseRoleConfigurationError && !error.message.includes(secret));
+});
+
+test("Google federation keeps account data Hub-only and lets issuer cleanup inspect only attempt expiry", () => {
+  const migration = readFileSync(new URL("../packages/database/prisma/migrations/20261218192300_google_federated_login/migration.sql", import.meta.url), "utf8");
+  assert.match(migration, /GRANT USAGE ON TYPE public\."GoogleOidcAttemptIntent" TO virki_hub/u);
+  assert.match(migration, /GRANT SELECT, INSERT ON TABLE public\."FederatedIdentity" TO virki_hub/u);
+  assert.match(migration, /REVOKE UPDATE, DELETE ON TABLE public\."FederatedIdentity" FROM virki_hub/u);
+  assert.match(migration, /GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\."GoogleOidcAttempt" TO virki_hub/u);
+  assert.match(migration, /GRANT SELECT \("expiresAt"\), DELETE ON TABLE public\."GoogleOidcAttempt" TO virki_issuer/u);
+  assert.doesNotMatch(migration, /GRANT SELECT ON TABLE public\."GoogleOidcAttempt" TO virki_issuer/u);
+  assert.doesNotMatch(migration, /GRANT SELECT[^;]+"FederatedIdentity"[^;]+virki_issuer/u);
 });
