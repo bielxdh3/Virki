@@ -307,10 +307,13 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
     { status: "NOT_CONFIGURED", revokedAt: null },
     { status: "REVOKED", revokedAt: new Date(now.getTime() - 1_000) }
   ];
+  const activeAdminCount = 2;
   const eligibleReviewerCount = (where: { administrativeCredential?: { is?: { status?: string; revokedAt?: Date | null } } }) => {
     const requiredCredential = where.administrativeCredential?.is;
-    return reviewerCredentials.filter(credential => !requiredCredential ||
-      (credential.status === requiredCredential.status && credential.revokedAt === requiredCredential.revokedAt)).length;
+    return requiredCredential
+      ? reviewerCredentials.filter(credential =>
+        credential.status === requiredCredential.status && credential.revokedAt === requiredCredential.revokedAt).length
+      : activeAdminCount;
   };
   const row = {
     id: requestId, userId, purpose: "RECOVERY", status: "APPROVED", recoveryRole: "USER" as string,
@@ -368,19 +371,16 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
     Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", originalFindFirst);
   });
 
-  assert.equal(await hasIndependentAdministratorForRole("USER"), true,
-    "the anonymous availability hint counts active ADMIN accounts without consulting reviewer credentials");
-  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true,
-    "two active ADMIN accounts keep independent review available without credential enumeration");
+  assert.equal(await hasIndependentAdministratorForRole("USER"), false,
+    "active ADMIN accounts without active credentials cannot review USER recovery");
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
+    "active ADMIN accounts without active credentials cannot review ADMIN recovery");
   const restored = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now);
   assert.equal(restored, null, "legacy code recovery must not transition when all distinct ADMINs lack active credentials");
   assert.equal(row.status, "APPROVED", "an unavailable reviewer must not downgrade the existing legacy request");
   assert.equal(row.recoveryAdminReview, false, "unavailable reviewers must not create an impossible approval wait");
   reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
   assert.equal(await hasIndependentAdministratorForRole("USER"), true);
-  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
-    "ADMIN recovery availability requires at least two active ADMIN accounts");
-  reviewerCredentials.push({ status: "ACTIVE", revokedAt: null });
   assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true);
   reviewerCredentials = [{ status: "ACTIVE", revokedAt: null }];
   const transition = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER", now);
@@ -435,7 +435,7 @@ test("a consumed legacy USER recovery code resumes only after revalidating it an
 
 test("ADMIN recovery availability uses active accounts when an uncredentialed owner has one eligible reviewer", async (context) => {
   let activeAdminCount = 2;
-  const eligibleReviewerCount = 1;
+  let eligibleReviewerCount = 0;
   const countQueries: Array<Record<string, unknown>> = [];
   const originalUserCount = Object.getOwnPropertyDescriptor(prisma.user, "count");
   assert.ok(originalUserCount);
@@ -448,14 +448,26 @@ test("ADMIN recovery availability uses active accounts when an uncredentialed ow
   });
   context.after(() => Object.defineProperty(prisma.user, "count", originalUserCount));
 
-  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true,
-    "two active ADMIN accounts include an uncredentialed owner and one eligible independent reviewer");
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
+    "ADMIN recovery must not offer independent approval when no active reviewer credential exists");
+  assert.equal(await hasIndependentAdministratorForRole("USER"), false,
+    "USER recovery must not offer independent approval when no active reviewer credential exists");
   assert.deepEqual(countQueries[0], { role: "ADMIN", accountStatus: "ACTIVE", isActive: true },
-    "anonymous availability must use a global account count without credential or email lookup");
+    "anonymous availability must count active ADMIN accounts globally");
+  assert.deepEqual(countQueries[1], {
+    role: "ADMIN", accountStatus: "ACTIVE", isActive: true,
+    administrativeCredential: { is: { status: "ACTIVE", revokedAt: null } }
+  }, "eligible reviewer availability must use a global active-credential count without email lookup");
+
+  eligibleReviewerCount = 1;
+  assert.equal(await hasIndependentAdministratorForRole("ADMIN"), true,
+    "two active ADMIN accounts and one eligible reviewer allow ADMIN approval without enumerating the owner");
+  assert.equal(await hasIndependentAdministratorForRole("USER"), true,
+    "one eligible reviewer allows USER approval");
 
   activeAdminCount = 1;
   assert.equal(await hasIndependentAdministratorForRole("ADMIN"), false,
-    "one active ADMIN account cannot guarantee an independent administrator for an unknown owner");
+    "ADMIN recovery still needs two active ADMIN accounts");
   assert.equal(await hasIndependentAdministratorForRole("USER"), true,
     "one active ADMIN account can potentially review a USER recovery");
   activeAdminCount = 0;
