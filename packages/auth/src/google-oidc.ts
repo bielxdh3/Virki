@@ -41,11 +41,39 @@ export type GoogleOidcAttemptMaterial = {
 
 const GOOGLE_DISCOVERY_URL = new URL("https://accounts.google.com/.well-known/openid-configuration");
 export const GOOGLE_OIDC_ATTEMPT_COOKIE_NAME = "virki_google_oidc_attempt";
-const MAX_DISCOVERY_BYTES = 64 * 1024;
+const MAX_OIDC_BODY_BYTES = 64 * 1024;
 const MAX_DISCOVERY_CACHE_MS = 60 * 60 * 1_000;
 const DEFAULT_DISCOVERY_CACHE_MS = 5 * 60 * 1_000;
 let cachedMetadata: { value: GoogleOidcMetadata; expiresAt: number } | null = null;
 const remoteKeySets = new Map<string, JWTVerifyGetKey>();
+
+async function readBoundedOidcBody(response: Response): Promise<Uint8Array> {
+  if (!response.body) throw new Error("OIDC response has no body.");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_OIDC_BODY_BYTES) {
+        await reader.cancel("OIDC response exceeds 64 KiB").catch(() => {});
+        throw new Error("OIDC response exceeds 64 KiB.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
 
 export function readGoogleOidcCredentials(env: GoogleOidcEnvironment = process.env): GoogleOidcCredentials | null {
   const clientId = env.VIRKI_GOOGLE_OIDC_CLIENT_ID?.trim();
@@ -66,10 +94,9 @@ export async function readGoogleOidcMetadata(fetcher: typeof fetch = fetch, now 
     });
     if (!response.ok || !isJsonContentType(response.headers.get("content-type"))) throw new Error();
     const contentLength = Number(response.headers.get("content-length"));
-    if (Number.isFinite(contentLength) && contentLength > MAX_DISCOVERY_BYTES) throw new Error();
-    const body = await response.text();
-    if (Buffer.byteLength(body, "utf8") > MAX_DISCOVERY_BYTES) throw new Error();
-    const value: unknown = JSON.parse(body);
+    if (Number.isFinite(contentLength) && contentLength > MAX_OIDC_BODY_BYTES) throw new Error();
+    const responseBody = await readBoundedOidcBody(response);
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(responseBody));
     const metadata = validateGoogleOidcMetadata(value);
     if (fetcher === fetch) {
       cachedMetadata = {
@@ -171,10 +198,9 @@ export async function exchangeGoogleAuthorizationCode(
     });
     if (!response.ok || !isJsonContentType(response.headers.get("content-type"))) throw new Error();
     const contentLength = Number(response.headers.get("content-length"));
-    if (Number.isFinite(contentLength) && contentLength > MAX_DISCOVERY_BYTES) throw new Error();
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > MAX_DISCOVERY_BYTES) throw new Error();
-    const value: unknown = JSON.parse(text);
+    if (Number.isFinite(contentLength) && contentLength > MAX_OIDC_BODY_BYTES) throw new Error();
+    const responseBody = await readBoundedOidcBody(response);
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(responseBody));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
     const idToken = (value as Record<string, unknown>).id_token;
     if (typeof idToken !== "string" || idToken.length > 16_384 || idToken.split(".").length !== 3) throw new Error();

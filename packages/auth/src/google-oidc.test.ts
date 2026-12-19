@@ -10,6 +10,35 @@ try {
   // Keep the first RED run focused on the missing Google OIDC configuration contract.
 }
 
+function oversizedOidcJsonResponse(contentLength?: string): {
+  response: Response;
+  state: { pulls: number; cancelled: boolean; cancelReason: unknown };
+} {
+  const json = Buffer.from(JSON.stringify({ value: "x".repeat(70 * 1024) }), "utf8");
+  const chunks = Array.from({ length: Math.ceil(json.byteLength / 32_768) }, (_, index) =>
+    json.subarray(index * 32_768, (index + 1) * 32_768));
+  const state = { pulls: 0, cancelled: false, cancelReason: undefined as unknown };
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      state.pulls += 1;
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel(reason) {
+      state.cancelled = true;
+      state.cancelReason = reason;
+    }
+  }, { highWaterMark: 0 });
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json", ...(contentLength ? { "content-length": contentLength } : {}) }
+    }),
+    state
+  };
+}
+
 test("Google OIDC stays disabled until both non-empty credentials are configured", () => {
   const read = googleOidc?.readGoogleOidcCredentials;
   if (!read) {
@@ -88,6 +117,21 @@ test("Google OIDC discovery rejects a non-Google endpoint and missing S256 suppo
   await assert.rejects(discover(fetcher), /provider is unavailable/u);
 });
 
+test("Google OIDC discovery cancels a response stream when its byte limit is exceeded", { timeout: 20_000 }, async () => {
+  const discover = googleOidc?.readGoogleOidcMetadata;
+  if (!discover) {
+    assert.fail("Google OIDC discovery metadata validation must be implemented");
+    return;
+  }
+
+  const oversized = oversizedOidcJsonResponse();
+  await assert.rejects(discover(async () => oversized.response), /provider is unavailable/u);
+  assert.equal(oversized.response.headers.get("content-length"), null);
+  assert.equal(oversized.state.cancelled, true);
+  assert.equal(oversized.state.cancelReason, "OIDC response exceeds 64 KiB");
+  assert.ok(oversized.state.pulls <= 3, `expected cancellation by the third 32 KiB chunk, got ${oversized.state.pulls} pulls`);
+});
+
 test("Google authorization uses a stateful code flow with S256 and no offline access", () => {
   const build = googleOidc?.createGoogleAuthorizationUrl;
   if (!build) {
@@ -162,6 +206,31 @@ test("Google authorization-code exchange keeps client credentials server-side an
   );
 
   assert.deepEqual(result, { idToken: "header.payload.signature" });
+});
+
+test("Google OIDC code exchange cancels a response stream when its byte limit is exceeded", { timeout: 20_000 }, async () => {
+  const exchange = googleOidc?.exchangeGoogleAuthorizationCode;
+  if (!exchange) {
+    assert.fail("Google authorization-code exchange must be implemented");
+    return;
+  }
+
+  const oversized = oversizedOidcJsonResponse("1024");
+  await assert.rejects(exchange(
+    { clientId: "test-client-id", clientSecret: "test-only-secret" },
+    {
+      issuer: "https://accounts.google.com",
+      authorizationEndpoint: new URL("https://accounts.google.com/o/oauth2/v2/auth"),
+      tokenEndpoint: new URL("https://oauth2.googleapis.com/token"),
+      jwksUri: new URL("https://www.googleapis.com/oauth2/v3/certs")
+    },
+    { code: "one-time-test-code", redirectUri: "https://portal.example.com/api/login/google/callback", codeVerifier: "v".repeat(43) },
+    async () => oversized.response
+  ), /provider is unavailable/u);
+  assert.equal(oversized.response.headers.get("content-length"), "1024");
+  assert.equal(oversized.state.cancelled, true);
+  assert.equal(oversized.state.cancelReason, "OIDC response exceeds 64 KiB");
+  assert.ok(oversized.state.pulls <= 3, `expected cancellation by the third 32 KiB chunk, got ${oversized.state.pulls} pulls`);
 });
 
 test("Google ID-token verification checks signature, issuer, audience, expiry, nonce, and stable subject", async () => {

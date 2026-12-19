@@ -482,15 +482,18 @@ verify_first_install_recovery_project() {
 }
 
 verify_first_install_recovery_release() {
-  local release_revision=$1 expected_hash=$2 release_marker
+  local release_revision=$1 expected_hash=$2 allow_missing_google_oidc_link=${3:-false} release_marker optional_google_oidc_file
   release_marker="$release_dir/$release_revision/.virki-release"
+  optional_google_oidc_file="$release_dir/$release_revision/.env.google-oidc"
   [[ -d "$release_dir/$release_revision" && ! -L "$release_dir/$release_revision" ]] || fail 'First-install recovery release is missing or unsafe.'
   [[ -f "$release_marker" && ! -L "$release_marker" && "$(stat -c '%a' -- "$release_marker")" == 600 && "$(stat -c '%u' -- "$release_marker")" == "$(id -u)" && "$(wc -l < "$release_marker")" -eq 2 ]] || fail 'First-install recovery release marker is missing or unsafe.'
   grep -Fxq "revision=$release_revision" "$release_marker" && grep -Fxq "archive_sha256=$expected_hash" "$release_marker" || fail 'First-install recovery release marker does not match its source state.'
   [[ -L "$release_dir/$release_revision/.env" && "$(readlink -- "$release_dir/$release_revision/.env")" == "$root/.env" ]] || fail 'First-install recovery release does not use the protected production environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc" && "$(readlink -- "$release_dir/$release_revision/.env.oidc")" == "$root/.env.oidc" ]] || fail 'First-install recovery release does not use the protected OIDC environment.'
   [[ -L "$release_dir/$release_revision/.env.oidc-data" && "$(readlink -- "$release_dir/$release_revision/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'First-install recovery release does not use the protected OIDC data-key file.'
-  assert_optional_google_oidc_env_link "$release_dir/$release_revision"
+  if [[ "$allow_missing_google_oidc_link" != true || -e "$optional_google_oidc_file" || -L "$optional_google_oidc_file" ]]; then
+    assert_optional_google_oidc_env_link "$release_dir/$release_revision"
+  fi
 }
 
 write_first_install_recovery_marker() {
@@ -553,10 +556,11 @@ verify_first_install_recovery_target() {
   [[ -f "$prior_release_marker" && ! -L "$prior_release_marker" ]] || fail 'First-install recovery predecessor release marker is missing or unsafe.'
   prior_hash=$(awk -F= '$1 == "archive_sha256" { print substr($0, index($0, "=") + 1) }' "$prior_release_marker")
   [[ "$prior_hash" =~ ^[0-9a-f]{64}$ ]] || fail 'First-install recovery predecessor archive marker is invalid.'
-  verify_first_install_recovery_release "$recovery_prior_revision" "$prior_hash"
+  verify_first_install_recovery_release "$recovery_prior_revision" "$prior_hash" true
   [[ "$source_revision" != "$recovery_prior_revision" || "$state_hash" == "$prior_hash" ]] || fail 'First-install recovery predecessor source and release markers differ.'
   if [[ -d "$release_dir/$revision" || -L "$release_dir/$revision" ]]; then
-    verify_first_install_recovery_release "$revision" "$recovery_archive_hash"
+    verify_first_install_recovery_release "$revision" "$recovery_archive_hash" true
+    reconcile_optional_google_oidc_env_link "$release_dir/$revision"
     accepted_release_present=true
   fi
   [[ "$source_revision" != "$revision" || "$accepted_release_present" == true ]] || fail 'First-install recovery accepted release is missing.'

@@ -581,6 +581,107 @@ test("optional Google OIDC environment link validation uses the supplied recover
   }
 });
 
+test("first-install recovery release verification tolerates absent optional Google links", { timeout: 20_000 }, () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("assert_optional_google_oidc_env_link"),
+    sourceFunction("verify_first_install_recovery_release"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-first-install-recovery-google-oidc-"));
+  const predecessorRevision = "a".repeat(40);
+  const acceptedRevision = "b".repeat(40);
+  const archiveHash = "c".repeat(64);
+  try {
+    const result = spawnSync(bashExecutable, ["-c", [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "stat() { if [[ \"$1\" == -c && \"$2\" == '%a' ]]; then printf '600\\n'; elif [[ \"$1\" == -c && \"$2\" == '%u' ]]; then id -u; else command stat \"$@\"; fi; }",
+      "if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -u \"$TEST_ROOT\"); else root=\"$TEST_ROOT\"; fi",
+      "release_dir=\"$root/releases\"",
+      `predecessor=${predecessorRevision}`,
+      `accepted=${acceptedRevision}`,
+      `archive_hash=${archiveHash}`,
+      "mkdir -p \"$release_dir/$predecessor\" \"$release_dir/$accepted\"",
+      "for name in .env .env.oidc .env.oidc-data .env.google-oidc; do printf 'synthetic protected configuration\\n' > \"$root/$name\"; chmod 600 \"$root/$name\"; done",
+      "for release_revision in \"$predecessor\" \"$accepted\"; do for name in .env .env.oidc .env.oidc-data; do ln -s \"$root/$name\" \"$release_dir/$release_revision/$name\"; done; printf 'revision=%s\\narchive_sha256=%s\\n' \"$release_revision\" \"$archive_hash\" > \"$release_dir/$release_revision/.virki-release\"; chmod 600 \"$release_dir/$release_revision/.virki-release\"; done",
+      functions,
+      `verify_first_install_recovery_release "$predecessor" "$archive_hash" true`,
+      `verify_first_install_recovery_release "$accepted" "$archive_hash" true`,
+      "[[ ! -e \"$release_dir/$predecessor/.env.google-oidc\" && ! -L \"$release_dir/$predecessor/.env.google-oidc\" && ! -e \"$release_dir/$accepted/.env.google-oidc\" && ! -L \"$release_dir/$accepted/.env.google-oidc\" ]] || fail 'Historical release verification must not create optional Google OIDC links.'",
+      "printf 'recovery releases verified\\n'",
+    ].join("\n")], {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, MSYS: "winsymlinks:native", TEST_ROOT: temporaryDirectory },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "recovery releases verified\n");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("first-install recovery rejects an unexpected Google link on a historical predecessor", { timeout: 20_000 }, () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("assert_optional_google_oidc_env_link"),
+    sourceFunction("verify_first_install_recovery_release"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-first-install-recovery-google-oidc-invalid-"));
+  const revision = "a".repeat(40);
+  const archiveHash = "c".repeat(64);
+
+  try {
+    const result = spawnSync(bashExecutable, ["-c", [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "stat() { if [[ \"$1\" == -c && \"$2\" == '%a' ]]; then printf '600\\n'; elif [[ \"$1\" == -c && \"$2\" == '%u' ]]; then id -u; else command stat \"$@\"; fi; }",
+      "if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -u \"$TEST_ROOT\"); else root=\"$TEST_ROOT\"; fi",
+      "release_dir=\"$root/releases\"",
+      `release_revision=${revision}`,
+      `archive_hash=${archiveHash}`,
+      "mkdir -p \"$release_dir/$release_revision\"",
+      "for name in .env .env.oidc .env.oidc-data .env.google-oidc; do printf 'synthetic protected configuration\\n' > \"$root/$name\"; chmod 600 \"$root/$name\"; done",
+      "for name in .env .env.oidc .env.oidc-data; do ln -s \"$root/$name\" \"$release_dir/$release_revision/$name\"; done",
+      "ln -s \"$root/.env.oidc\" \"$release_dir/$release_revision/.env.google-oidc\"",
+      "printf 'revision=%s\\narchive_sha256=%s\\n' \"$release_revision\" \"$archive_hash\" > \"$release_dir/$release_revision/.virki-release\"",
+      "chmod 600 \"$release_dir/$release_revision/.virki-release\"",
+      functions,
+      "verify_first_install_recovery_release \"$release_revision\" \"$archive_hash\" true",
+      "printf 'install_source\\n'",
+    ].join("\n")], {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, MSYS: "winsymlinks:native", TEST_ROOT: temporaryDirectory },
+    });
+
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 79);
+    assert.match(result.stderr, /Production source does not use the protected Hub Google OIDC environment file/u);
+    assert.equal(result.stdout, "");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
 test("native Linux role initialization scripts remain LF-only after Windows checkout", () => {
   const attributes = readFileSync(new URL("../.gitattributes", import.meta.url), "utf8");
   assert.match(attributes, /^\*\.sh text eol=lf$/mu);
@@ -1204,6 +1305,8 @@ test("partial first-install recovery is typed, exact-resource-only, and checkpoi
   assert.match(guard, /unexpected hidden entry/u);
   assert.match(guard, /phase=\(prepared\|database-verified\)/u);
   assert.match(guard, /verify_first_install_recovery_project "\$recovery_prior_revision" "\$revision"[\s\S]*?verify_source_archive[\s\S]*?verify_image_manifest[\s\S]*?write_first_install_recovery_marker prepared/u);
+  assert.match(guard, /verify_first_install_recovery_release "\$recovery_prior_revision" "\$prior_hash" true/u);
+  assert.match(guard, /verify_first_install_recovery_release "\$revision" "\$recovery_archive_hash" true[\s\S]*?reconcile_optional_google_oidc_env_link "\$release_dir\/\$revision"/u);
   assert.match(guard, /\[\[ "\$current_target" == "\$release_dir\/\$revision" \]\]/u);
   assert.match(guard, /current\)[\s\S]*?\[\[ "\$progress_present" == true && "\$accepted_release_present" == true \]\]/u);
   assert.match(serverScript, /first_install_volume='virki-prod_virki_postgres_data'/u);
