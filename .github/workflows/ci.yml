@@ -969,6 +969,7 @@ jobs:
           VIRKI_INTEGRATION_DATABASE_URL="$VIRKI_E2E_DATABASE_URL" npm run test:integration
 
       - name: Run browser E2E
+        id: browser_e2e
         run: |
           cleanup_url="$(cat "$VIRKI_E2E_AUDIT_CLEANUP_URL_FILE")"
           # The next step runs production-mode E2E with this same isolated fixture.
@@ -976,6 +977,15 @@ jobs:
           # step deletes it, and the always() cleanup does so on any earlier error.
           trap 'unset cleanup_url' EXIT
           VIRKI_E2E_AUDIT_CLEANUP_DATABASE_URL="$cleanup_url" npm run test:e2e
+
+      - name: Upload ADMIN proof-selection failure screenshots
+        if: ${{ failure() && steps.browser_e2e.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authenticated-browser-e2e-admin-proof-selection
+          path: test-results/**/admin-elevation-proof-*
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Run isolated passkey recovery browser E2E
         env:

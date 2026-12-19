@@ -164,7 +164,7 @@ test("ADMIN credential setup keeps its two-method email proof pending after corr
     }
   }
 });
-test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }) => {
+test("ADMIN can sign in to a protected page, navigate, and have the session revoked on logout", async ({ browser }, testInfo) => {
   // Multi-step ADMIN journey: every ADMIN sign-in now includes the emailed second-factor step.
   test.setTimeout(300_000);
   const context = await browser.newContext();
@@ -379,8 +379,24 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
     const elevationPasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
     const elevationEmailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
-    await elevationPasswordProof.click();
-    await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+    const elevationProofCards = elevationForm.locator(".admin-security-proof-cards");
+    const proofPressedBeforeClick = await elevationPasswordProof.getAttribute("aria-pressed");
+    const proofCardsBeforeClick = await elevationProofCards.screenshot();
+    try {
+      expect(proofPressedBeforeClick).toBe("false");
+      await elevationPasswordProof.click();
+      await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+    } catch (error) {
+      const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
+      // Keep failure evidence to the proof choices and state values, without form contents or network data.
+      await testInfo.attach("admin-elevation-proof-before-click", { body: proofCardsBeforeClick, contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-after-check", { body: await elevationProofCards.screenshot(), contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-state", {
+        body: Buffer.from(JSON.stringify({ before: proofPressedBeforeClick, after: proofPressedAfterCheck })),
+        contentType: "application/json"
+      });
+      throw error;
+    }
     await elevationEmailProof.click();
     await expect(elevationEmailProof).toHaveAttribute("aria-pressed", "true");
     const elevationAdministrativePasswordInput = elevationForm.locator('input[name="administrativePassword"]');
