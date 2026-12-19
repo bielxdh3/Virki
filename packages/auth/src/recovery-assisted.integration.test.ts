@@ -125,6 +125,8 @@ test("PG18 EMAIL_ADMIN: verified email plus independent ADMIN approval permits r
   assert.deepEqual(started.recoveryProofs, ["EMAIL"]);
   assert.equal(started.recoveryAdminReview, true, "independent ADMIN approval is the second selected method");
   assert.equal(started.status, "PENDING");
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(request.requestKey, request.browserToken, "USER"), null,
+    "an unverified email must not restore the pending approval request");
 
   await assert.rejects(approveAccountRecovery({ id: reviewer.id, role: "ADMIN" }, sessionId, request.requestId),
     "an ADMIN cannot approve before the selected email proof is verified");
@@ -133,6 +135,10 @@ test("PG18 EMAIL_ADMIN: verified email plus independent ADMIN approval permits r
   const emailVerified = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } });
   assert.equal(emailVerified.emailVerifiedAt === null, false);
   assert.equal(emailVerified.status, "PENDING", "email alone cannot complete an assisted request");
+  assert.deepEqual(await restoreProvenMultiMethodRecoveryBrowser(request.requestKey, request.browserToken, "USER"), {
+    requestId: request.requestId, policy: { proofs: ["EMAIL"], adminReview: true }, expiresAt: emailVerified.expiresAt
+  }, "the verified browser pair restores EMAIL_ADMIN without a URL request ID while approval remains pending");
+  assert.equal((await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: request.requestId } })).status, "PENDING");
   await assert.rejects(consumeApprovedAccountRecovery(request.requestId, request.requestKey,
     "assisted-email-admin-before-approval", new Date(), "USER", request.browserToken));
 

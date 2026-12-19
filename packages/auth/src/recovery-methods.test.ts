@@ -166,6 +166,133 @@ test("recovery retention fails closed on revoked factor, but surfaces an indeter
     "a definitively missing factor must fail closed");
 });
 
+test("non-discoverable recovery passkeys require the exact consumed code proof for this browser request", async (context) => {
+  const now = new Date();
+  const requestId = generateRecoveryPublicRequestId();
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const userId = "recovery-code-passkey-owner";
+  const email = "recovery-code-passkey@integration.invalid";
+  const codeId = "recovery-code-passkey-proof";
+  const verifiedAt = new Date(now.getTime() - 1_000);
+  const credentialId = Buffer.from("legacy-non-discoverable-credential").toString("base64url");
+  const row = {
+    id: requestId, userId, purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
+    recoveryProofs: ["PASSKEY", "RECOVERY_CODE"], recoveryAdminReview: false,
+    expiresAt: new Date(now.getTime() + 30 * 60_000),
+    emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    emailVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null,
+    recoveryCodeVerifiedAt: verifiedAt, recoveryCodeId: codeId, reviewedByUserId: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+  };
+  let codeIsLive = false;
+  let credentialListReads = 0;
+  const requestFind = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findUnique");
+  const codeFind = Object.getOwnPropertyDescriptor(prisma.recoveryCode, "findFirst");
+  const credentialFind = Object.getOwnPropertyDescriptor(prisma.passkeyCredential, "findMany");
+  const runTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(requestFind && codeFind && credentialFind && runTransaction);
+  const tx = {
+    $queryRaw: async (strings: TemplateStringsArray) => strings.join("").includes('FROM "User"') ? [{ id: userId }] : [],
+    loginRateLimit: { findUnique: async () => null, create: async () => ({}) },
+    accountRecoveryRequest: { findUnique: async () => row },
+    passkeyChallenge: { create: async () => ({}) }
+  } as unknown as Prisma.TransactionClient;
+  const envKeys = ["NODE_ENV", "VIRKI_PASSKEYS_ENABLED", "VIRKI_PASSKEYS_LOCAL_TESTING"] as const;
+  const oldEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  process.env.NODE_ENV = "test";
+  process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_PASSKEYS_LOCAL_TESTING = "true";
+  Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", { ...requestFind, value: async () => row });
+  Object.defineProperty(prisma.recoveryCode, "findFirst", {
+    ...codeFind,
+    value: async ({ where }: { where: { id: string; userId: string; usedAt: Date } }) =>
+      codeIsLive && where.id === codeId && where.userId === userId && where.usedAt.getTime() === verifiedAt.getTime()
+        ? { id: codeId } : null
+  });
+  Object.defineProperty(prisma.passkeyCredential, "findMany", {
+    ...credentialFind,
+    value: async () => {
+      credentialListReads++;
+      return [{ credentialId, transports: [] }];
+    }
+  });
+  Object.defineProperty(prisma, "$transaction", {
+    ...runTransaction, value: async (operation: (transaction: Prisma.TransactionClient) => Promise<unknown>) => operation(tx)
+  });
+  context.after(() => {
+    Object.defineProperty(prisma, "$transaction", runTransaction);
+    Object.defineProperty(prisma.passkeyCredential, "findMany", credentialFind);
+    Object.defineProperty(prisma.recoveryCode, "findFirst", codeFind);
+    Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", requestFind);
+    for (const key of envKeys) {
+      if (oldEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = oldEnv[key];
+    }
+  });
+
+  const withoutLiveCode = await startRecoveryPasskeyAssertion(requestId, requestKey, browserToken, "USER", "localhost");
+  assert.equal(withoutLiveCode.allowCredentials, undefined, "a missing consumed-code row must not reveal enrolled credential IDs");
+  assert.equal(credentialListReads, 0);
+
+  codeIsLive = true;
+  const withLiveCode = await startRecoveryPasskeyAssertion(requestId, requestKey, browserToken, "USER", "localhost");
+  assert.deepEqual(withLiveCode.allowCredentials?.map(credential => credential.id), [credentialId],
+    "the exact request-bound recovery code is the second owner proof for a non-discoverable passkey");
+  assert.equal(credentialListReads, 1);
+
+  const otherBrowser = await startRecoveryPasskeyAssertion(requestId, requestKey, randomBytes(32).toString("base64url"), "USER", "localhost");
+  assert.equal(otherBrowser.allowCredentials, undefined, "the original browser capability is still required");
+  assert.equal(credentialListReads, 1, "a different browser must not trigger credential enumeration");
+});
+
+test("pending EMAIL_ADMIN recovery restores only after email proof and preserves the pending approval state", async (context) => {
+  const now = new Date();
+  const requestId = generateRecoveryPublicRequestId();
+  const requestKey = randomBytes(24).toString("base64url");
+  const browserToken = randomBytes(32).toString("base64url");
+  const email = "email-admin-resume@integration.invalid";
+  const verifiedAt = new Date(now.getTime() - 1_000);
+  const row = {
+    id: requestId, userId: "email-admin-resume-owner", purpose: "RECOVERY", status: "PENDING", recoveryRole: "USER",
+    recoveryProofs: ["EMAIL"], recoveryAdminReview: true,
+    expiresAt: new Date(now.getTime() + 30 * 60_000),
+    emailAddressHash: hashEmailAddress(email), requestKeyHash: hashRecoveryRequestKey(requestKey),
+    recoveryBrowserHash: createHash("sha256").update("Virki recovery browser v1:").update(browserToken).digest("hex"),
+    emailVerifiedAt: verifiedAt as Date | null, recoveryTotpVerifiedAt: null, recoveryPasskeyVerifiedAt: null,
+    recoveryCodeVerifiedAt: null, recoveryCodeId: null, reviewedByUserId: null,
+    recoveryTotpBindingHash: null, recoveryTotpUsedStep: null,
+    recoveryPasskeyCredentialId: null, recoveryPasskeyBindingHash: null,
+    user: { email, emailNormalized: email, role: "USER", isActive: true, accountStatus: "ACTIVE" }
+  };
+  const candidate = { id: requestId, recoveryProofs: ["EMAIL"], recoveryAdminReview: true, expiresAt: row.expiresAt };
+  const requestFindFirst = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findFirst");
+  const requestFindUnique = Object.getOwnPropertyDescriptor(prisma.accountRecoveryRequest, "findUnique");
+  const runTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(requestFindFirst && requestFindUnique && runTransaction);
+  const tx = { accountRecoveryRequest: { findUnique: async () => row } } as unknown as Prisma.TransactionClient;
+  Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", { ...requestFindFirst, value: async () => candidate });
+  Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", { ...requestFindUnique, value: async () => row });
+  Object.defineProperty(prisma, "$transaction", {
+    ...runTransaction, value: async (operation: (transaction: Prisma.TransactionClient) => Promise<unknown>) => operation(tx)
+  });
+  context.after(() => {
+    Object.defineProperty(prisma, "$transaction", runTransaction);
+    Object.defineProperty(prisma.accountRecoveryRequest, "findUnique", requestFindUnique);
+    Object.defineProperty(prisma.accountRecoveryRequest, "findFirst", requestFindFirst);
+  });
+
+  const restored = await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER");
+  assert.deepEqual(restored, { requestId, policy: { proofs: ["EMAIL"], adminReview: true }, expiresAt: row.expiresAt },
+    "the verified original mailbox proof restores EMAIL_ADMIN before independent approval without a URL ID");
+  assert.equal(row.status, "PENDING");
+  assert.equal(row.reviewedByUserId, null, "restoration cannot imply ADMIN approval");
+  row.emailVerifiedAt = null;
+  assert.equal(await restoreProvenMultiMethodRecoveryBrowser(requestKey, browserToken, "USER"), null,
+    "unverified email alone cannot restore a pending EMAIL_ADMIN request");
+});
+
 test("damaged intent is reconstructed only from the original browser pair and live enrolled proof", async (context) => {
   const now = new Date();
   const email = "restore-intent@integration.invalid";

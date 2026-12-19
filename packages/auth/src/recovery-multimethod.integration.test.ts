@@ -12,11 +12,12 @@ import {
   startMultiMethodRecovery,
   startRecoveryNewMailbox,
   startRecoveryPasskeyAssertion,
+  verifyMultiMethodRecoveryCode,
   verifyMultiMethodRecoveryEmail,
   verifyMultiMethodRecoveryTotp,
   verifyRecoveryNewMailbox
 } from "./recovery-methods";
-import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, createTotpSecret, generateNumericCode, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
+import { approveAccountRecovery, confirmTotpEnrollment, consumeApprovedAccountRecovery, createTotpSecret, generateNumericCode, hashEmailAddress, hashRecoveryCode, hashRecoveryRequestKey, hashSecurityCode, requestAccountRecovery, startTotpEnrollment, verifyAccountRecoveryEmail } from "./security";
 import { hashPassword, verifyPassword } from "./index";
 import { createPasskeyBrowserToken, finishPasskeyRegistration, startPasskeyRegistration } from "./passkeys";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
@@ -162,7 +163,7 @@ async function assertSingleResetWinner(request: { requestId: string; requestKey:
   assert.equal((await Promise.all(candidates.map(password => verifyPassword(saved.passwordHash ?? "", password)))).filter(Boolean).length, 1);
 }
 
-for (const secondProof of ["EMAIL", "TOTP"] as const) {
+for (const secondProof of ["EMAIL", "TOTP", "RECOVERY_CODE"] as const) {
   test(`real PostgreSQL: legacy non-discoverable USER passkey IDs require independent ${secondProof} proof`, integrationOptions, async (t) => {
     const previous = process.env.VIRKI_PASSKEYS_ENABLED;
     process.env.VIRKI_PASSKEYS_ENABLED = "true";
@@ -177,6 +178,8 @@ for (const secondProof of ["EMAIL", "TOTP"] as const) {
       const previousWindow = new Date(Date.now() - 30_000);
       await confirmTotpEnrollment(owner.id, totpAt(totpSecret, previousWindow), previousWindow);
     }
+    const recoveryCode = secondProof === "RECOVERY_CODE" ? randomBytes(9).toString("hex").toUpperCase() : null;
+    if (recoveryCode) await prisma.recoveryCode.create({ data: { userId: owner.id, codeHash: hashRecoveryCode(recoveryCode) } });
     const policy = { proofs: ["PASSKEY" as const, secondProof], adminReview: false };
     const request = await startMultiMethodRecovery(owner.email, "USER", policy, "pt-BR", new Date(), isolatedSource());
     const synthetic = await startMultiMethodRecovery(uniqueEmail("recovery-unknown-passkey"), "USER", policy, "pt-BR", new Date(), isolatedSource());
@@ -189,8 +192,10 @@ for (const secondProof of ["EMAIL", "TOTP"] as const) {
       const code = (await queuedEmails(owner.email)).filter(message => message.kind === "ACCOUNT_RECOVERY").at(-1)?.code;
       assert.match(code ?? "", /^\d{6}$/u);
       await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, code!, "USER");
-    } else {
+    } else if (secondProof === "TOTP") {
       await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(totpSecret!), "USER");
+    } else {
+      await verifyMultiMethodRecoveryCode(request.requestId, request.requestKey, request.browserToken, recoveryCode!, "USER");
     }
     const options = await startRecoveryPasskeyAssertion(request.requestId, request.requestKey, request.browserToken, "USER", recoveryRp);
     assert.deepEqual(options.allowCredentials?.map(credential => credential.id), [signer.id],

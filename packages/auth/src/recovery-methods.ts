@@ -413,14 +413,24 @@ export async function startRecoveryPasskeyAssertion(requestId: string, key: stri
   const row = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
   const { rpID, origin } = expectedPasskeyRP(process.env, host, expectedRole);
   // Before any independent owner proof, an anonymous caller must not learn
-  // which passkeys are enrolled. Once EMAIL or TOTP is verified for this exact
-  // browser-bound request, list the IDs to support previously enrolled
-  // non-discoverable security keys. The ADMIN reviewer alone does not count
-  // as an owner proof, and invalid/synthetic requests never receive IDs.
-  const ownerProofVerified = validPending(row, expectedRole, key, browserToken) &&
-    row!.recoveryProofs.includes("PASSKEY") && row!.recoveryPasskeyVerifiedAt === null && (
+  // which passkeys are enrolled. The consumed recovery code must still match
+  // the exact request, account, and recorded use time before it can reveal IDs.
+  // ADMIN review alone does not count as an owner proof, and invalid/synthetic
+  // requests never receive IDs.
+  const passkeyRequestIsValid = validPending(row, expectedRole, key, browserToken) &&
+    row!.recoveryProofs.includes("PASSKEY") && row!.recoveryPasskeyVerifiedAt === null;
+  const recoveryCodeId = row?.recoveryCodeId ?? null;
+  const recoveryCodeVerifiedAt = row?.recoveryCodeVerifiedAt ?? null;
+  const liveRecoveryCodeProof = passkeyRequestIsValid && row!.recoveryProofs.includes("RECOVERY_CODE") &&
+    recoveryCodeId && recoveryCodeVerifiedAt
+    ? await prisma.recoveryCode.findFirst({
+      where: { id: recoveryCodeId, userId: row!.userId, usedAt: recoveryCodeVerifiedAt }, select: { id: true }
+    })
+    : null;
+  const ownerProofVerified = passkeyRequestIsValid && (
     (row!.recoveryProofs.includes("EMAIL") && row!.emailVerifiedAt !== null) ||
-    (row!.recoveryProofs.includes("TOTP") && row!.recoveryTotpVerifiedAt !== null)
+    (row!.recoveryProofs.includes("TOTP") && row!.recoveryTotpVerifiedAt !== null) ||
+    Boolean(liveRecoveryCodeProof)
   );
   const credentials = ownerProofVerified ? await prisma.passkeyCredential.findMany({
     where: { userId: row!.userId, rpID, revokedAt: null },
@@ -582,7 +592,8 @@ export async function canRetainMultiMethodRecoveryBrowser(
       (proof === "TOTP" && row.recoveryTotpVerifiedAt !== null) ||
       (proof === "PASSKEY" && row.recoveryPasskeyVerifiedAt !== null) ||
       (proof === "RECOVERY_CODE" && Boolean(row.recoveryCodeVerifiedAt)));
-    if (row.status === "PENDING" && provenStrong.length === 0) return false;
+    const verifiedEmailForAdminReview = row.recoveryAdminReview && row.recoveryProofs.includes("EMAIL") && Boolean(row.emailVerifiedAt);
+    if (row.status === "PENDING" && provenStrong.length === 0 && !verifiedEmailForAdminReview) return false;
     if (row.status === "APPROVED" && !isRecoveryProofSatisfied(row.recoveryProofs, row.recoveryAdminReview, row)) return false;
     if (provenStrong.length) {
       try {
