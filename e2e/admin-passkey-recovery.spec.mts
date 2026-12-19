@@ -8,6 +8,7 @@ import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { recoveryChoiceLocator, selectRecoveryMethod } from "./recovery-methods.mts";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety guard is intentionally a JavaScript module.
@@ -142,14 +143,14 @@ async function installVirtualAuthenticator(context: BrowserContext, page: Page,
 async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owner) {
   await page.goto(`${hub}/admin/security`);
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
+  const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
   await expect(manager).toBeVisible();
   const optionsResponse = () => page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/passkeys" &&
     response.request().method() === "POST" &&
     response.request().postDataJSON()?.action === "admin-register-options",
   { timeout: 10_000 });
-  const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   await expect(add).toBeDisabled();
   // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
   // Passkey registration must require that real factor proof.
@@ -171,8 +172,8 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
   // otherwise App Router can preserve stale client state across the action.
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
-  const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
+  const renewedAdd = renewed.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   await expect(renewed).toBeVisible();
   await expect(renewedAdd).toBeDisabled();
   await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
@@ -191,8 +192,8 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
 async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
   const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
   const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
-  const nameInput = manager.getByLabel("Nome da passkey");
-  const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
+  const nameInput = manager.getByLabel("Nome da chave de acesso");
+  const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   // After the elevation Server Action, the HTML may arrive before React
   // hydrates. Filling that pre-hydration DOM does not update controlled state.
   // Retry real form input until React enables its own button, with a short gate.
@@ -215,9 +216,10 @@ async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, d
 async function startPasskeyAdminRecovery(page: Page, email: string) {
   await page.goto(`${hub}/recover`);
   await expect(page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo" })).toBeVisible();
-  await expect(page.locator('input[name="method"][value="PASSKEY_ADMIN"]')).toBeVisible();
+  await expect(recoveryChoiceLocator(page, "PASSKEY")).toBeVisible();
+  await expect(recoveryChoiceLocator(page, "ADMIN_REVIEW")).toBeVisible();
   await page.getByLabel("E-mail da conta", { exact: true }).fill(email);
-  await page.locator('input[name="method"][value="PASSKEY_ADMIN"]').check();
+  await selectRecoveryMethod(page, "PASSKEY_ADMIN");
   const post = page.waitForResponse(response => new URL(response.url()).pathname === "/recover" &&
     response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
   await page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();
@@ -297,7 +299,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await target.context.clearCookies(); // Recovery is unauthenticated but Hub Access still required.
     await target.page.goto(`${hub}/recover`);
     await target.page.getByLabel("E-mail da conta", { exact: true }).fill(owner.email);
-    await target.page.locator('input[name="method"][value="PASSKEY_ADMIN"]').check();
+    await selectRecoveryMethod(target.page, "PASSKEY_ADMIN");
     await target.page.locator('form input[name="csrfToken"]').first().evaluate(input => {
       (input as HTMLInputElement).value = "invalid-test-only-csrf";
     });
@@ -346,8 +348,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     assertRecoveryCookies(await target.context.cookies(hub), requestId);
     assertRecoveryCookies(await synthetic.context.cookies(hub), unknownId);
     await expect(synthetic.page.getByRole("heading", { level: 1, name: "Recuperar acesso administrativo", exact: true })).toBeVisible();
-    await expect(synthetic.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar com passkey" })).toBeVisible();
-    await expect(target.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar com passkey" })).toBeVisible();
+    await expect(synthetic.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar chave de acesso" })).toBeVisible();
+    await expect(target.page.locator('[aria-label="Chave de acesso"]').getByRole("button", { name: "Confirmar chave de acesso" })).toBeVisible();
     expect(await publicRecoveryView(synthetic.page),
       "unknown ADMIN and enrolled ADMIN must have the same visible recovery page and actionable controls before proof")
       .toEqual(await publicRecoveryView(target.page));
@@ -363,7 +365,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "an unverified PASSKEY_ADMIN request must not reach the independent reviewer's approvable queue").toHaveCount(0);
 
     const factor = target.page.locator('[aria-label="Chave de acesso"]');
-    await factor.getByRole("button", { name: "Confirmar com passkey" }).click();
+    await factor.getByRole("button", { name: "Confirmar chave de acesso" }).click();
     await expect(factor.getByRole("status")).toContainText("Confirmada.");
     expect((await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } })).recoveryPasskeyVerifiedAt).not.toBeNull();
     await expect(target.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
@@ -870,7 +872,7 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
       reviewedByUserId: null, bootstrapSessionId: null });
     expect(await current.page.evaluate(() => window.isSecureContext), "Hub WebAuthn requires a secure browser context").toBe(true);
     const proofButton = current.page.locator('[aria-label="Chave de acesso"]')
-      .getByRole("button", { name: "Confirmar com passkey", exact: true });
+      .getByRole("button", { name: "Confirmar chave de acesso", exact: true });
     await expect(proofButton).toBeEnabled();
     // Let Chromium sign with the still-active resident credential. Intercept
     // the genuine Next assertion-finish POST only AFTER the browser has signed,
@@ -934,7 +936,7 @@ test("Chromium ADMIN: a revoked Hub passkey cannot prove an already-bound PASSKE
     });
     await proofButton.click();
     await expect(current.page.locator('[aria-label="Chave de acesso"] [role="alert"]'))
-      .toContainText("Não foi possível confirmar a passkey");
+      .toContainText("chave de acesso");
     const diagnostics = JSON.stringify({ requests: requestDiagnostics, responses: actionCalls, cdPAsserted: signedAssertions });
     expect(interceptionFailure, `WebAuthn trace: ${diagnostics}`)
       .toBeUndefined();
