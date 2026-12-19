@@ -335,17 +335,26 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
 
     await page.getByRole("link", { name: "Segurança", exact: true }).click();
     await expect(page).toHaveURL(hubUrl + "/admin/security");
+    await page.waitForLoadState("networkidle");
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await assertAdminSkipLink(page);
 
     adminJourneyPhase = "administrative-credential-setup";
     const workspace = page.locator(".admin-security-workspace");
     const administrativePassword = randomBytes(32).toString("base64url");
-    await workspace.getByRole("button", { name: /Configurar senha de administrador/u }).click();
+    const credentialTask = workspace.getByRole("button", { name: /Configurar senha de administrador/u });
+    await credentialTask.click();
+    await expect(credentialTask).toHaveAttribute("aria-pressed", "true");
     const credentialForm = workspace.locator("form");
-    await credentialForm.getByRole("button", { name: /Senha de administrador/u }).click();
-    await credentialForm.getByRole("button", { name: /Código por e-mail/u }).click();
-    await credentialForm.locator('input[name="administrativePassword"]').fill(fixture.admin.password);
+    const credentialPasswordProof = credentialForm.getByRole("button", { name: /Senha de administrador/u });
+    const credentialEmailProof = credentialForm.getByRole("button", { name: /Código por e-mail/u });
+    await credentialPasswordProof.click();
+    await expect(credentialPasswordProof).toHaveAttribute("aria-pressed", "true");
+    await credentialEmailProof.click();
+    await expect(credentialEmailProof).toHaveAttribute("aria-pressed", "true");
+    const administrativePasswordInput = credentialForm.locator('input[name="administrativePassword"]');
+    await expect(administrativePasswordInput).toBeVisible();
+    await administrativePasswordInput.fill(fixture.admin.password);
     await credentialForm.locator('input[name="newPassword"]').fill(administrativePassword);
     await credentialForm.locator('input[name="confirmPassword"]').fill(administrativePassword);
     await credentialForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
@@ -356,6 +365,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const credentialSetupReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
     await credentialForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     await credentialSetupReload;
+    await page.waitForLoadState("networkidle");
     const credentialState = await prisma.administrativeCredential.findUniqueOrThrow({
       where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true }
     });
@@ -367,12 +377,18 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationForm = workspace.locator("form");
     adminJourneyPhase = "security-elevation";
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
-    await elevationForm.getByRole("button", { name: /Senha de administrador/u }).click();
-    await elevationForm.getByRole("button", { name: /Código por e-mail/u }).click();
+    const elevationPasswordProof = elevationForm.getByRole("button", { name: /Senha de administrador/u });
+    const elevationEmailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
+    await elevationPasswordProof.click();
+    await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+    await elevationEmailProof.click();
+    await expect(elevationEmailProof).toHaveAttribute("aria-pressed", "true");
+    const elevationAdministrativePasswordInput = elevationForm.locator('input[name="administrativePassword"]');
+    await expect(elevationAdministrativePasswordInput).toBeVisible();
     const pendingBeforeInvalid = await prisma.securityElevation.count({
       where: { userId: fixture.admin.id, scope: "PROJECT_CONNECTION_MANAGE", status: "PENDING" }
     });
-    await elevationForm.locator('input[name="administrativePassword"]').fill(randomBytes(32).toString("base64url"));
+    await elevationAdministrativePasswordInput.fill(randomBytes(32).toString("base64url"));
     await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     await expect(elevationForm.getByRole("alert")).toContainText("Não foi possível concluir");
     expect(await prisma.securityElevation.count({
@@ -380,7 +396,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     })).toBe(pendingBeforeInvalid);
 
     await elevationForm.locator('select[name="scope"]').selectOption("PROJECT_CONNECTION_MANAGE");
-    await elevationForm.locator('input[name="administrativePassword"]').fill(administrativePassword);
+    await elevationAdministrativePasswordInput.fill(administrativePassword);
     await elevationForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     await expect(elevationForm.locator('input[name="emailCode"]')).toBeVisible();
     const elevationRequestKey = await elevationForm.locator('input[name="requestKey"]').inputValue();
