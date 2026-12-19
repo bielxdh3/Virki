@@ -383,6 +383,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const proofPressedBeforeClick = await elevationPasswordProof.getAttribute("aria-pressed");
     const proofCardsBeforeClickPath = testInfo.outputPath("admin-elevation-proof-before-click.png");
     await elevationProofCards.screenshot({ path: proofCardsBeforeClickPath });
+    await context.tracing.start({ screenshots: false, snapshots: false, sources: false });
     try {
       expect(proofPressedBeforeClick).toBe("false");
       await elevationPasswordProof.click();
@@ -390,15 +391,19 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     } catch (error) {
       const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
       // Keep failure evidence to the proof choices and state values, without form contents or network data.
+      const proofTracePath = testInfo.outputPath("admin-elevation-proof-trace.zip");
       const proofCardsAfterCheckPath = testInfo.outputPath("admin-elevation-proof-after-check.png");
       const proofStatePath = testInfo.outputPath("admin-elevation-proof-state.json");
+      await context.tracing.stop({ path: proofTracePath });
       await elevationProofCards.screenshot({ path: proofCardsAfterCheckPath });
       await writeFile(proofStatePath, JSON.stringify({ before: proofPressedBeforeClick, after: proofPressedAfterCheck }));
+      await testInfo.attach("admin-elevation-proof-trace", { path: proofTracePath, contentType: "application/zip" });
       await testInfo.attach("admin-elevation-proof-before-click", { path: proofCardsBeforeClickPath, contentType: "image/png" });
       await testInfo.attach("admin-elevation-proof-after-check", { path: proofCardsAfterCheckPath, contentType: "image/png" });
       await testInfo.attach("admin-elevation-proof-state", { path: proofStatePath, contentType: "application/json" });
       throw error;
     }
+    await context.tracing.stop();
     await elevationEmailProof.click();
     await expect(elevationEmailProof).toHaveAttribute("aria-pressed", "true");
     const elevationAdministrativePasswordInput = elevationForm.locator('input[name="administrativePassword"]');
