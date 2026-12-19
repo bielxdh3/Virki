@@ -106,6 +106,26 @@ test("password-verified backup factor selection reaches the public route without
   assert.equal(response.headers.get("cache-control"), "private, no-store, max-age=0, must-revalidate");
 });
 
+test("Google OIDC start and callback stay public on the USER portal without opening account or Hub routes", async () => {
+  for (const path of ["/api/login/google/start", "/api/login/google/callback"]) {
+    const response = await evaluateProxyRequest(new NextRequest(`https://portal.biel.dev.br${path}`, {
+      headers: { host: "portal.biel.dev.br" }
+    }), env);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.headers.get("x-middleware-request-x-virki-audit-route"), path);
+  }
+
+  const protectedRoute = await evaluateProxyRequest(new NextRequest("https://portal.biel.dev.br/api/account/security/google/start", {
+    method: "POST", headers: { host: "portal.biel.dev.br" }
+  }), env);
+  assert.equal(protectedRoute.status, 307);
+  const hubRoute = await evaluateProxyRequest(new NextRequest("https://hub.biel.dev.br/api/login/google/callback", {
+    headers: { host: "hub.biel.dev.br" }
+  }), { ...env, NODE_ENV: "production", VIRKI_HUB_PERIMETER_MODE: "native" });
+  assert.equal(hubRoute.status, 307);
+  assert.equal(hubRoute.headers.get("location"), "https://hub.biel.dev.br/login");
+});
+
 test("login page POSTs reject absent and cross-origin Server Action requests before Next dispatch", async () => {
   const native = { ...env, NODE_ENV: "production", VIRKI_HUB_PERIMETER_MODE: "native" };
   for (const host of ["hub.biel.dev.br", "portal.biel.dev.br"]) {

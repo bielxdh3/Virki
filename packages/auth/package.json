@@ -20,6 +20,8 @@
     "./passkeys": "./src/passkeys.ts",
     "./account-invitation": "./src/account-invitation.ts",
     "./oidc-secrets": "./src/oidc-secrets.ts",
+    "./google-oidc": "./src/google-oidc.ts",
+    "./google-federation": "./src/google-federation.ts",
     "./selector-storage": "./src/selector-storage.ts",
     "./oidc-connection": "./src/oidc-connection.ts",
     "./administration": "./src/administration.ts",

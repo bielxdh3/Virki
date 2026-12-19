@@ -24,6 +24,7 @@ test("expired auth cleanup prunes only persisted-expired records and preserves p
   const tables = {
     passkeyChallenge: [{ id: "expired", expiresAt: expired }, { id: "boundary", expiresAt: now }, { id: "future", expiresAt: future }],
     deviceChallenge: [{ id: "expired", expiresAt: expired }, { id: "future", expiresAt: future }],
+    googleOidcAttempt: [{ id: "expired", expiresAt: expired }, { id: "boundary", expiresAt: now }, { id: "future", expiresAt: future }],
     accountRecoveryRequest: [
       { id: "expired", expiresAt: expired },
       { id: "boundary", expiresAt: now },
@@ -65,6 +66,7 @@ test("expired auth cleanup prunes only persisted-expired records and preserves p
   const transaction = {
     passkeyChallenge: deleteExpired("passkeyChallenge", tables.passkeyChallenge),
     deviceChallenge: deleteExpired("deviceChallenge", tables.deviceChallenge),
+    googleOidcAttempt: deleteExpired("googleOidcAttempt", tables.googleOidcAttempt),
     accountRecoveryRequest: deleteExpired("accountRecoveryRequest", tables.accountRecoveryRequest),
     recoveryEmailRebind: deleteExpired("recoveryEmailRebind", tables.recoveryEmailRebind),
     trustedDevice: deleteExpiredRememberedGrants,
@@ -85,15 +87,16 @@ test("expired auth cleanup prunes only persisted-expired records and preserves p
   };
 
   const result = await cleanup(transaction as never, now);
-  assert.deepEqual(result, { passkeyChallenges: 2, deviceChallenges: 1, accountRecoveryRequests: 2, recoveryEmailRebinds: 1, trustedDevices: 2, securityElevations: 1 });
+  assert.deepEqual(result, { passkeyChallenges: 2, deviceChallenges: 1, googleOidcAttempts: 2, accountRecoveryRequests: 2, recoveryEmailRebinds: 1, trustedDevices: 2, securityElevations: 1 });
   assert.deepEqual(tables.passkeyChallenge.map(({ id }) => id), ["future"]);
   assert.deepEqual(tables.deviceChallenge.map(({ id }) => id), ["future"]);
+  assert.deepEqual(tables.googleOidcAttempt.map(({ id }) => id), ["future"]);
   assert.deepEqual(tables.accountRecoveryRequest.map(({ id }) => id), ["expired-subchallenge-only"]);
   assert.deepEqual(tables.recoveryEmailRebind.map(({ id }) => id), ["future"]);
   assert.deepEqual(tables.trustedDevice.map(({ id }) => id), ["active-remembered-grant", "unbounded-trusted-device", "revoked-valid-device"]);
   assert.deepEqual(tables.securityElevation.map(({ id, status }) => [id, status]), [["expired-manual-active", "ACTIVE"], ["future-active", "ACTIVE"]]);
   assert.deepEqual(calls.filter(({ model }) => model !== "securityElevation.expire").map(({ where }) => where), [
-    { expiresAt: { lte: now } }, { expiresAt: { lte: now } }, { expiresAt: { lte: now } },
+    { expiresAt: { lte: now } }, { expiresAt: { lte: now } }, { expiresAt: { lte: now } }, { expiresAt: { lte: now } },
     { expiresAt: { lte: now } }, { rememberedUntil: { lte: now } },
     { expiresAt: { lte: now }, status: { not: "ACTIVE" } }
   ]);

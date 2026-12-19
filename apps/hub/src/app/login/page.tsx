@@ -7,6 +7,7 @@ import { getSurface, safeReturnTo, requestHost } from "../../lib/surface";
 import { passkeysEnabledForRequest } from "@virki/auth/passkeys";
 import { PasskeyLogin } from "./passkey-login";
 import { PasswordField } from "../password-field";
+import { readGoogleOidcCredentials } from "@virki/auth/google-oidc";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +24,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
   const loginRole = surface === "hub" ? "ADMIN" : "USER";
   if (session && !reauth) redirect(returnTo ?? (session.user.role === "ADMIN" ? "/admin/accounts" : "/"));
   const csrfToken = createCsrfToken({ scope: "login" });
+  const googleLoginEnabled = (surface === "portal" || surface === "local") && readGoogleOidcCredentials() !== null;
 
   return (
     <main className="auth-page">
@@ -42,9 +44,11 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
             <label htmlFor="login-password">Senha</label>
             <PasswordField id="login-password" name="password" autoComplete="current-password" maxLength={256} required />
           </div>
-          {params?.error ? <p className="form-error" role="alert">E-mail ou senha inválidos.</p> : null}
+          {params?.error && params.error !== "google-login" && params.error !== "google-unavailable" ? <p className="form-error" role="alert">E-mail ou senha inválidos.</p> : null}
+          {params?.error === "google-login" || params?.error === "google-unavailable" ? <p className="form-error" role="alert">Nao foi possivel entrar com Google. Verifique se a conta esta vinculada e tente novamente.</p> : null}
           <button className="button-primary" type="submit">Entrar</button>
         </form>
+        {googleLoginEnabled ? <p><a className="button-secondary" href={`/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`}>Continuar com Google</a></p> : null}
         {passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, loginRole) ? <PasskeyLogin role={loginRole} returnTo={returnTo ?? "/"} /> : null}
         <a className="subtle-link" href="/recover">Recuperar conta</a>
       </section>
