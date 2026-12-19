@@ -384,7 +384,7 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   const deployStage = serverScript.indexOf('if [[ "$action" == deploy || "$action" == first-install || "$action" == first-install-recovery ]]; then\n  if [[ "$action" == first-install ]]; then verify_fresh_install_target; fi\n  if [[ "$action" == first-install-recovery ]]; then verify_first_install_recovery_target; fi\n  load_production_images\n  install_source\nfi', stateLock);
   const imageValidation = serverScript.indexOf("load_production_images", deployStage);
   const sourceInstall = serverScript.indexOf("install_source", imageValidation);
-  const acceptedRevision = serverScript.indexOf("verify_revision", deployStage);
+  const acceptedRevision = serverScript.indexOf("verify_action_revision", deployStage);
   const backupValidation = serverScript.indexOf("create_verified_backup", acceptedRevision);
   const verifyHost = serverScript.indexOf("verify_host", dispatch);
   assert.ok(dispatch < verifyHost && verifyHost < stateLock && stateLock < deployStage && deployStage < imageValidation && imageValidation < sourceInstall && sourceInstall < acceptedRevision && acceptedRevision < backupValidation);
@@ -499,11 +499,14 @@ test("first-install resume reconciles Google OIDC config provisioned after sourc
     writeFileSync(googleEnv, "synthetic OAuth configuration\n", { mode: 0o600 });
     chmodSync(googleEnv, 0o600);
 
-    const result = spawnSync(bashExecutable, ["-c", [
+    const result = spawnSync(bashExecutable, ["-s"], {
+      input: [
       "set -euo pipefail",
       "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+      "stat() { if [[ \"$1\" == -c && \"$2\" == '%a' ]]; then printf '600\\n'; elif [[ \"$1\" == -c && \"$2\" == '%u' ]]; then id -u; else command stat \"$@\"; fi; }",
       "docker() { return 0; }",
-      "root=$(realpath -- \"$TEST_ROOT\")",
+      "find() { [[ \"$1\" == \"$backup_dir\" ]] || fail 'First-install resume inspected an unexpected backup directory.'; }",
+      "if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -u \"$TEST_ROOT\"); else root=\"$TEST_ROOT\"; fi",
       `revision=${stagedRevision}`,
       "release_dir=\"$root/releases\"",
       "for name in .env .env.oidc .env.oidc-data; do ln -s \"$root/$name\" \"$release_dir/$revision/$name\"; done",
@@ -520,13 +523,13 @@ test("first-install resume reconciles Google OIDC config provisioned after sourc
       "[[ -L \"$release_dir/$revision/.env.google-oidc\" ]] || fail 'Staged release was not reconciled.'",
       "[[ \"$(readlink -- \"$release_dir/$revision/.env.google-oidc\")\" == \"$root/.env.google-oidc\" ]] || fail 'Staged release links to the wrong Google OIDC file.'",
       "printf 'fresh-install-target-verified\\n'",
-    ].join("\n")], {
+      ].join("\n"),
       encoding: "utf8",
       timeout: 5_000,
-      env: { ...process.env, TEST_ROOT: root },
+      env: { ...process.env, MSYS: "winsymlinks:native", TEST_ROOT: root },
     });
 
-    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.error, undefined, `${String(result.error)} ${result.stderr}`);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "fresh-install-target-verified\n");
   } finally {
@@ -677,6 +680,135 @@ test("first-install recovery rejects an unexpected Google link on a historical p
     assert.equal(result.status, 79);
     assert.match(result.stderr, /Production source does not use the protected Hub Google OIDC environment file/u);
     assert.equal(result.stdout, "");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test("start and restart accept a protected Google OIDC file provisioned after release staging", { timeout: 20_000 }, () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const hasActionRevisionGate = serverScript.includes("verify_action_revision() {");
+  const functions = [
+    sourceFunction("validate_optional_google_oidc_env_file"),
+    sourceFunction("assert_optional_google_oidc_env_link"),
+    sourceFunction("reconcile_optional_google_oidc_env_link"),
+    sourceFunction("verify_revision"),
+    ...(hasActionRevisionGate ? [sourceFunction("verify_action_revision")] : []),
+    sourceFunction("assert_active_source"),
+  ].join("\n");
+  const revisionGateName = hasActionRevisionGate ? "verify_action_revision" : "verify_revision";
+  const revisionGateCall = serverScript.indexOf(`\n${revisionGateName}\n`);
+  const actionDispatch = serverScript.indexOf('case "$action" in', revisionGateCall);
+  assert.ok(revisionGateCall >= 0 && actionDispatch > revisionGateCall,
+    "the production revision gate runs before the start/restart action dispatch");
+  const startAction = serverScript.indexOf("  start)\n", actionDispatch);
+  const restartAction = serverScript.indexOf("  restart)\n", startAction);
+  const startTunnelAction = serverScript.indexOf("  start-tunnel)\n", restartAction);
+  assert.ok(startAction >= 0 && restartAction > startAction && startTunnelAction > restartAction,
+    "the production start and restart action bodies are available after the revision gate");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-start-google-oidc-provisioning-"));
+  const revision = "d".repeat(40);
+  const archiveHash = "e".repeat(64);
+  const actionBody = (action) => action === "start"
+    ? serverScript.slice(startAction, restartAction)
+    : serverScript.slice(restartAction, startTunnelAction);
+  const runAction = (action, unexpectedGooglePath = false) => {
+    const actionRoot = path.join(temporaryDirectory, `${action}${unexpectedGooglePath ? "-unexpected" : ""}`);
+    mkdirSync(actionRoot);
+    return spawnSync(bashExecutable, ["-s"], {
+      input: [
+      "set -euo pipefail",
+      "fail() { printf '%s\\n' \"$1\" >&2; exit 78; }",
+      "stat() { if [[ \"$1\" == -c && \"$2\" == '%a' ]]; then printf '600\\n'; elif [[ \"$1\" == -c && \"$2\" == '%u' ]]; then id -u; else command stat \"$@\"; fi; }",
+      "if command -v cygpath >/dev/null 2>&1; then root=$(cygpath -u \"$TEST_ROOT\"); else root=\"$TEST_ROOT\"; fi",
+      `revision=${revision}`,
+      `archive_hash=${archiveHash}`,
+      "release_dir=\"$root/releases\"",
+      "release=\"$release_dir/$revision\"",
+      "mkdir -p \"$release/infra\"",
+      "for name in .env .env.oidc .env.oidc-data; do printf 'synthetic protected configuration\\n' > \"$root/$name\"; chmod 600 \"$root/$name\"; ln -s \"$root/$name\" \"$release/$name\"; done",
+      "printf 'synthetic protected Google OIDC configuration\\n' > \"$root/.env.google-oidc\"",
+      "chmod 600 \"$root/.env.google-oidc\"",
+      "if [[ \"$TEST_UNEXPECTED_GOOGLE_PATH\" == true ]]; then printf 'unexpected release content\\n' > \"$release/.env.google-oidc\"; fi",
+      "printf 'services: {}\\n' > \"$release/infra/docker-compose.prod.yml\"",
+      "printf 'services: {}\\n' > \"$release/infra/docker-compose.cloudflare.yml\"",
+      "printf 'revision=%s\\narchive_sha256=%s\\n' \"$revision\" \"$archive_hash\" > \"$release/.virki-release\"",
+      "printf 'source=verified-archive\\nbranch=main\\nclean=true\\nci=success\\nrevision=%s\\narchive_sha256=%s\\n' \"$revision\" \"$archive_hash\" > \"$root/.virki-source-state\"",
+      "printf '%s\\n' \"$revision\" > \"$root/.virki-deploy-revision\"",
+      "root=\"$root\"",
+      "revision=\"$revision\"",
+      "source_state_path=\"$root/.virki-source-state\"",
+      "revision_path=\"$root/.virki-deploy-revision\"",
+      "source_dir=",
+      "action=\"$TEST_ACTION\"",
+      "current_link=\"$root/current\"",
+      "action_log=\"$root/.test-action.log\"",
+      "ln -s \"releases/$revision\" \"$current_link\"",
+      functions,
+      "assert_no_maintenance() { [[ ! -e \"$root/.virki-maintenance\" && ! -L \"$root/.virki-maintenance\" ]] || fail 'Unexpected maintenance marker.'; }",
+      "stop_routed_services() { printf 'cleanup\\n' >> \"$action_log\"; }",
+      "compose() {",
+      "  if [[ \"$*\" == 'stop cloudflared' ]]; then",
+      "    [[ -L \"$source_dir/.env.google-oidc\" && \"$(readlink -- \"$source_dir/.env.google-oidc\")\" == \"$root/.env.google-oidc\" ]] || fail 'Start/restart reached Compose before Google OIDC reconciliation.'",
+      "    printf 'google-link-ready\\n' >> \"$action_log\"",
+      "  fi",
+      "  printf 'compose:%s\\n' \"$*\" >> \"$action_log\"",
+      "  [[ \"$*\" != 'up --detach postgres' ]] || return 79",
+      "  return 0",
+      "}",
+      "if [[ \"$TEST_UNEXPECTED_GOOGLE_PATH\" == true ]]; then",
+      "  set +e",
+      `  (${revisionGateName})`,
+      "  verification_status=$?",
+      "  set -e",
+      "  [[ \"$verification_status\" == 78 ]] || fail 'An unexpected Google OIDC release path was not rejected.'",
+      "  [[ \"$(cat -- \"$release/.env.google-oidc\")\" == 'unexpected release content' ]] || fail 'Unexpected Google OIDC release content was changed.'",
+      "  printf 'unexpected source content preserved\\n'",
+      "else",
+      `  ${revisionGateName}`,
+      '  case "$action" in',
+      actionBody(action),
+      "    *) fail 'The production action was not selected.' ;;",
+      "  esac",
+      "fi",
+      ].join("\n"),
+      encoding: "utf8",
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        MSYS: "winsymlinks:native",
+        TEST_ROOT: actionRoot,
+        TEST_ACTION: action,
+        TEST_UNEXPECTED_GOOGLE_PATH: String(unexpectedGooglePath),
+      },
+    });
+  };
+
+  try {
+    for (const action of ["start", "restart"]) {
+      const result = runAction(action);
+      assert.equal(result.error, undefined, String(result.error));
+      assert.equal(result.status, 79, `${action} must reach the isolated Compose stub: ${result.stderr}`);
+      const actionLog = readFileSync(path.join(temporaryDirectory, action, ".test-action.log"), "utf8");
+      const linkProof = actionLog.indexOf("google-link-ready\n");
+      const firstComposeCall = actionLog.indexOf("compose:stop cloudflared\n");
+      assert.ok(linkProof >= 0 && firstComposeCall > linkProof,
+        `${action} must reconcile the optional link before its first service operation`);
+      assert.match(actionLog, /compose:up --detach postgres\n/u, `${action} reaches its real Compose call path`);
+    }
+    const unexpected = runAction("start", true);
+    assert.equal(unexpected.error, undefined, String(unexpected.error));
+    assert.equal(unexpected.status, 0, unexpected.stderr);
+    assert.match(unexpected.stderr, /Production source does not use the protected Hub Google OIDC environment file/u);
+    assert.equal(unexpected.stdout, "unexpected source content preserved\n");
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }

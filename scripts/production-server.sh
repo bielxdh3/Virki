@@ -211,6 +211,9 @@ acquire_state_lock() {
 }
 
 verify_revision() {
+  local action_context=${1:-}
+  [[ $# -le 1 && ( -z "$action_context" || "$action_context" == start || "$action_context" == restart ) ]] ||
+    fail 'Production revision verification mode is invalid.'
   [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected production revision is invalid.'
   [[ -f "$revision_path" && ! -L "$revision_path" && "$(cat -- "$revision_path")" == "$revision" ]] || fail 'Requested revision does not match the production source marker.'
   local release="$release_dir/$revision" archive_hash
@@ -230,7 +233,24 @@ verify_revision() {
   [[ -L "$source_dir/.env" && "$(readlink -- "$source_dir/.env")" == "$root/.env" ]] || fail 'Production source does not use the remote environment file.'
   [[ -L "$source_dir/.env.oidc" && "$(readlink -- "$source_dir/.env.oidc")" == "$root/.env.oidc" ]] || fail 'Production source does not use the remote OIDC environment file.'
   [[ -L "$source_dir/.env.oidc-data" && "$(readlink -- "$source_dir/.env.oidc-data")" == "$root/.env.oidc-data" ]] || fail 'Production source does not use the remote OIDC data-key file.'
-  assert_optional_google_oidc_env_link "$source_dir"
+  local optional_google_oidc_source="$source_dir/.env.google-oidc"
+  if [[ ( "$action_context" == start || "$action_context" == restart ) &&
+    -f "$root/.env.google-oidc" && ! -L "$root/.env.google-oidc" &&
+    ! -e "$optional_google_oidc_source" && ! -L "$optional_google_oidc_source" ]]; then
+    : # Start/restart reconciles this one missing optional link after release identity is verified.
+  else
+    assert_optional_google_oidc_env_link "$source_dir"
+  fi
+}
+
+verify_action_revision() {
+  case "$action" in
+    start|restart)
+      verify_revision "$action"
+      reconcile_optional_google_oidc_env_link "$source_dir"
+      ;;
+    *) verify_revision ;;
+  esac
 }
 
 assert_active_source() {
@@ -3017,7 +3037,7 @@ if [[ "$action" == deploy || "$action" == first-install || "$action" == first-in
   load_production_images
   install_source
 fi
-verify_revision
+verify_action_revision
 
 if [[ "$action" == deploy || "$action" == backup-verify || "$action" == backup-verify-prepared || "$action" == first-install-recovery || "$action" == rehearse-prepared || "$action" == recover-prepared ]]; then
   assert_backup_encryption_ready
