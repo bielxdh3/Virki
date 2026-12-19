@@ -1231,7 +1231,7 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
   const request = await prisma.accountRecoveryRequest.findUnique({ where: { id: requestId }, select: { id: true, requestKeyHash: true, userId: true, emailAddressHash: true, status: true, purpose: true, recoveryProofs: true, recoveryRole: true, recoveryAdminReview: true, recoveryBrowserHash: true, emailVerifiedAt: true, recoveryPasskeyVerifiedAt: true, recoveryTotpVerifiedAt: true, recoveryCodeVerifiedAt: true, recoveryCodeId: true, recoveryNewEmail: true, recoveryNewEmailVerifiedAt: true, reviewedByUserId: true, expiresAt: true, user: { select: { email: true, emailNormalized: true, role: true, isActive: true, accountStatus: true } } } });
   if (!request || !isAccountRecoveryEligible(request.user, expectedRole) || !safeEqual(request.requestKeyHash, requestKeyHash) || request.status !== "APPROVED" || request.expiresAt <= recoveryNow(now) || request.emailAddressHash !== hashEmailAddress(request.user.emailNormalized ?? request.user.email) || (!request.recoveryProofs.length && request.purpose !== "INVITATION")) throw new SecurityMutationError();
   if (Boolean(request.recoveryProofs.length) !== Boolean(request.recoveryBrowserHash) ||
-    (request.recoveryProofs.length ? request.recoveryRole !== expectedRole || !isRecoveryCapabilityAuthorized(request, requestKey, browserToken) : Boolean(request.recoveryRole))) throw new SecurityMutationError();
+    (request.recoveryProofs.length ? request.recoveryRole !== expectedRole || !isRecoveryCapabilityAuthorized(request, requestKey, browserToken, expectedRole) : Boolean(request.recoveryRole))) throw new SecurityMutationError();
   if (request.recoveryProofs.includes("PASSKEY") && (process.env.VIRKI_PASSKEYS_ENABLED !== "true" || (expectedRole === "ADMIN" && process.env.VIRKI_ADMIN_PASSKEYS_ENABLED !== "true"))) throw new SecurityMutationError();
   if (needsRecoveryNewMailbox(request.recoveryProofs) &&
     (!request.recoveryNewEmail || !request.recoveryNewEmailVerifiedAt)) throw new SecurityMutationError();
@@ -1271,7 +1271,7 @@ export async function consumeApprovedAccountRecovery(requestId: string, requestK
       current.recoveryNewEmail === (current.user.emailNormalized ?? current.user.email.trim().toLowerCase()) ||
       await transaction.user.count({ where: { OR: [{ email: current.recoveryNewEmail }, { emailNormalized: current.recoveryNewEmail }] } }) !== 0)) throw new SecurityMutationError();
     if (current.recoveryProofs.length) {
-      if (!isRecoveryCapabilityAuthorized(current, requestKey, browserToken)) throw new SecurityMutationError();
+      if (!isRecoveryCapabilityAuthorized(current, requestKey, browserToken, expectedRole)) throw new SecurityMutationError();
       if (current.recoveryAdminReview && (!reviewerId || current.reviewedByUserId !== reviewerId)) throw new SecurityMutationError();
       await requireLiveRecoveryProofsInTransaction(transaction, current);
     }

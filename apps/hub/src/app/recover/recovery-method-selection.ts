@@ -34,8 +34,9 @@ const POLICIES: Record<RecoveryRequestMethod, RecoveryPolicy> = {
   TOTP_ADMIN: { proofs: ["TOTP"], adminReview: true }
 };
 
-export function recoveryPolicyFromMethod(value: unknown): RecoveryPolicy | null {
-  if (typeof value !== "string" || !Object.hasOwn(POLICIES, value)) return null;
+export function recoveryPolicyFromMethod(value: unknown, expectedRole?: "USER" | "ADMIN"): RecoveryPolicy | null {
+  if (typeof value !== "string" || !Object.hasOwn(POLICIES, value) ||
+      (expectedRole === "ADMIN" && value === "RECOVERY_CODE")) return null;
   const policy = POLICIES[value as RecoveryRequestMethod];
   return { proofs: [...policy.proofs], adminReview: policy.adminReview };
 }

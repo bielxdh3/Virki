@@ -303,6 +303,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
 
     await target.context.clearCookies(); // Recovery is unauthenticated but Hub Access still required.
     await target.page.goto(`${hub}/recover`);
+    await expect(target.page.locator('input[name="method"][value="RECOVERY_CODE"]'),
+      "the Hub must never offer recovery codes for ADMIN accounts").toHaveCount(0);
     await target.page.getByLabel("E-mail da conta", { exact: true }).fill(owner.email);
     await target.page.locator('input[name="method"][value="PASSKEY_ADMIN"]').check();
     await target.page.locator('form input[name="csrfToken"]').first().evaluate(input => {
@@ -365,7 +367,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     reviewerSession = await attachSession(independent.context, db, reviewer.id);
     await independent.page.goto(`${hub}/admin/security`);
     await expect(independent.page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-    const reviewRow = independent.page.locator("article.list-row").filter({ hasText: owner.email });
+    const workspace = independent.page.locator(".admin-security-workspace");
+    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
+    const reviewRow = workspace.locator("article.list-row").filter({ hasText: owner.email });
     await expect(reviewRow,
       "an unverified PASSKEY_ADMIN request must not reach the independent reviewer's approvable queue").toHaveCount(0);
 
@@ -376,6 +380,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(target.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
 
     await independent.page.reload();
+    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
     await expect(reviewRow).toBeVisible();
     await expect(reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
     const beforeDeniedApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
@@ -415,7 +420,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "denied approval must not write a successful account recovery approval audit")
       .toBe(successfulApprovalAuditBefore);
     await elevateWithUi(independent.page, db, reviewer, "ACCOUNT_STATE_CHANGE");
-    const elevatedRow = independent.page.locator("article.list-row").filter({ hasText: owner.email });
+    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
+    const elevatedRow = workspace.locator("article.list-row").filter({ hasText: owner.email });
     await expect(elevatedRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
     const approvedActionPost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&

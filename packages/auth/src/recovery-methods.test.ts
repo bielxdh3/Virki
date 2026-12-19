@@ -7,6 +7,27 @@ import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, ge
 import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
+test("ADMIN account recovery rejects recovery-code policies while USER recovery keeps them", () => {
+  const codePolicy = { proofs: ["RECOVERY_CODE"], adminReview: false };
+  assert.deepEqual(normalizeRecoveryPolicy(codePolicy, "USER"), codePolicy);
+  assert.equal(normalizeRecoveryPolicy(codePolicy, "ADMIN"), null);
+});
+
+test("ADMIN recovery-code starts are rejected before persistence", async (context) => {
+  const originalTransaction = Object.getOwnPropertyDescriptor(prisma, "$transaction");
+  assert.ok(originalTransaction);
+  let transactions = 0;
+  Object.defineProperty(prisma, "$transaction", {
+    ...originalTransaction,
+    value: async () => { transactions++; throw new Error("rejected recovery must not reach persistence"); }
+  });
+  context.after(() => Object.defineProperty(prisma, "$transaction", originalTransaction));
+
+  await assert.rejects(startMultiMethodRecovery("admin@integration.invalid", "ADMIN",
+    { proofs: ["RECOVERY_CODE"], adminReview: false }, "pt-BR", () => new Date(), undefined, undefined, "hub.localhost"));
+  assert.equal(transactions, 0, "the role-specific policy must reject before charging limits or reading an account");
+});
+
 test("TOTP recovery checks the durable per-account quota as well as the request quota", async (context) => {
   const now = new Date();
   const userId = "totp-recovery-quota-owner";
@@ -382,7 +403,8 @@ test("proof checks never substitute a missing factor or a missing independent re
   assert.equal(isRecoveryProofSatisfied(["PASSKEY", "TOTP"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: null }), true);
   assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: null }), false);
   assert.equal(isRecoveryProofSatisfied(["EMAIL"], true, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, reviewedByUserId: "other-admin" }), false);
-  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }), true);
+  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }, "USER"), true);
+  assert.equal(isRecoveryProofSatisfied(["RECOVERY_CODE"], false, { emailVerifiedAt: null, recoveryPasskeyVerifiedAt: null, recoveryTotpVerifiedAt: null, recoveryCodeVerifiedAt: at, reviewedByUserId: null }, "ADMIN"), false);
   assert.equal(isRecoveryProofSatisfied([], false, { emailVerifiedAt: at, recoveryPasskeyVerifiedAt: at, recoveryTotpVerifiedAt: at, reviewedByUserId: "other-admin" }), false);
 });
 

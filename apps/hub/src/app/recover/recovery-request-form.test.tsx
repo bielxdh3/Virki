@@ -65,10 +65,13 @@ test("recovery method group name includes one-factor recovery codes", () => {
 });
 
 test("ADMIN-assisted recovery requires an independent factor and never offers email-only approval", () => {
-  const html = renderForm(["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"], true, "PASSKEY_ADMIN");
-  for (const method of ["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"]) {
+  const methods = (["RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"] as const)
+    .filter(method => recoveryPolicyFromMethod(method, "ADMIN")) as RecoveryRequestMethod[];
+  const html = renderForm(methods, true, "PASSKEY_ADMIN");
+  for (const method of ["PASSKEY_ADMIN", "TOTP_ADMIN"]) {
     assert.match(html, new RegExp(`value="${method}"`, "u"));
   }
+  assert.doesNotMatch(html, /value="RECOVERY_CODE"/u);
   assert.doesNotMatch(html, /EMAIL_ADMIN|E-mail \+ outro administrador/u);
   assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE"), { proofs: ["RECOVERY_CODE"], adminReview: false });
   assert.equal(recoveryPolicyFromMethod("EMAIL_ADMIN"), null);
@@ -166,6 +169,10 @@ test("server-facing policies bind each selected method to exactly its required i
   assert.equal(recoveryPolicyFromMethod("EMAIL_ONLY"), null);
   assert.equal(recoveryPolicyFromMethod("__proto__"), null);
   assert.equal(recoveryPolicyFromMethod({ proofs: ["EMAIL"] }), null);
+  assert.equal(recoveryPolicyFromMethod("RECOVERY_CODE", "ADMIN"), null,
+    "ADMIN recovery must never accept a recovery-code method");
+  assert.deepEqual(recoveryPolicyFromMethod("RECOVERY_CODE", "USER"),
+    { proofs: ["RECOVERY_CODE"], adminReview: false }, "USER recovery keeps its recovery-code method");
   for (const method of ["PASSKEY_EMAIL", "TOTP_EMAIL", "PASSKEY_TOTP", "RECOVERY_CODE", "PASSKEY_ADMIN", "TOTP_ADMIN"] as const) {
     assert.equal(recoveryMethodFromPolicy(recoveryPolicyFromMethod(method)!), method,
       "restoring a UI hint must map only a fixed independent proof policy");

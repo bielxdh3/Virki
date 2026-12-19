@@ -111,7 +111,7 @@ async function startSelectedRecovery(formData: FormData, expectedRole: "USER" | 
   // must not become the exact accepted abandonment acknowledgement.
   const selected = parseRecoveryStartMethod(readRaw(formData, "method"));
   const method = selected?.method ?? "";
-  const policy = recoveryPolicyFromMethod(method);
+  const policy = recoveryPolicyFromMethod(method, expectedRole);
   const email = readBoundedFormString(formData, "email", EMAIL_INPUT_MAX_LENGTH);
   // The author-facing 300-character cap uses Unicode code points. 600 UTF-16
   // units is the tightest transport ceiling for up to 300 astral characters;
@@ -132,7 +132,7 @@ async function startSelectedRecovery(formData: FormData, expectedRole: "USER" | 
   // replacing ANY existing pair (real or synthetic); treating them alike also
   // avoids making the pre-proof existence of an account observable.
   const replaceConfirmed = Boolean(selected?.confirmedRestart) || hasRecoveryRestartConsent(formData);
-  const existingPolicy = recoveryPolicyFromMethod(existingIntent?.method);
+  const existingPolicy = recoveryPolicyFromMethod(existingIntent?.method, expectedRole);
   const existing = existingIntent ? {
     requestId: existingIntent.requestId,
     requestKey: activeKey,

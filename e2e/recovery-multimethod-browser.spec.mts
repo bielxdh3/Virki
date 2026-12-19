@@ -867,7 +867,8 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
 test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pending email hold and fresh normal login", async ({ browser }) => {
   test.skip(!mandatoryPasskeyRecovery && !physicalPasskeyEnabled,
     "Physical USER PASSKEY_ADMIN recovery requires VIRKI_E2E_PASSKEYS=true.");
-  test.setTimeout(180_000);
+  // This full Portal proof and separate two-method Hub review reaches its final approved-state reload at the prior 180s CI cap.
+  test.setTimeout(240_000);
   if (!physicalPasskeyEnabled || productionMode) {
     throw new Error("USER PASSKEY_ADMIN requires the explicit non-production Portal RP WebAuthn gate.");
   }

@@ -42,7 +42,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
     : null;
   const recoveryPolicy = proven && params?.requestId && proven.requestId === params.requestId ? proven.policy
     : recoveryIntent && params?.requestId && recoveryIntent.requestId === params.requestId
-      ? recoveryPolicyFromMethod(recoveryIntent.method) : null;
+      ? recoveryPolicyFromMethod(recoveryIntent.method, expectedRole) : null;
   const isMultiMethodRequest = Boolean(params?.requestId && requestKey && browserToken && recoveryPolicy);
   // Unknown accounts receive the same pre-proof screen as legitimate requests.
   // Never fall back to the legacy "invalid link" branch for synthetic requests.
@@ -62,14 +62,11 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
   // Method availability is global, never account-specific, to prevent enrollment enumeration.
   // ADMIN credentials are enrolled separately under the hub relying party.
   const passkeysAvailable = passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, expectedRole);
-  const availableMethods: RecoveryRequestMethod[] = expectedRole === "USER"
-    ? ["RECOVERY_CODE", "TOTP_EMAIL",
-      ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
-      ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])]
-    : ["RECOVERY_CODE", "TOTP_EMAIL", ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
-      ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
-      ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])];
+  const availableMethods: RecoveryRequestMethod[] = ["RECOVERY_CODE", "TOTP_EMAIL",
+    ...(passkeysAvailable ? ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const : []),
+    ...(hasOtherActiveAdmin ? ["TOTP_ADMIN"] as const : []),
+    ...(passkeysAvailable && hasOtherActiveAdmin ? ["PASSKEY_ADMIN"] as const : [])]
+    .filter((method) => recoveryPolicyFromMethod(method, expectedRole) !== null);
   const candidateKey = cookieStore.get(RECOVERY_CANDIDATE_COOKIE)?.value;
   const now = new Date();
   const candidate = params?.switch === "1" && params.requestId && candidateKey
