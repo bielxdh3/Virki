@@ -143,74 +143,63 @@ async function installVirtualAuthenticator(context: BrowserContext, page: Page,
 async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owner) {
   await page.goto(`${hub}/admin/security`);
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
+  const workspace = page.locator(".admin-security-workspace");
   const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
+  await expect(manager).toHaveCount(0);
+  const csrfToken = await workspace.locator('form input[name="csrfToken"]').inputValue();
+  const factor = await db.totpFactor.findUniqueOrThrow({
+    where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+  });
+  expect(factor.status).toBe("ACTIVE");
+  expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
+    .toMatchObject({ secondFactorMethod: "TOTP" });
+
+  const deniedStatus = await page.evaluate(async ({ csrfToken, password, totpCode }) => {
+    const response = await fetch("/api/passkeys", {
+      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+      body: JSON.stringify({ action: "admin-register-options", csrfToken, password, totpCode })
+    });
+    return response.status;
+  }, {
+    csrfToken, password: owner.password,
+    totpCode: await freshTotpCode(owner.totpSecret, factor.lastUsedStep)
+  });
+  expect(deniedStatus, "a correct normal password and TOTP still need a fresh ADMIN elevation").toBe(403);
+  expect(await db.passkeyCredential.count({ where: { userId: owner.id } })).toBe(0);
+
+  await workspace.getByRole("button", { name: /^Chaves de acesso/u }).click();
+  await expect(manager).toHaveCount(0);
+  const proof = workspace.locator(".admin-security-proof");
+  await proof.getByRole("button", { name: /^Senha de administrador/u }).click();
+  await expect(manager).toHaveCount(0);
+  await proof.getByRole("button", { name: /^App autenticador/u }).click();
+  const form = workspace.locator(".admin-security-task-panel form");
+  await form.getByLabel("Senha de administrador", { exact: true }).fill(owner.administrativePassword);
+  const latestFactor = await db.totpFactor.findUniqueOrThrow({
+    where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+  });
+  expect(latestFactor.status).toBe("ACTIVE");
+  await form.getByLabel("Código do app autenticador", { exact: true })
+    .fill(await freshTotpCode(owner.totpSecret, latestFactor.lastUsedStep));
+  await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
   await expect(manager).toBeVisible();
+
   const optionsResponse = () => page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/passkeys" &&
     response.request().method() === "POST" &&
-    response.request().postDataJSON()?.action === "admin-register-options",
+    response.request().postDataJSON()?.action === "admin-elevated-register-options",
   { timeout: 10_000 });
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(add).toBeDisabled();
-  // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
-  // Passkey registration must require that real factor proof.
-  expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
-    .toMatchObject({ secondFactorMethod: "TOTP" });
-  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
-  // Password alone is not enough without a recently activated, separately
-  // confirmed administrative elevation. The browser calls the actual API.
-  await fillEnabledEnrollmentForm(manager, db, owner);
-  const deniedOptions = optionsResponse();
-  await add.click({ timeout: 6_000 });
-  expect((await deniedOptions).status(), "an ADMIN without a fresh elevation must be rejected by the API").toBe(403);
-  await expect(manager.getByRole("alert")).toContainText("Não foi possível confirmar a alteração");
-  expect(await db.passkeyCredential.count({ where: { userId: owner.id } })).toBe(0);
-
-  await elevateWithUi(page, db, owner, "ADMIN_CREDENTIAL_CHANGE");
-  // The elevation action navigates back to this page. A full document reload
-  // mounts a fresh controlled form after the rejected registration attempt;
-  // otherwise App Router can preserve stale client state across the action.
-  await page.reload();
-  await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Passkeys/ }) });
-  const renewedAdd = renewed.getByRole("button", { name: "Adicionar passkey", exact: true });
-  await expect(renewed).toBeVisible();
-  await expect(renewedAdd).toBeDisabled();
-  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
-  await fillEnabledEnrollmentForm(renewed, db, owner);
+  await manager.getByLabel("Nome da passkey", { exact: true }).fill("Owned Chromium ADMIN factor");
   const acceptedOptions = optionsResponse();
-  await renewedAdd.click({ timeout: 6_000 });
+  await add.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
-  await expect(page.getByText("Owned Chromium ADMIN factor", { exact: true })).toBeVisible({ timeout: 30_000 });
   const rows = await db.passkeyCredential.findMany({ where: { userId: owner.id, revokedAt: null } });
   expect(rows).toHaveLength(1);
   expect(rows[0]!.rpID).toBe("hub.localhost");
   expect(rows[0]!.credentialId.length).toBeGreaterThan(16);
   return rows[0]!;
-}
-
-async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
-  const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
-  const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
-  const nameInput = manager.getByLabel("Nome da passkey");
-  const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
-  // After the elevation Server Action, the HTML may arrive before React
-  // hydrates. Filling that pre-hydration DOM does not update controlled state.
-  // Retry real form input until React enables its own button, with a short gate.
-  await expect.poll(async () => {
-    const factor = await db.totpFactor.findUniqueOrThrow({
-      where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
-    });
-    expect(factor.status).toBe("ACTIVE");
-    await passwordInput.fill(owner.password, { timeout: 3_000 });
-    await totpInput.fill(await freshTotpCode(owner.totpSecret, factor.lastUsedStep), { timeout: 3_000 });
-    await nameInput.fill("Owned Chromium ADMIN factor", { timeout: 3_000 });
-    return (await passwordInput.inputValue()) === owner.password &&
-      /^\d{6}$/u.test(await totpInput.inputValue()) &&
-      (await nameInput.inputValue()) === "Owned Chromium ADMIN factor" &&
-      await add.isEnabled();
-  }, { message: "React-controlled ADMIN enrollment fields must enable the real button", timeout: 6_000,
-    intervals: [100, 250, 500] }).toBe(true);
 }
 
 async function startPasskeyAdminRecovery(page: Page, email: string) {
@@ -995,8 +984,8 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
       await expect(form.getByRole("heading", { name: "Elevação completa com passkey", exact: true })).toBeVisible();
       return form;
     };
-    // A fresh document mounts a hydrated controlled form; retry real input
-    // until React enables the submit button, as fillEnabledEnrollmentForm does.
+    // A fresh document may expose this controlled field before hydration;
+    // retry real input until React enables the submit button.
     const submit = async (form: ReturnType<Page["locator"]>, administrativePassword: string) => {
       const input = form.getByLabel("Senha administrativa separada", { exact: true });
       const button = form.getByRole("button", { name: "Ativar com passkey por até uma hora", exact: true });

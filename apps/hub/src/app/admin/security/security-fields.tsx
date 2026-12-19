@@ -85,12 +85,15 @@ export function AdminSecurityProofSelection({
   </section>;
 }
 
-export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialReady, recoveryRequests = [], continuationLocked = false }: {
+export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialReady, recoveryRequests = [], continuationLocked = false,
+  selectedRecoveryRequestId = "", onRecoveryRequestChange }: {
   task: string;
   recoveryCount?: number;
   credentialReady?: boolean;
   recoveryRequests?: RecoveryRequest[];
   continuationLocked?: boolean;
+  selectedRecoveryRequestId?: string;
+  onRecoveryRequestChange?: (requestId: string) => void;
 }) {
   if (task === "access") return <div className="form-stack admin-security-task-fields">
     <label>O que você vai fazer<select name="scope" defaultValue="ACCOUNT_STATE_CHANGE" required disabled={continuationLocked}>{ELEVATION_SCOPES.map((scope) => <option value={scope} key={scope}>{scopeLabels[scope]}</option>)}</select></label>
@@ -98,7 +101,7 @@ export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialRea
     <label className="admin-security-confirm"><input type="checkbox" name="manualConfirmed" value="true" disabled={continuationLocked} /> Confirmo acesso até encerrar manualmente</label>
   </div>;
   if (task === "recovery") return <div className="form-stack admin-security-task-fields">
-    <label>Pedido para aprovar<select name="requestId" required defaultValue="" disabled={continuationLocked}>{recoveryRequests.length === 0 ? <option value="" disabled>Nenhum pedido pendente ({recoveryCount})</option> : <><option value="" disabled>Escolha um pedido</option>{recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <option value={request.id} key={request.id}>{request.user.displayName || request.user.emailNormalized} · {request.user.emailNormalized}</option>)}</>}</select></label>
+    <label>Pedido para aprovar<select name="requestId" required value={selectedRecoveryRequestId} onChange={(event) => onRecoveryRequestChange?.(event.currentTarget.value)} disabled={continuationLocked}>{recoveryRequests.length === 0 ? <option value="" disabled>Nenhum pedido pendente ({recoveryCount})</option> : <><option value="" disabled>Escolha um pedido</option>{recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <option value={request.id} key={request.id}>{request.user.displayName || request.user.emailNormalized} · {request.user.emailNormalized}</option>)}</>}</select></label>
     {recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <article className="list-row" key={request.id}><div className="row-main"><strong>{request.user.displayName || request.user.emailNormalized}</strong><span>{request.user.role === "ADMIN" ? "Administrador" : "Usuário"} · {request.user.emailNormalized} · expira {formatDateTime(request.expiresAt)}</span><RecoveryReviewDetails request={request} /></div></article>)}
   </div>;
   if (task === "credential") return <div className="form-stack admin-security-task-fields">

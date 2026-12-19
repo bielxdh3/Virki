@@ -9,7 +9,14 @@ async function loadSecurityControls() {
   assert.equal(typeof controls.AdminSecurityTaskFields, "function", "the task panel must render fields for one selected task");
   assert.equal(typeof controls.AdminSecurityProofSelection, "function", "the factor selector must be independently renderable");
   return controls as unknown as {
-    AdminSecurityTaskFields: (props: { task: string; recoveryCount?: number; continuationLocked?: boolean }) => React.ReactNode;
+    AdminSecurityTaskFields: (props: {
+      task: string;
+      recoveryCount?: number;
+      recoveryRequests?: unknown[];
+      continuationLocked?: boolean;
+      selectedRecoveryRequestId?: string;
+      onRecoveryRequestChange?: (requestId: string) => void;
+    }) => React.ReactNode;
     AdminSecurityProofSelection: (props: { selectedMethods: string[]; emailPending?: boolean; proofLocked?: boolean }) => React.ReactNode;
     isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, passkeyAvailable: boolean) => boolean;
   };
@@ -69,6 +76,27 @@ test("pending proof disables task selectors whose original values are bound to t
   assert.match(access, /name="duration"[^>]*disabled=""/u);
   assert.match(access, /disabled="" name="manualConfirmed"/u);
   assert.match(recovery, /name="requestId"[^>]*disabled=""/u);
+});
+
+test("selected recovery request stays selected while ADMIN proof is continued", async () => {
+  const controls = await loadSecurityControls();
+  const request = {
+    id: "recovery-request-123",
+    createdAt: new Date("2026-12-19T12:00:00Z"),
+    expiresAt: new Date("2026-12-19T12:30:00Z"),
+    emailVerifiedAt: null,
+    recoveryProofs: ["PASSKEY"],
+    recoveryAdminReview: true,
+    recoveryComment: null,
+    user: { emailNormalized: "owned-user@example.test", displayName: "Owned USER", role: "USER" }
+  };
+  const markup = renderToStaticMarkup(React.createElement(controls.AdminSecurityTaskFields, {
+    task: "recovery", recoveryRequests: [request], selectedRecoveryRequestId: request.id,
+    continuationLocked: true, onRecoveryRequestChange: () => undefined
+  }));
+
+  assert.match(markup, /<option value="recovery-request-123" selected="">/u,
+    "the selected recovery request must remain bound when the reviewer form is rendered for the email proof step");
 });
 
 test("full passkey elevation is offered only when its credential and ADMIN passkey exist", async () => {

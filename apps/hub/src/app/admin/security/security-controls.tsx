@@ -53,6 +53,7 @@ export function AdminSecurityWorkspace({
   const [task, setTask] = useState<AdminTask>("access");
   const [selectedMethods, setSelectedMethods] = useState<ProofMethod[]>([]);
   const [result, setResult] = useState<AdminSecurityTaskState>({ status: "idle" });
+  const [selectedRecoveryRequestId, setSelectedRecoveryRequestId] = useState("");
   const [continuationValues, setContinuationValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
@@ -173,7 +174,7 @@ export function AdminSecurityWorkspace({
           className={`admin-security-task-button${choice.id === task ? " is-selected" : ""}`}
           aria-pressed={choice.id === task}
           disabled={!hydrated || pending}
-          onClick={() => { setTask(choice.id); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
+          onClick={() => { setTask(choice.id); setSelectedRecoveryRequestId(""); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
         ><strong>{choice.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
       </div>
       <p className="admin-security-status" aria-live="polite">
@@ -188,7 +189,7 @@ export function AdminSecurityWorkspace({
       {task === "super-elevation" ? <SuperElevationPasskey csrf={csrf} /> : <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
-        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} />
+        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} selectedRecoveryRequestId={selectedRecoveryRequestId} onRecoveryRequestChange={setSelectedRecoveryRequestId} />
         {(result.requestKey || result.alreadyElevated) && task === "access" && <>
           <input type="hidden" name="scope" value={continuationValues.scope || "ACCOUNT_STATE_CHANGE"} />
           <input type="hidden" name="duration" value={continuationValues.duration || "60"} />

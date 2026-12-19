@@ -1119,6 +1119,8 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     await form.locator('input[name="administrativePassword"]').fill(reviewer.administrativePassword!);
     await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     await expect(form.locator('input[name="emailCode"]')).toBeVisible();
+    expect(await form.locator('input[name="requestId"]').inputValue(),
+      "the selected recovery request must stay bound while the ADMIN email proof is pending").toBe(requestId);
     const elevationKey = await form.locator('input[name="requestKey"]').inputValue();
     const elevationMessage = await database.emailOutboxMessage.findFirst({ where: {
       recipientEmail: reviewer.email, kind: "ADMIN_EMAIL_VERIFICATION",
@@ -1129,6 +1131,8 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     expect(elevationCode).toMatch(/^\d{6}$/u);
     await form.locator('input[name="emailCode"]').fill(elevationCode!);
     await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    expect(await form.getByRole("alert").textContent().catch(() => null),
+      "the verified ADMIN pair must complete the selected recovery review").toBeNull();
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
