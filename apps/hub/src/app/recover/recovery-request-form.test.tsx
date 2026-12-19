@@ -31,6 +31,21 @@ const allPairMethods: RecoveryRequestMethod[] = [
   "TOTP_RECOVERY_CODE", "EMAIL_ADMIN", "PASSKEY_ADMIN", "TOTP_ADMIN", "RECOVERY_CODE_ADMIN"
 ];
 
+test("ADMIN recovery choices never include recovery-code methods", async () => {
+  const availableRecoveryMethods = Reflect.get(
+    await import("./recovery-method-selection"), "availableRecoveryMethods"
+  ) as ((role: "USER" | "ADMIN", passkeysAvailable: boolean, hasOtherActiveAdmin: boolean) => RecoveryRequestMethod[]) | undefined;
+  assert.equal(typeof availableRecoveryMethods, "function",
+    "the role-specific method list must be testable at the same boundary used by /recover");
+  if (!availableRecoveryMethods) return;
+
+  const adminMethods = availableRecoveryMethods("ADMIN", true, true);
+  assert.deepEqual(adminMethods, ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "EMAIL_ADMIN", "TOTP_ADMIN", "PASSKEY_ADMIN"]);
+  assert.ok(adminMethods.every((method) => !method.includes("RECOVERY_CODE")));
+  assert.deepEqual(availableRecoveryMethods("USER", true, true), allPairMethods,
+    "USER recovery retains all supported two-method choices, including recovery code");
+});
+
 test("the server recognizes every pair of two distinct recovery methods and no single or three-method selector", () => {
   const pairs: Array<[RecoveryRequestMethod, Parameters<typeof recoveryMethodFromPolicy>[0]]> = [
     ["PASSKEY_EMAIL", { proofs: ["PASSKEY", "EMAIL"], adminReview: false }],

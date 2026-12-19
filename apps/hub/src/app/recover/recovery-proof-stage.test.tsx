@@ -39,8 +39,19 @@ test("passkey + TOTP request offers both proofs without an email verification de
   const html = render(["PASSKEY", "TOTP"], []);
   assert.match(html, /Confirmar chave de acesso/u);
   assert.match(html, /Aplicativo autenticador/u);
-  assert.match(html, /confirme primeiro o e-mail ou o autenticador/u, "legacy non-discoverable keys require the other verified factor first");
+  assert.match(html, /confirme primeiro o autenticador e tente a chave de acesso novamente/u,
+    "legacy non-discoverable keys require the selected TOTP proof first");
   assert.doesNotMatch(html, /E-mail cadastrado/u);
+});
+
+test("passkey + email request names email as the non-discoverable key fallback proof", () => {
+  const html = render(["PASSKEY", "EMAIL"], []);
+  assert.match(html, /confirme primeiro o e-mail e tente a chave de acesso novamente/u);
+});
+
+test("passkey + recovery code explains the non-discoverable key fallback", () => {
+  const html = render(["PASSKEY", "RECOVERY_CODE"], []);
+  assert.match(html, /confirme primeiro o código de reserva e tente a chave de acesso novamente/u);
 });
 
 test("EMAIL + RECOVERY_CODE request renders a bounded, accessible reserve-code form", () => {
