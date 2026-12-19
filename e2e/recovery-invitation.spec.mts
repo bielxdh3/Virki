@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { PrismaClient } from "@virki/database";
 import { hashPassword, hashSessionToken, verifyPassword } from "@virki/auth";
+import { ELEVATION_PROTOCOL_VERSION } from "@virki/auth/administration";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { decryptEmailPayload } from "@virki/auth/email";
 import { consumeApprovedAccountRecovery, createTotpSecret, encryptTotpSecret, getAccountRecoveryRequestId, getAccountRecoveryState, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode, requestAccountRecovery } from "@virki/auth/security";
@@ -278,7 +279,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
         userId: fixture.admin.id,
         sessionId,
         requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
-        protocolVersion: 1,
+        protocolVersion: ELEVATION_PROTOCOL_VERSION,
         credentialKeyVersion: credential.keyVersion,
         scope: "ACCOUNT_STATE_CHANGE",
         challengeHash: "e2e-fixture",

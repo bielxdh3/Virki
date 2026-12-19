@@ -1105,27 +1105,21 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     } })).toBe(0);
 
     await reviewerPage.reload();
-    const reviewRow = reviewerPage.locator("article.list-row").filter({ hasText: ownerEmail });
+    const workspace = reviewerPage.locator(".admin-security-workspace");
+    await workspace.getByRole("button", { name: /Aprovar recuperação/u }).click();
+    const form = workspace.locator("form");
+    const reviewRow = form.locator("article.list-row").filter({ hasText: ownerEmail });
     await expect(reviewRow).toBeVisible();
     await expect(reviewRow.locator('[data-recovery-review-details="true"]'))
       .toContainText("Passkey + aprovação administrativa");
-    await reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?error=recovery#admin-content`);
-    expect((await database.accountRecoveryRequest.findUniqueOrThrow({
-      where: { id: requestId }, select: { status: true, reviewedByUserId: true }
-    }))).toEqual({ status: "PENDING", reviewedByUserId: null });
-
-    const elevation = reviewerPage.locator("section.surface").filter({
-      has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
-    });
-    const elevationForm = elevation.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-    await elevationForm.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
-    await elevationForm.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password!);
-    await elevationForm.getByLabel("Senha administrativa", { exact: true }).fill(reviewer.administrativePassword!);
-    await elevationForm.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verify = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-    await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
-    const elevationKey = await verify.locator('input[name="requestKey"]').inputValue();
+    await form.locator('select[name="requestId"]').selectOption(requestId);
+    await form.getByRole("button", { name: /Senha de administrador/u }).click();
+    await expect(form.getByRole("button", { name: "Confirmar ação", exact: true })).toBeDisabled();
+    await form.getByRole("button", { name: /Código por e-mail/u }).click();
+    await form.locator('input[name="administrativePassword"]').fill(reviewer.administrativePassword!);
+    await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(form.locator('input[name="emailCode"]')).toBeVisible();
+    const elevationKey = await form.locator('input[name="requestKey"]').inputValue();
     const elevationMessage = await database.emailOutboxMessage.findFirst({ where: {
       recipientEmail: reviewer.email, kind: "ADMIN_EMAIL_VERIFICATION",
       idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(elevationKey)}`
@@ -1133,12 +1127,8 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     expect(elevationMessage, "separate Hub reviewer must complete a real scoped OTP elevation").not.toBeNull();
     const elevationCode = decryptEmailPayload(elevationMessage!.payload).code;
     expect(elevationCode).toMatch(/^\d{6}$/u);
-    await verify.getByLabel("Código", { exact: true }).fill(elevationCode!);
-    await verify.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
-    await reviewerPage.locator("article.list-row").filter({ hasText: ownerEmail })
-      .getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=recovery#admin-content`);
+    await form.locator('input[name="emailCode"]').fill(elevationCode!);
+    await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });

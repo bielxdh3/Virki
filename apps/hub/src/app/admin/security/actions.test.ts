@@ -72,6 +72,16 @@ test("task errors after email proof preserve the verified elevation continuation
   assert.match(controlsText, /if \(result\.alreadyElevated\) formData\.set\("alreadyElevated", "true"\)/u);
 });
 
+test("ADMIN credential confirmation mismatch preserves a pending email proof before verification", () => {
+  const actionText = functionNamed("executeAdminSecurityTaskAction").getText(sourceFile);
+  const credentialPreflight = actionText.indexOf('if (task === "credential") {');
+  const mismatch = actionText.indexOf("if (newPassword !== confirmPassword)", credentialPreflight);
+  const emailVerification = actionText.indexOf("await verifySecurityElevation(");
+  assert.ok(credentialPreflight >= 0 && mismatch > credentialPreflight && mismatch < emailVerification,
+    "credential confirmation must be checked before an emailed proof is consumed");
+  assert.match(actionText, /status: "password-mismatch",[\s\S]*\.\.\.\(requestKey \? \{ requestKey \} : \{\}\),[\s\S]*\.\.\.\(alreadyElevated && !requestKey \? \{ alreadyElevated: true as const \} : \{\}\)/u);
+});
+
 test("ADMIN recovery codes have no screen field, action or callable service path", () => {
   const pageText = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
   const authText = readFileSync(new URL("../../../../../../packages/auth/src/administration.ts", import.meta.url), "utf8");

@@ -11,6 +11,7 @@ async function loadSecurityControls() {
   return controls as unknown as {
     AdminSecurityTaskFields: (props: { task: string; recoveryCount?: number; continuationLocked?: boolean }) => React.ReactNode;
     AdminSecurityProofSelection: (props: { selectedMethods: string[]; emailPending?: boolean; proofLocked?: boolean }) => React.ReactNode;
+    isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, passkeyAvailable: boolean) => boolean;
   };
 }
 
@@ -68,4 +69,12 @@ test("pending proof disables task selectors whose original values are bound to t
   assert.match(access, /name="duration"[^>]*disabled=""/u);
   assert.match(access, /disabled="" name="manualConfirmed"/u);
   assert.match(recovery, /name="requestId"[^>]*disabled=""/u);
+});
+
+test("full passkey elevation is offered only when its credential and ADMIN passkey exist", async () => {
+  const controls = await loadSecurityControls();
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, true), true);
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, false), false);
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", false, true), false);
+  assert.equal(controls.isAdminTaskAvailable("access", false, false), true);
 });

@@ -3,7 +3,10 @@ import { formatDateTime } from "@virki/auth/date-time";
 import { ELEVATION_SCOPES, type ElevationScope } from "@virki/auth/elevation-scopes";
 import { RecoveryReviewDetails, recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 
-export type AdminTask = "access" | "recovery" | "credential" | "passkeys" | "sessions";
+export type AdminTask = "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation";
+export function isAdminTaskAvailable(task: AdminTask, credentialReady: boolean, passkeyAvailable: boolean): boolean {
+  return task !== "super-elevation" || (credentialReady && passkeyAvailable);
+}
 export type ProofMethod = "ADMIN_PASSWORD" | "TOTP" | "PASSKEY" | "EMAIL";
 export type RecoveryRequest = {
   id: string;

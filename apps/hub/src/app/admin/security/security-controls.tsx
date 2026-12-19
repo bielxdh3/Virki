@@ -7,7 +7,8 @@ import { SUPER_ELEVATION_SCOPE, type ElevationScope } from "@virki/auth/elevatio
 import { executeAdminSecurityTaskAction, revokeElevationAction } from "./actions";
 import type { AdminSecurityTaskState } from "./actions";
 import { PasskeyManager } from "../../account/security/passkey-manager";
-import { AdminSecurityProofSelection, AdminSecurityTaskFields, isPair, scopeLabels } from "./security-fields";
+import { SuperElevationPasskey } from "./super-elevation-passkey";
+import { AdminSecurityProofSelection, AdminSecurityTaskFields, isAdminTaskAvailable, isPair, scopeLabels } from "./security-fields";
 import type { AdminTask, ProofMethod, RecoveryRequest } from "./security-fields";
 import { hasCompletedAdminProof, hasPendingAdminEmailProof, retainAdminSecurityContinuation } from "./security-continuation";
 import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
@@ -20,7 +21,8 @@ const taskChoices: Array<{ id: AdminTask; title: (recoveryCount: number, credent
   { id: "recovery", title: (count) => `Aprovar recuperação (${count})`, hint: "Alguém perdeu o acesso" },
   { id: "credential", title: (_count, ready) => ready ? "Trocar senha de administrador" : "Configurar senha de administrador", hint: "Ou se esqueceu a atual" },
   { id: "passkeys", title: () => "Chaves de acesso", hint: "Digital, rosto ou chave física" },
-  { id: "sessions", title: () => "Sair dos outros aparelhos", hint: "Fecha as outras sessões" }
+  { id: "sessions", title: () => "Sair dos outros aparelhos", hint: "Fecha as outras sessões" },
+  { id: "super-elevation", title: () => "Acesso completo com passkey", hint: "Até uma hora, com senha administrativa e passkey deste Hub" }
 ];
 
 export function AdminSecurityWorkspace({
@@ -53,6 +55,7 @@ export function AdminSecurityWorkspace({
   const [pending, setPending] = useState(false);
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
   const accessReleased = active.length > 0;
+  const visibleTaskChoices = taskChoices.filter((choice) => isAdminTaskAvailable(choice.id, credentialReady, passkeyAvailable));
   const availableMethods: ProofMethod[] = emailVerified ? [
     "ADMIN_PASSWORD",
     ...(totpActive ? ["TOTP" as const] : []),
@@ -157,12 +160,12 @@ export function AdminSecurityWorkspace({
   const hasEmailCode = hasPendingAdminEmailProof(result, selectedMethods);
   const proofComplete = hasCompletedAdminProof(result, selectedMethods);
   const primaryLabel = pending ? "Aguarde…" : hasEmailCode ? "Confirmar código e continuar" : "Confirmar ação";
-  const selectedTask = taskChoices.find((choice) => choice.id === task)!;
+  const selectedTask = visibleTaskChoices.find((choice) => choice.id === task) ?? visibleTaskChoices[0]!;
 
   return <section className="admin-security-workspace" aria-label="Tarefas de segurança do administrador">
     <aside className="admin-security-task-list">
       <div className="admin-security-task-buttons" role="group" aria-label="Escolha uma tarefa">
-        {taskChoices.map((choice) => <button
+        {visibleTaskChoices.map((choice) => <button
           key={choice.id}
           type="button"
           className={`admin-security-task-button${choice.id === task ? " is-selected" : ""}`}
@@ -180,7 +183,7 @@ export function AdminSecurityWorkspace({
 
     <div className="admin-security-task-panel">
       <div className="admin-security-task-panel-heading"><p className="eyebrow">Tarefa selecionada</p><h2>{selectedTask.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</h2><p>{selectedTask.hint}.</p></div>
-      <form className="form-stack" onSubmit={handleSubmit}>
+      {task === "super-elevation" ? <SuperElevationPasskey csrf={csrf} /> : <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
         <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} />
@@ -211,7 +214,7 @@ export function AdminSecurityWorkspace({
         {result.status === "password-mismatch" && <p className="form-error" role="alert">As duas senhas precisam ser iguais.</p>}
         {result.status === "email-sent" && <p className="form-success" role="status">Um código de confirmação foi enviado ao e-mail verificado.</p>}
         {result.status === "setup-ready" && <p className="form-success" role="status">Os dois meios foram confirmados. Defina sua senha administrativa.</p>}
-      </form>
+      </form>}
       {task === "access" && active.length > 0 && <section className="admin-security-active"><h3>Acessos liberados nesta sessão</h3>{active.map((item) => <article className="list-row" key={item.id}><div className="row-main"><strong>{item.scope === SUPER_ELEVATION_SCOPE ? "Acesso administrativo completo" : scopeLabels[item.scope as ElevationScope] ?? "Acesso de segurança"}</strong><span>{item.manualUntilRevoked ? "Até encerrar" : `Expira ${formatDateTime(item.expiresAt)}`}</span></div><form action={revokeElevationAction}><input type="hidden" name="csrfToken" value={csrf} /><input type="hidden" name="requestId" value={item.id} /><button className="button-secondary" type="submit">Encerrar</button></form></article>)}</section>}
     </div>
   </section>;

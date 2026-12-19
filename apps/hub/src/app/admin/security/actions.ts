@@ -130,6 +130,19 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       const credentialActive = credential?.status === "ACTIVE";
       const scope = getTaskScope(task, formData, credentialActive);
       const setupMode = task === "credential" && !credentialActive;
+      let newPassword: string | null = null;
+      if (task === "credential") {
+        newPassword = readBoundedFormString(formData, "newPassword", PASSWORD_INPUT_MAX_LENGTH);
+        const confirmPassword = readBoundedFormString(formData, "confirmPassword", PASSWORD_INPUT_MAX_LENGTH);
+        if (!newPassword || !confirmPassword) throw new AdministrationMutationError();
+        if (newPassword !== confirmPassword) {
+          return {
+            status: "password-mismatch",
+            ...(requestKey ? { requestKey } : {}),
+            ...(alreadyElevated && !requestKey ? { alreadyElevated: true as const } : {})
+          };
+        }
+      }
 
       if (setupMode && !requestKey) {
         const started = await startSecurityElevationWithFactors({
@@ -143,10 +156,7 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       }
 
       if (setupMode && requestKey) {
-        const newPassword = readBoundedFormString(formData, "newPassword", PASSWORD_INPUT_MAX_LENGTH);
-        const confirmPassword = readBoundedFormString(formData, "confirmPassword", PASSWORD_INPUT_MAX_LENGTH);
-        if (!newPassword || !confirmPassword) throw new AdministrationMutationError();
-        if (newPassword !== confirmPassword) return { status: "password-mismatch" };
+        if (!newPassword) throw new AdministrationMutationError();
         await completeAdministrativeCredentialSetup({
           actor: session.user, sessionId: session.id, requestKey, code,
           proofMethods: methods, newPassword
