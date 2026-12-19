@@ -339,7 +339,8 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.match(serverScript, /run_clone_migrations/u);
   assert.ok(serverScript.includes("validate_optional_google_oidc_env_file()"));
   assert.ok(serverScript.includes('assert_optional_google_oidc_env_link "$source_dir"'));
-  assert.ok(serverScript.includes('ln -s "$root/.env.google-oidc" "$stage/.env.google-oidc"'));
+  assert.ok(serverScript.includes('reconcile_optional_google_oidc_env_link "$release"'));
+  assert.ok(serverScript.includes('ln -s "$file" "$source_file"'));
   assert.ok(serverScript.includes(".env.google-oidc"));
   assert.match(preflightScript, /google_env="\$root\/\.env\.google-oidc"/u);
   assert.match(preflightScript, /GOOGLE_OIDC_FILE_METADATA_INVALID/u);
@@ -392,6 +393,66 @@ test("Linux source lifecycle keeps host identity pre-provisioned and secrets rem
   assert.match(preflightScript, /stat -c '%u' -- "\$file".*id -u/u);
   assert.match(preflightScript, /stat -c '%a' -- "\$root".*700/u);
   assert.match(preflightScript, /stat -c '%a' -- "\$marker".*600/u);
+});
+
+test("deploy reconciles a newly provisioned optional Google OIDC file and rejects unexpected release paths", { skip: nativeLinuxHostSkip, timeout: 20_000 }, () => {
+  const sourceFunction = (name) => {
+    const start = serverScript.indexOf(`${name}() {`);
+    const end = start >= 0 ? serverScript.indexOf("\n}\n", start) : -1;
+    assert.ok(start >= 0 && end > start, `production function is missing: ${name}`);
+    return serverScript.slice(start, end + 2);
+  };
+  const functions = [
+    sourceFunction("validate_optional_google_oidc_env_file"),
+    sourceFunction("assert_optional_google_oidc_env_link"),
+    sourceFunction("reconcile_optional_google_oidc_env_link"),
+  ].join("\n");
+  const bashExecutable = process.platform === "win32" && existsSync("C:\\Program Files\\Git\\bin\\bash.exe")
+    ? "C:\\Program Files\\Git\\bin\\bash.exe"
+    : "bash";
+  const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), "virki-google-oidc-provisioning-transition-"));
+  const root = path.join(temporaryDirectory, "root");
+  const existingRelease = path.join(root, "releases", "accepted");
+  const unexpectedRelease = path.join(root, "releases", "unexpected");
+  const googleEnv = path.join(root, ".env.google-oidc");
+  const reconcile = (sourceDirectory) => spawnSync(bashExecutable, ["-c", [
+    "set -euo pipefail",
+    "fail() { printf '%s\\n' \"$1\" >&2; exit 79; }",
+    "root=\"$TEST_ROOT\"",
+    functions,
+    "reconcile_optional_google_oidc_env_link \"$TEST_SOURCE_DIRECTORY\"",
+    "printf 'reconciled\\n'",
+  ].join("\n")], {
+    encoding: "utf8",
+    timeout: 5_000,
+    env: { ...process.env, TEST_ROOT: root, TEST_SOURCE_DIRECTORY: sourceDirectory },
+  });
+
+  try {
+    mkdirSync(existingRelease, { recursive: true, mode: 0o700 });
+    mkdirSync(unexpectedRelease, { recursive: true, mode: 0o700 });
+    const disabledRelease = reconcile(existingRelease);
+    assert.equal(disabledRelease.error, undefined, String(disabledRelease.error));
+    assert.equal(disabledRelease.status, 0, disabledRelease.stderr);
+    assert.equal(existsSync(path.join(existingRelease, ".env.google-oidc")), false);
+
+    writeFileSync(googleEnv, "synthetic OAuth config\\n", { mode: 0o600 });
+    chmodSync(googleEnv, 0o600);
+    const enabledRelease = reconcile(existingRelease);
+    assert.equal(enabledRelease.error, undefined, String(enabledRelease.error));
+    assert.equal(enabledRelease.status, 0, enabledRelease.stderr);
+    assert.equal(readlinkSync(path.join(existingRelease, ".env.google-oidc")), googleEnv);
+
+    const unexpectedFile = path.join(unexpectedRelease, ".env.google-oidc");
+    writeFileSync(unexpectedFile, "unexpected release path\\n");
+    const rejectedRelease = reconcile(unexpectedRelease);
+    assert.equal(rejectedRelease.error, undefined, String(rejectedRelease.error));
+    assert.equal(rejectedRelease.status, 79);
+    assert.match(rejectedRelease.stderr, /Production source does not use the protected Hub Google OIDC environment file/u);
+    assert.equal(readFileSync(unexpectedFile, "utf8"), "unexpected release path\\n", "the reconciler must not replace unexpected content");
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
 });
 
 test("optional Google OIDC environment link validation uses the supplied recovery release tree", { skip: nativeLinuxHostSkip, timeout: 20_000 }, () => {

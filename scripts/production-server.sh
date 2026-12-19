@@ -189,6 +189,18 @@ assert_optional_google_oidc_env_link() {
   fi
 }
 
+reconcile_optional_google_oidc_env_link() {
+  local source_dir=$1 file="$root/.env.google-oidc" source_file
+  source_file="$source_dir/.env.google-oidc"
+  if [[ -e "$file" || -L "$file" ]]; then
+    validate_optional_google_oidc_env_file
+    if [[ ! -e "$source_file" && ! -L "$source_file" ]]; then
+      ln -s "$file" "$source_file" || fail 'Production source could not link the protected Hub Google OIDC environment file.'
+    fi
+  fi
+  assert_optional_google_oidc_env_link "$source_dir"
+}
+
 acquire_state_lock() {
   if [[ -e "$lock_path" || -L "$lock_path" ]]; then
     [[ -f "$lock_path" && ! -L "$lock_path" && "$(stat -c '%a' -- "$lock_path")" == 600 && "$(stat -c '%u' -- "$lock_path")" == "$(id -u)" ]] || fail 'Production operation lock file is unsafe.'
@@ -2787,10 +2799,6 @@ install_source() {
     ln -s "$root/.env" "$stage/.env"
     ln -s "$root/.env.oidc" "$stage/.env.oidc"
     ln -s "$root/.env.oidc-data" "$stage/.env.oidc-data"
-    if [[ -e "$root/.env.google-oidc" || -L "$root/.env.google-oidc" ]]; then
-      validate_optional_google_oidc_env_file
-      ln -s "$root/.env.google-oidc" "$stage/.env.google-oidc"
-    fi
     {
       printf 'revision=%s\n' "$revision"
       printf 'archive_sha256=%s\n' "$archive_hash"
@@ -2798,6 +2806,7 @@ install_source() {
     chmod 600 -- "$stage/.virki-release"
     mv -- "$stage" "$release"
   fi
+  reconcile_optional_google_oidc_env_link "$release"
   local role_script="$release/infra/postgres-init/10-virki-database-roles.sh"
   [[ -f "$role_script" && ! -L "$role_script" ]] || fail 'PostgreSQL role initializer is missing or unsafe.'
   chmod 644 -- "$role_script"
