@@ -581,7 +581,7 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_ID="\$image_id"/gu) ?? []).length, 2);
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_REVISION="\$image_revision"/gu) ?? []).length, 2);
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_PLATFORM="\$image_platform"/gu) ?? []).length, 2);
-  const productionImagesJob = workflow.match(/(?:^|\r?\n)  production-images:\r?\n([\s\S]*?)(?=\r?\n  [a-z][a-z0-9-]+:\r?\n|$)/u)?.[1];
+  const productionImagesJob = workflow.match(/(?:^|\r?\n) {2}production-images:\r?\n([\s\S]*?)(?=\r?\n {2}[a-z][a-z0-9-]+:\r?\n|$)/u)?.[1];
   assert.ok(productionImagesJob, "the private image publishing job must remain identifiable");
   assert.ok(!productionImagesJob.includes("actions/upload-artifact"),
     "private production images and manifests must stay out of workflow artifacts");
