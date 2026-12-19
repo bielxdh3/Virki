@@ -19,13 +19,13 @@ test("Google login start preserves returnTo and reauth while disabled without cr
     });
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_ID;
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_SECRET;
-    const response = await GET(new Request("https://portal.example.test/api/login/google/start?returnTo=%2Fworkspace%2Fgoal%3Ftab%3Dreview&reauth=1", {
+    const response = await GET(new Request("https://portal.example.test/api/login/google/start?returnTo=%2Finteraction%2Fabcdefgh%3Ftab%3Dreview&reauth=1", {
       headers: { host: "portal.example.test" }
     }));
     assert.equal(response.status, 303);
     const loginUrl = new URL(response.headers.get("location")!);
     assert.equal(loginUrl.searchParams.get("error"), "google-unavailable");
-    assert.equal(loginUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+    assert.equal(loginUrl.searchParams.get("returnTo"), "/interaction/abcdefgh?tab=review");
     assert.equal(loginUrl.searchParams.get("reauth"), "1");
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
