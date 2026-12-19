@@ -20,13 +20,19 @@ test("assisted recovery details show factor, independent approval, and escaped b
   }} />);
   assert.match(mixedCaseMarkup, /&lt;ScRiPt data-probe=&quot;x&quot;&gt;untrusted&lt;\/ScRiPt&gt;/u);
   assert.doesNotMatch(mixedCaseMarkup, /<script\b[^>]*>/iu);
+
+  const recoveryCodeMarkup = renderToStaticMarkup(<RecoveryReviewDetails request={{
+    recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: true
+  }} />);
+  assert.match(recoveryCodeMarkup, /Código de reserva \+ aprovação administrativa/u);
+  assert.equal(recoveryNeedsAdministrativeReview({ recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: true }), true);
 });
 
 test("two-factor request must not look like it needs an unrelated reviewer", () => {
   const markup = renderToStaticMarkup(<RecoveryReviewDetails request={{
     recoveryProofs: ["PASSKEY", "TOTP"], recoveryAdminReview: false
   }} />);
-  assert.match(markup, /Passkey \+ Aplicativo autenticador/u);
+  assert.match(markup, /Chave de acesso \+ Aplicativo autenticador/u);
   assert.doesNotMatch(markup, /aprovação administrativa/u);
   assert.equal(recoveryNeedsAdministrativeReview({ recoveryProofs: ["PASSKEY", "TOTP"], recoveryAdminReview: false }), false);
   assert.equal(recoveryNeedsAdministrativeReview({ recoveryProofs: ["TOTP"], recoveryAdminReview: true }), true);

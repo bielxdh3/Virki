@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { forbidden, redirect } from "next/navigation";
 import { getCurrentSession } from "../../lib/auth";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../lib/cloudflare-access";
-import { getSurface, safeReturnTo, requestHost } from "../../lib/surface";
+import { getPortalAdminLoginHref, getSurface, safeReturnTo, requestHost } from "../../lib/surface";
 import { passkeysEnabledForRequest } from "@virki/auth/passkeys";
 import { PasskeyLogin } from "./passkey-login";
 import { PasswordField } from "../password-field";
@@ -22,6 +22,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
   if (session && ((surface === "hub" && session.user.role !== "ADMIN") || (surface === "portal" && session.user.role !== "USER"))) forbidden();
   const returnTo = safeReturnTo(params?.returnTo, surface, session?.user.role);
   const loginRole = surface === "hub" ? "ADMIN" : "USER";
+  const adminLoginHref = getPortalAdminLoginHref(surface);
   if (session && !reauth) redirect(returnTo ?? (session.user.role === "ADMIN" ? "/admin/accounts" : "/"));
   const csrfToken = createCsrfToken({ scope: "login" });
   const googleLoginEnabled = (surface === "portal" || surface === "local") && readGoogleOidcCredentials() !== null;
@@ -34,7 +35,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
         {reauth ? <p>Entre novamente para continuar com a confirmação de segurança solicitada pelo projeto.</p> : null}
         {params?.recovered ? <p className="form-success" role="status">A senha foi atualizada. Entre com sua nova senha.</p> : null}
         {params?.invited ? <p className="form-success" role="status">Conta ativada. Entre com sua senha para continuar.</p> : null}
-        {surface === "hub" && params?.adminMfa === "ready" ? <p className="form-success" role="status">A verificação do e-mail e o fator ADMIN estão configurados. Entre com TOTP ou passkey para acessar o Hub.</p> : null}
+        {surface === "hub" && params?.adminMfa === "ready" ? <p className="form-success" role="status">A verificação do e-mail e o fator ADMIN estão configurados. Entre com TOTP ou chave de acesso para acessar o Hub.</p> : null}
         <form className="form-stack" action="/api/login" method="post">
           <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrfToken} />
           <input type="hidden" name="returnTo" value={returnTo ?? ""} />
@@ -52,6 +53,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
         {googleLoginEnabled ? <p><a className="button-secondary" href={`/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`}>Continuar com Google</a></p> : null}
         {passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, loginRole) ? <PasskeyLogin role={loginRole} returnTo={returnTo ?? "/"} /> : null}
         <a className="subtle-link" href="/recover">Recuperar conta</a>
+        {adminLoginHref ? <a className="subtle-link" href={adminLoginHref}>Sou administrador</a> : null}
       </section>
     </main>
   );
