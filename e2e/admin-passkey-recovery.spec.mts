@@ -189,12 +189,19 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
     response.request().method() === "POST" &&
     response.request().postDataJSON()?.action === "admin-elevated-register-options",
   { timeout: 10_000 });
+  const registrationResponse = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/passkeys" &&
+    response.request().method() === "POST" &&
+    response.request().postDataJSON()?.action === "admin-elevated-register-verify",
+  { timeout: 10_000 });
   const add = manager.getByRole("button", { name: "Adicionar passkey", exact: true });
   await expect(add).toBeDisabled();
   await manager.getByLabel("Nome da passkey", { exact: true }).fill("Owned Chromium ADMIN factor");
   const acceptedOptions = optionsResponse();
+  const completedRegistration = registrationResponse();
   await add.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
+  expect((await completedRegistration).status(), "enrollment must finish WebAuthn before its credential is persisted").toBe(200);
   const rows = await db.passkeyCredential.findMany({ where: { userId: owner.id, revokedAt: null } });
   expect(rows).toHaveLength(1);
   expect(rows[0]!.rpID).toBe("hub.localhost");
