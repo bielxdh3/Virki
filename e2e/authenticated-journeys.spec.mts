@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { getDeviceCookieName, getSessionCookieName } from "@virki/auth/constants";
 import { hashSessionToken } from "@virki/auth";
@@ -381,7 +381,8 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationEmailProof = elevationForm.getByRole("button", { name: /Código por e-mail/u });
     const elevationProofCards = elevationForm.locator(".admin-security-proof-cards");
     const proofPressedBeforeClick = await elevationPasswordProof.getAttribute("aria-pressed");
-    const proofCardsBeforeClick = await elevationProofCards.screenshot();
+    const proofCardsBeforeClickPath = testInfo.outputPath("admin-elevation-proof-before-click.png");
+    await elevationProofCards.screenshot({ path: proofCardsBeforeClickPath });
     try {
       expect(proofPressedBeforeClick).toBe("false");
       await elevationPasswordProof.click();
@@ -389,12 +390,13 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     } catch (error) {
       const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
       // Keep failure evidence to the proof choices and state values, without form contents or network data.
-      await testInfo.attach("admin-elevation-proof-before-click", { body: proofCardsBeforeClick, contentType: "image/png" });
-      await testInfo.attach("admin-elevation-proof-after-check", { body: await elevationProofCards.screenshot(), contentType: "image/png" });
-      await testInfo.attach("admin-elevation-proof-state", {
-        body: Buffer.from(JSON.stringify({ before: proofPressedBeforeClick, after: proofPressedAfterCheck })),
-        contentType: "application/json"
-      });
+      const proofCardsAfterCheckPath = testInfo.outputPath("admin-elevation-proof-after-check.png");
+      const proofStatePath = testInfo.outputPath("admin-elevation-proof-state.json");
+      await elevationProofCards.screenshot({ path: proofCardsAfterCheckPath });
+      await writeFile(proofStatePath, JSON.stringify({ before: proofPressedBeforeClick, after: proofPressedAfterCheck }));
+      await testInfo.attach("admin-elevation-proof-before-click", { path: proofCardsBeforeClickPath, contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-after-check", { path: proofCardsAfterCheckPath, contentType: "image/png" });
+      await testInfo.attach("admin-elevation-proof-state", { path: proofStatePath, contentType: "application/json" });
       throw error;
     }
     await elevationEmailProof.click();
