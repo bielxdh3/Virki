@@ -2,6 +2,7 @@
 
 import { startAuthentication } from "@simplewebauthn/browser";
 import { useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { formatDateTime } from "@virki/auth/date-time";
 import { SUPER_ELEVATION_SCOPE, type ElevationScope } from "@virki/auth/elevation-scopes";
 import { executeAdminSecurityTaskAction, revokeElevationAction } from "./actions";
@@ -48,6 +49,7 @@ export function AdminSecurityWorkspace({
   recoveryRequests: RecoveryRequest[];
   activeSessions: number;
 }) {
+  const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => { setHydrated(true); }, []);
   const [task, setTask] = useState<AdminTask>("access");
@@ -153,6 +155,7 @@ export function AdminSecurityWorkspace({
           const completedRecoveryRequestId = completed.completedRecoveryRequestId;
           if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
           clearCompletedTaskForm();
+          router.refresh();
         }
         return;
       }
@@ -167,6 +170,7 @@ export function AdminSecurityWorkspace({
         if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
         if (task === "passkeys") setPasskeysUnlocked(true);
         else clearCompletedTaskForm();
+        router.refresh();
       }
     } catch {
       setResult({ status: "error", ...(continuation ? { requestKey: continuation } : {}) });
