@@ -11,7 +11,7 @@ import { PasskeyManager } from "../../account/security/passkey-manager";
 import { SuperElevationPasskey } from "./super-elevation-passkey";
 import { AdminSecurityProofSelection, AdminSecurityTaskFields, isAdminTaskAvailable, isPair, scopeLabels } from "./security-fields";
 import type { AdminTask, ProofMethod, RecoveryRequest } from "./security-fields";
-import { hasCompletedAdminProof, hasPendingAdminEmailProof, recordCompletedAdminRecoveryRequest, retainAdminSecurityContinuation, visibleAdminRecoveryRequests } from "./security-continuation";
+import { hasCompletedAdminProof, hasPendingAdminEmailProof, recordCompletedAdminRecoveryRequest, retainAdminSecurityContinuation, shouldStartAdminSecurityPasskeyCeremony, visibleAdminRecoveryRequests } from "./security-continuation";
 import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 
 type ActiveElevation = { id: string; scope: string; manualUntilRevoked: boolean; expiresAt: Date | string };
@@ -118,7 +118,7 @@ export function AdminSecurityWorkspace({
     formData.delete("proofMethod");
     for (const method of selectedMethods) formData.append("proofMethod", method);
     try {
-      if (selectedMethods.includes("PASSKEY") && !continuation) {
+      if (shouldStartAdminSecurityPasskeyCeremony(selectedMethods, result)) {
         let scope = "ACCOUNT_STATE_CHANGE";
         if (task === "access") scope = String(formData.get("scope") || "ACCOUNT_STATE_CHANGE");
         else if (task === "credential") scope = credentialReady ? "ADMIN_CREDENTIAL_CHANGE" : "ADMIN_CREDENTIAL_SETUP";

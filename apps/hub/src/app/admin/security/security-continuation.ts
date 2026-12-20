@@ -23,3 +23,7 @@ export function hasPendingAdminEmailProof(result: AdminSecurityTaskState, select
 export function hasCompletedAdminProof(result: AdminSecurityTaskState, selectedMethods: readonly string[]): boolean {
   return Boolean(result.alreadyElevated || (result.requestKey && !selectedMethods.includes("EMAIL")));
 }
+
+export function shouldStartAdminSecurityPasskeyCeremony(selectedMethods: readonly string[], result: AdminSecurityTaskState): boolean {
+  return selectedMethods.includes("PASSKEY") && !result.requestKey && !result.alreadyElevated;
+}
