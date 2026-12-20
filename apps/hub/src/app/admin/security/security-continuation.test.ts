@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasCompletedAdminProof, hasPendingAdminEmailProof, retainAdminSecurityContinuation } from "./security-continuation";
+import { hasCompletedAdminProof, hasPendingAdminEmailProof, recordCompletedAdminRecoveryRequest, retainAdminSecurityContinuation, visibleAdminRecoveryRequests } from "./security-continuation";
 
 test("invalid email proof keeps its request key for retry", () => {
   const result = retainAdminSecurityContinuation({ status: "error" }, "pending-request");
@@ -21,4 +21,13 @@ test("task error after email verification does not ask for the consumed code aga
   assert.equal(result.requestKey, undefined);
   assert.equal(hasPendingAdminEmailProof(result, ["ADMIN_PASSWORD", "EMAIL"]), false);
   assert.equal(hasCompletedAdminProof(result, ["ADMIN_PASSWORD", "EMAIL"]), true);
+});
+
+test("confirmed recovery approval disappears from the queue even while server props are stale", () => {
+  const queue = [{ id: "approved-request" }, { id: "still-pending-request" }];
+  const completedIds = recordCompletedAdminRecoveryRequest([], { status: "complete" }, "approved-request");
+  assert.deepEqual(visibleAdminRecoveryRequests(queue, completedIds), [{ id: "still-pending-request" }]);
+
+  const failedIds = recordCompletedAdminRecoveryRequest([], { status: "error" }, "approved-request");
+  assert.deepEqual(visibleAdminRecoveryRequests(queue, failedIds), queue);
 });

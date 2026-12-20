@@ -6,6 +6,16 @@ export function retainAdminSecurityContinuation(result: AdminSecurityTaskState, 
   return requestKey ? { ...result, requestKey } : result;
 }
 
+export function recordCompletedAdminRecoveryRequest(ids: readonly string[], result: AdminSecurityTaskState, requestId: string): string[] {
+  if (result.status !== "complete" || !requestId || ids.includes(requestId)) return [...ids];
+  return [...ids, requestId];
+}
+
+export function visibleAdminRecoveryRequests<T extends { id: string }>(requests: readonly T[], completedIds: readonly string[]): T[] {
+  const completed = new Set(completedIds);
+  return requests.filter((request) => !completed.has(request.id));
+}
+
 export function hasPendingAdminEmailProof(result: AdminSecurityTaskState, selectedMethods: readonly string[]): boolean {
   return Boolean(result.requestKey && !result.alreadyElevated && selectedMethods.includes("EMAIL") && result.status !== "complete");
 }

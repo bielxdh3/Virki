@@ -11,7 +11,7 @@ import { PasskeyManager } from "../../account/security/passkey-manager";
 import { SuperElevationPasskey } from "./super-elevation-passkey";
 import { AdminSecurityProofSelection, AdminSecurityTaskFields, isAdminTaskAvailable, isPair, scopeLabels } from "./security-fields";
 import type { AdminTask, ProofMethod, RecoveryRequest } from "./security-fields";
-import { hasCompletedAdminProof, hasPendingAdminEmailProof, retainAdminSecurityContinuation } from "./security-continuation";
+import { hasCompletedAdminProof, hasPendingAdminEmailProof, recordCompletedAdminRecoveryRequest, retainAdminSecurityContinuation, visibleAdminRecoveryRequests } from "./security-continuation";
 import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 
 type ActiveElevation = { id: string; scope: string; manualUntilRevoked: boolean; expiresAt: Date | string };
@@ -56,10 +56,12 @@ export function AdminSecurityWorkspace({
   const [selectedMethods, setSelectedMethods] = useState<ProofMethod[]>([]);
   const [result, setResult] = useState<AdminSecurityTaskState>({ status: "idle" });
   const [selectedRecoveryRequestId, setSelectedRecoveryRequestId] = useState("");
+  const [completedRecoveryRequestIds, setCompletedRecoveryRequestIds] = useState<string[]>([]);
   const [continuationValues, setContinuationValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
   const accessReleased = active.length > 0;
+  const visibleRecoveryRequests = visibleAdminRecoveryRequests(recoveryRequests, completedRecoveryRequestIds);
   const visibleTaskChoices = taskChoices.filter((choice) => isAdminTaskAvailable(choice.id, credentialReady, passkeyAvailable));
   const availableMethods: ProofMethod[] = emailVerified ? [
     "ADMIN_PASSWORD",
@@ -150,6 +152,7 @@ export function AdminSecurityWorkspace({
         setResult(next);
         setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
         if (completed.status === "complete") {
+          if (task === "recovery") setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, submittedTaskFields.requestId));
           clearCompletedTaskForm();
           router.refresh();
         }
@@ -162,6 +165,7 @@ export function AdminSecurityWorkspace({
       setResult(next);
       setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
       if (completed.status === "complete") {
+        if (task === "recovery") setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, submittedTaskFields.requestId));
         if (task === "passkeys") setPasskeysUnlocked(true);
         else clearCompletedTaskForm();
         router.refresh();
@@ -190,7 +194,7 @@ export function AdminSecurityWorkspace({
           aria-pressed={choice.id === task}
           disabled={!hydrated || pending}
           onClick={() => { setTask(choice.id); setSelectedRecoveryRequestId(""); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
-        ><strong>{choice.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
+        ><strong>{choice.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
       </div>
       <p className="admin-security-status" aria-live="polite">
         <span>Senha: <strong>{credentialReady ? "configurada" : "pendente"}</strong></span>
@@ -200,11 +204,11 @@ export function AdminSecurityWorkspace({
     </aside>
 
     <div className="admin-security-task-panel">
-      <div className="admin-security-task-panel-heading"><p className="eyebrow">Tarefa selecionada</p><h2>{selectedTask.title(recoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</h2><p>{selectedTask.hint}.</p></div>
+      <div className="admin-security-task-panel-heading"><p className="eyebrow">Tarefa selecionada</p><h2>{selectedTask.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</h2><p>{selectedTask.hint}.</p></div>
       {task === "super-elevation" ? <SuperElevationPasskey csrf={csrf} /> : <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
-        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={recoveryRequests.length} recoveryRequests={recoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} selectedRecoveryRequestId={selectedRecoveryRequestId} onRecoveryRequestChange={setSelectedRecoveryRequestId} />
+        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={visibleRecoveryRequests.length} recoveryRequests={visibleRecoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} selectedRecoveryRequestId={selectedRecoveryRequestId} onRecoveryRequestChange={setSelectedRecoveryRequestId} />
         {(result.requestKey || result.alreadyElevated) && task === "access" && <>
           <input type="hidden" name="scope" value={continuationValues.scope || "ACCOUNT_STATE_CHANGE"} />
           <input type="hidden" name="duration" value={continuationValues.duration || "60"} />
@@ -226,7 +230,7 @@ export function AdminSecurityWorkspace({
           nativePerimeter={nativePerimeter} adminElevationOnly
         />}
         {result.requestKey && <input type="hidden" name="requestKey" value={result.requestKey} />}
-        {!passkeysUnlocked && <button className="button-primary admin-security-submit" type="submit" disabled={pending || !isPair(selectedMethods) || (task === "recovery" && recoveryRequests.filter(recoveryNeedsAdministrativeReview).length === 0)}>{primaryLabel}</button>}
+        {!passkeysUnlocked && <button className="button-primary admin-security-submit" type="submit" disabled={pending || !isPair(selectedMethods) || (task === "recovery" && visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length === 0)}>{primaryLabel}</button>}
         {result.status === "error" && <p className="form-error" role="alert">{result.alreadyElevated ? "A prova já foi confirmada. Revise os dados e tente novamente." : "Não foi possível concluir. Confira os dados e escolha dois meios válidos."}</p>}
         {result.status === "password-reuse" && <p className="form-error" role="alert">Use uma senha administrativa diferente da senha da conta.</p>}
         {result.status === "password-mismatch" && <p className="form-error" role="alert">As duas senhas precisam ser iguais.</p>}

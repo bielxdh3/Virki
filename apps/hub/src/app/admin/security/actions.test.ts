@@ -75,6 +75,10 @@ test("ADMIN task data refresh stays in the client while server actions only reva
   assert.match(controlsText, /useRouter\(\)/u);
   assert.match(controlsText, /router\.refresh\(\)/u,
     "the client must request the refreshed server component data after a successful mutation");
+  assert.match(controlsText, /visibleAdminRecoveryRequests\(recoveryRequests, completedRecoveryRequestIds\)/u,
+    "the recovery task must mask approvals confirmed by its own Server Action while refreshed props arrive");
+  assert.equal((controlsText.match(/recordCompletedAdminRecoveryRequest\(current, completed, submittedTaskFields\.requestId\)/gu) ?? []).length, 2,
+    "both successful Server Action paths must update the same recovery queue state");
 });
 
 test("task errors after email proof preserve the verified elevation continuation", () => {
