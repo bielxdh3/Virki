@@ -454,7 +454,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     expect(elevationSession.userId).toBe(fixture.admin.id);
     expect(elevationSession.revokedAt).toBeNull();
     expect(elevationSession.expiresAt.getTime()).toBeGreaterThan(Date.now());
-    await expect(elevationSection.locator("article").filter({ hasText: "Gerenciar conexões" })).toBeVisible();
+    await expect(workspace.locator("article").filter({ hasText: "Gerenciar conexões" })).toBeVisible();
     await page.getByRole("link", { name: "Conexões", exact: true }).click();
     await expect(page).toHaveURL(hubUrl + "/admin/connections");
     lifecycleConnectionSlug = `secret-lifecycle-${randomBytes(8).toString("hex")}`;
