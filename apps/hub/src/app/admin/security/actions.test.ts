@@ -64,6 +64,19 @@ test("ADMIN session exit and account recovery still check their elevation inside
   assert.equal(callsNamed(action, "verifySecurityElevation").length, 1);
 });
 
+test("ADMIN task data refresh stays in the client while server actions only revalidate the route", () => {
+  const action = functionNamed("executeAdminSecurityTaskAction");
+  const serverRefreshes = callsNamed(action, "refresh");
+  assert.equal(serverRefreshes.length, 0,
+    "the action is also invoked directly by the protected session compatibility action and integration tests");
+  assert.ok(callsNamed(action, "revalidatePath").some((call) =>
+    call.arguments[0]?.getText(sourceFile) === '"/admin/security"'),
+  "successful mutations must invalidate the server route data");
+  assert.match(controlsText, /useRouter\(\)/u);
+  assert.match(controlsText, /router\.refresh\(\)/u,
+    "the client must request the refreshed server component data after a successful mutation");
+});
+
 test("task errors after email proof preserve the verified elevation continuation", () => {
   const action = functionNamed("executeAdminSecurityTaskAction");
   const actionText = action.getText(sourceFile);

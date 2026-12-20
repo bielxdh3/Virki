@@ -20,7 +20,7 @@ import { ELEVATION_SCOPES, type ElevationScope } from "@virki/auth/elevation-sco
 import { hashAuditIdentifier, hashAuditSessionReference, writeAuditLogInTransaction } from "@virki/auth";
 import { hashRecoveryRequestKey } from "@virki/auth/selector-storage";
 import { prisma } from "@virki/database";
-import { refresh, revalidatePath } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { recordSecurityDenial } from "../../../lib/audit-denial";
@@ -161,13 +161,13 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
           actor: session.user, sessionId: session.id, requestKey, code,
           proofMethods: methods, newPassword
         });
-        refresh();
+        revalidatePath("/admin/security");
         return { status: "complete" };
       }
 
       if (alreadyElevated) {
         await runTask(task, formData, session);
-        refresh();
+        revalidatePath("/admin/security");
         return { status: "complete" };
       }
 
@@ -176,7 +176,7 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
         await verifySecurityElevation({ actor: session.user, sessionId: session.id, requestKey, code, proofMethods: methods });
         proofJustVerified = true;
         await runTask(task, formData, session);
-        refresh();
+        revalidatePath("/admin/security");
         return { status: "complete" };
       }
 
@@ -189,7 +189,7 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       if (started.status === "email-sent") return { status: "email-sent", requestKey: started.requestKey };
       proofJustVerified = true;
       await runTask(task, formData, session);
-      refresh();
+      revalidatePath("/admin/security");
       return { status: "complete" };
     } catch (error) {
       await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);

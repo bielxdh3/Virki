@@ -1144,7 +1144,16 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     reviewerPage.on("framenavigated", frame => {
       if (frame === reviewerPage.mainFrame()) recoveryApprovalReloadedDocument = true;
     });
+    const approvalActionPost = reviewerPage.waitForResponse(response =>
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
+      Boolean(response.request().postData()?.includes(requestId)),
+    { timeout: 10_000 });
     await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    const approvalActionResponse = await approvalActionPost;
+    expect(approvalActionResponse.status(), "the reviewed recovery must complete its real Server Action")
+      .toBeLessThan(400);
+    expect(await form.getByRole("alert").count(),
+      "the verified ADMIN pair must complete the selected recovery review without an error").toBe(0);
     const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
     await expect(emptyRecoveryQueueButton,
       "wait for the client-side Server Action and refreshed recovery queue before checking persisted approval")
@@ -1152,8 +1161,6 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
-    expect(await form.getByRole("alert").count(),
-      "the verified ADMIN pair must complete the selected recovery review without an error").toBe(0);
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
