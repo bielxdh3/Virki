@@ -1143,10 +1143,10 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const elevationCode = decryptEmailPayload(elevationMessage!.payload).code;
     expect(elevationCode).toMatch(/^\d{6}$/u);
     await form.locator('input[name="emailCode"]').fill(elevationCode!);
-    let recoveryApprovalReloadedDocument = false;
-    reviewerPage.on("framenavigated", frame => {
-      if (frame === reviewerPage.mainFrame()) recoveryApprovalReloadedDocument = true;
-    });
+    const recoveryApprovalDocumentMarker = randomUUID();
+    await reviewerPage.evaluate(marker => {
+      document.documentElement.dataset.recoveryApprovalDocumentMarker = marker;
+    }, recoveryApprovalDocumentMarker);
     const approvalActionPost = reviewerPage.waitForResponse(response =>
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
       Boolean(response.request().postData()?.includes(requestId)),
@@ -1169,8 +1169,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const queuedRequestIds = await form.locator('select[name="requestId"] option')
       .evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
     expect(queuedRequestIds, "the exact request approved by this action must leave the queue").not.toContain(requestId);
-    expect(recoveryApprovalReloadedDocument,
-      "revalidating the recovery queue must not trigger a full document reload").toBe(false);
+    expect(await reviewerPage.evaluate(marker =>
+      document.documentElement.dataset.recoveryApprovalDocumentMarker === marker, recoveryApprovalDocumentMarker),
+    "revalidating the recovery queue must preserve the current document").toBe(true);
 
     const approvedRecoveryPage = await recoveryContext.newPage();
     const approvedRecoveryResponse = await approvedRecoveryPage.goto(`${portalUrl}/recover?requestId=${requestId}`,

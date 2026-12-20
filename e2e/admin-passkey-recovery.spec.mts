@@ -421,10 +421,10 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     const elevationKey = await reviewForm.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await latestCode(db, reviewer.email, "ADMIN_EMAIL_VERIFICATION", elevationKey);
     await reviewForm.locator('input[name="emailCode"]').fill(elevationCode);
-    let recoveryApprovalReloadedDocument = false;
-    independent.page.on("framenavigated", frame => {
-      if (frame === independent.page.mainFrame()) recoveryApprovalReloadedDocument = true;
-    });
+    const recoveryApprovalDocumentMarker = randomUUID();
+    await independent.page.evaluate(marker => {
+      document.documentElement.dataset.recoveryApprovalDocumentMarker = marker;
+    }, recoveryApprovalDocumentMarker);
     const approvedActionPost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
@@ -448,8 +448,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     const queuedRequestIds = await reviewForm.locator('select[name="requestId"] option')
       .evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
     expect(queuedRequestIds, "the exact request approved by this action must leave the queue").not.toContain(requestId);
-    expect(recoveryApprovalReloadedDocument,
-      "revalidating the recovery queue must not trigger a full document reload").toBe(false);
+    expect(await independent.page.evaluate(marker =>
+      document.documentElement.dataset.recoveryApprovalDocumentMarker === marker, recoveryApprovalDocumentMarker),
+    "revalidating the recovery queue must preserve the current document").toBe(true);
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }))
       .toBe(successfulApprovalAuditBefore + 1);
 
