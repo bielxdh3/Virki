@@ -87,7 +87,7 @@ test("ADMIN task data refresh stays in Server Actions without a duplicate client
 test("task errors after email proof preserve the verified elevation continuation", () => {
   const action = functionNamed("executeAdminSecurityTaskAction");
   const actionText = action.getText(sourceFile);
-  assert.match(actionText, /await verifySecurityElevation\([\s\S]*?proofJustVerified = true;\s*await runTask\(task, formData, session\)/u);
+  assert.match(actionText, /await verifySecurityElevation\([\s\S]*?proofJustVerified = true;\s*const completedRecoveryRequestId = await runTask\(task, formData, session\)/u);
   assert.match(actionText, /const afterVerification = proofJustVerified \? \{ alreadyElevated: true as const \} : \{\}/u);
   assert.match(controlsText, /if \(result\.alreadyElevated\) formData\.set\("alreadyElevated", "true"\)/u);
 });
