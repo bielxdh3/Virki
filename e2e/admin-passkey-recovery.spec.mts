@@ -433,14 +433,17 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       .toBeGreaterThanOrEqual(200);
     expect(approvedActionResponse.status()).toBeLessThan(400);
     expect(approvedActionResponse.request().postData()).toContain(requestId);
+    const approvedActionPayload = await approvedActionResponse.text();
+    expect(approvedActionPayload.includes("completedRecoveryRequestId") && approvedActionPayload.includes(requestId),
+      "the successful Server Action response must carry its validated recovery id to the client").toBe(true);
+    expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
+      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
+        recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
     const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
     await expect(emptyRecoveryQueueButton).toBeVisible();
     await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
-    expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
-      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
-        recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }))
       .toBe(successfulApprovalAuditBefore + 1);
 

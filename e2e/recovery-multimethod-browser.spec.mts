@@ -1152,8 +1152,14 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const approvalActionResponse = await approvalActionPost;
     expect(approvalActionResponse.status(), "the reviewed recovery must complete its real Server Action")
       .toBeLessThan(400);
+    const approvalActionPayload = await approvalActionResponse.text();
+    expect(approvalActionPayload.includes("completedRecoveryRequestId") && approvalActionPayload.includes(requestId),
+      "the successful Server Action response must carry its validated recovery id to the client").toBe(true);
     expect(await form.getByRole("alert").count(),
       "the verified ADMIN pair must complete the selected recovery review without an error").toBe(0);
+    expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
+      status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
+    } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
     const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
     await expect(emptyRecoveryQueueButton,
       "wait for the client-side Server Action and refreshed recovery queue before checking persisted approval")
@@ -1161,9 +1167,6 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
-    expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
-      status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
-    } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
 
     const approvedRecoveryPage = await recoveryContext.newPage();
     const approvedRecoveryResponse = await approvedRecoveryPage.goto(`${portalUrl}/recover?requestId=${requestId}`,
