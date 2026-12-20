@@ -366,6 +366,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await independent.page.reload();
     await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
     await expect(reviewRow).toBeVisible();
+    const pendingRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \([1-9]\d*\)/u });
+    await expect(pendingRecoveryQueueButton.locator("strong")).toHaveText(/^Aprovar recuperação \([1-9]\d*\)$/u);
     const reviewForm = workspace.locator(".admin-security-task-panel form");
     const confirmApproval = reviewForm.getByRole("button", { name: "Confirmar ação", exact: true });
     await expect(confirmApproval, "ADMIN recovery must not expose a one-click approval").toBeDisabled();

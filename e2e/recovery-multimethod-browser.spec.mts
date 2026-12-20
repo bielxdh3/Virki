@@ -1118,6 +1118,8 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     const form = workspace.locator("form");
     const reviewRow = form.locator("article.list-row").filter({ hasText: ownerEmail });
     await expect(reviewRow).toBeVisible();
+    const pendingRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \([1-9]\d*\)/u });
+    await expect(pendingRecoveryQueueButton.locator("strong")).toHaveText(/^Aprovar recuperação \([1-9]\d*\)$/u);
     await expect(reviewRow.locator('[data-recovery-review-details="true"]'))
       .toContainText("Método solicitado: Chave de acesso");
     await form.locator('select[name="requestId"]').selectOption(requestId);
