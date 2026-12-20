@@ -373,7 +373,9 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     expect(await prisma.administrativeRecoveryCode.count({ where: { userId: fixture.admin.id } })).toBe(0);
     await expect(page.getByText(/Códigos de recuperação/u)).toHaveCount(0);
 
-    const elevationSection = workspace;
+    const accessTask = workspace.getByRole("button", { name: /Liberar acesso/u });
+    await accessTask.click();
+    await expect(accessTask).toHaveAttribute("aria-pressed", "true");
     const elevationForm = workspace.locator("form");
     adminJourneyPhase = "security-elevation";
     await expect(workspace).toHaveAttribute("aria-busy", "false");
