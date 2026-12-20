@@ -1,9 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { prisma } from "@virki/database";
 import { hashPassword } from "./index";
+import { createTotpSecret, encryptTotpSecret } from "./security";
 import { createLoginAccountRateLimitIdentifierHash, createRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import {
   createPasskeyBrowserToken,
@@ -119,6 +120,93 @@ function useConfiguredPasskeyHosts(context: TestContext) {
     }
   });
 }
+
+test("a failed passkey registration challenge write does not consume the USER TOTP step", async (context) => {
+  useConfiguredPasskeyHosts(context);
+  const savedPasskeyFlag = process.env.VIRKI_PASSKEYS_ENABLED;
+  const savedTotpKey = process.env.VIRKI_TOTP_ENCRYPTION_KEY;
+  process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_TOTP_ENCRYPTION_KEY = "abcdef0123456789".repeat(4);
+  context.after(() => {
+    if (savedPasskeyFlag === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED;
+    else process.env.VIRKI_PASSKEYS_ENABLED = savedPasskeyFlag;
+    if (savedTotpKey === undefined) delete process.env.VIRKI_TOTP_ENCRYPTION_KEY;
+    else process.env.VIRKI_TOTP_ENCRYPTION_KEY = savedTotpKey;
+  });
+
+  const userId = "00000000-0000-4000-8000-000000000011";
+  const sessionId = "00000000-0000-4000-8000-000000000012";
+  const verifiedPasswordProof = "previous-password-verified-by-argon2";
+  const passwordHash = "$argon2id$v=19$m=65536,t=3,p=1$dmlya2ktdGVzdC1zYWx0LTAwMQ$uGKgtIg2zofX//5kRG09Xay1VBo11mEMISzDOqZnBjA";
+  const secret = createTotpSecret();
+  const secretCiphertext = encryptTotpSecret(secret);
+  const now = new Date();
+  const confirmedAt = new Date(now.getTime() - 60_000);
+  const totpCode = passkeyTotpCodeAt(secret, Math.floor(now.getTime() / 30_000));
+  let lastUsedStep: number | null = null;
+  let challengeWrites = 0;
+
+  function replaceMethod(target: object, name: string, method: unknown) {
+    const original = Reflect.get(target, name);
+    Object.defineProperty(target, name, { value: method, configurable: true, writable: true });
+    context.after(() => Object.defineProperty(target, name, { value: original, configurable: true, writable: true }));
+  }
+
+  replaceMethod(prisma.user, "findUnique", async () => ({
+    id: userId, email: "user@example.invalid", passwordHash, isActive: true, accountStatus: "ACTIVE", role: "USER"
+  }));
+  replaceMethod(prisma.session, "count", async () => 1);
+  replaceMethod(prisma.passkeyCredential, "findMany", async () => []);
+  replaceMethod(prisma.passkeyChallenge, "create", async () => {
+    challengeWrites += 1;
+    throw new Error("simulated registration challenge persistence failure");
+  });
+  replaceMethod(prisma, "$transaction", async (callback: (transaction: never) => Promise<unknown>) => {
+    const staged = { lastUsedStep };
+    const transaction = {
+      $queryRaw: async (parts: TemplateStringsArray) => {
+        const sql = parts.join("");
+        if (sql.includes('FROM "User"')) return [{ id: userId }];
+        if (sql.includes('FROM "Session"')) return [{ id: sessionId }];
+        return [];
+      },
+      loginRateLimit: { findUnique: async () => null, create: async () => ({}), update: async () => ({}) },
+      user: { findUnique: async () => ({
+        passwordHash, secondFactorMethod: "TOTP", updatedAt: confirmedAt, role: "USER", emailVerifiedAt: null,
+        totpFactor: { id: "factor", status: "ACTIVE", secretCiphertext, confirmedAt }
+      }) },
+      totpFactor: {
+        findUnique: async () => ({ id: "factor", status: "ACTIVE", secretCiphertext, lastUsedStep: staged.lastUsedStep }),
+        updateMany: async ({ where, data }: { where: { lastUsedStep: number | null }; data: { lastUsedStep: number } }) => {
+          if (where.lastUsedStep !== staged.lastUsedStep) return { count: 0 };
+          staged.lastUsedStep = data.lastUsedStep;
+          return { count: 1 };
+        }
+      },
+      passkeyCredential: { findMany: async () => [] },
+      passkeyChallenge: {
+        create: async () => {
+          challengeWrites += 1;
+          throw new Error("simulated registration challenge persistence failure");
+        },
+        findMany: async () => [],
+        deleteMany: async () => ({ count: 0 })
+      }
+    };
+    const result = await callback(transaction as never);
+    lastUsedStep = staged.lastUsedStep;
+    return result;
+  });
+
+  const start = () => startPasskeyRegistration(
+    userId, sessionId, verifiedPasswordProof, createPasskeyBrowserToken(), "portal.biel.dev.br", totpCode
+  );
+  await assert.rejects(start(), /simulated registration challenge persistence failure/u);
+  assert.equal(lastUsedStep, null, "the failed challenge write must roll back the TOTP step claim");
+  await assert.rejects(start(), /simulated registration challenge persistence failure/u,
+    "the same TOTP code should remain usable to retry the failed challenge write");
+  assert.equal(challengeWrites, 2);
+});
 
 test("configured install hosts use distinct exact HTTPS USER and ADMIN relying parties", () => {
   const env = stagingPasskeyEnv;
@@ -445,3 +533,22 @@ test("passkey password proof shares the login account budget and preserves recov
   assert.equal(rows.has(accountHash), false, "valid password recovery clears the existing account-wide login block");
   assert.equal(rows.get(firstSourceHash)?.attempts, 1, "the original failed proof remains counted in the shared source budget");
 });
+
+function passkeyTotpCodeAt(secret: string, step: number): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let buffer = 0;
+  const bytes: number[] = [];
+  for (const character of secret) {
+    buffer = (buffer << 5) | alphabet.indexOf(character);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((buffer >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(Buffer.from(step.toString(16).padStart(16, "0"), "hex")).digest();
+  const offset = digest[digest.length - 1]! & 0x0f;
+  const value = digest.readUInt32BE(offset) & 0x7fffffff;
+  return String(value % 1_000_000).padStart(6, "0");
+}

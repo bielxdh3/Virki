@@ -35,7 +35,7 @@ export function normalizeRecoveryPolicy(
   if (!Array.isArray(candidate?.proofs) || typeof candidate.adminReview !== "boolean") return null;
   const proofs = candidate.proofs;
   if (!proofs.every((proof): proof is RecoveryProof => PROOFS.includes(proof as RecoveryProof)) || new Set(proofs).size !== proofs.length) return null;
-  if (expectedRole === "ADMIN" && proofs.includes("RECOVERY_CODE")) return null;
+  if (proofs.includes("RECOVERY_CODE") && expectedRole !== "USER") return null;
   // ADMIN review is one of the two methods. A request must always contain two
   // distinct choices, including when one choice is another ADMIN's approval.
   if (proofs.length + (candidate.adminReview ? 1 : 0) !== 2) return null;

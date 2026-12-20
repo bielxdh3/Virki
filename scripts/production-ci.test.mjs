@@ -130,16 +130,23 @@ test("A02 hosted CI must execute the first-ADMIN bootstrap against a separately 
 test("hosted passkey recovery requires physical USER Portal PASSKEY_ADMIN PASS and rejects silent SKIP", () => {
   const hasRequiredGate = (source) => {
     const start = source.indexOf("- name: Run isolated passkey recovery browser E2E");
+    const diagnosticsStart = source.indexOf("- name: Upload isolated passkey recovery failure diagnostics");
     const end = source.indexOf("- name: Run mandatory native Hub browser E2E without Cloudflare Access JWT");
-    if (start < 0 || end <= start) return false;
-    const stage = source.slice(start, end);
+    if (start < 0 || diagnosticsStart <= start || end <= diagnosticsStart) return false;
+    const stage = source.slice(start, diagnosticsStart);
+    const diagnosticsStage = source.slice(diagnosticsStart, end);
     return stage.includes('VIRKI_E2E_PASSKEYS: "true"') &&
       stage.includes('VIRKI_E2E_REQUIRE_RECOVERY_PASSKEYS: "true"') &&
+      stage.includes('VIRKI_E2E_FAILURE_DIAGNOSTICS: "true"') &&
       stage.includes("set -euo pipefail") &&
       stage.includes("--grep 'PASSKEY_|USER virtual authenticator' --forbid-only 2>&1 | tee") &&
       stage.includes('node scripts/e2e/verify-passkey-browser-gate.mjs "$output_file"') &&
       source.includes('scripts/production-ci.test.mjs scripts/e2e/verify-passkey-browser-gate.test.mjs') &&
-      !/^ {8}(?:continue-on-error:|if:)/mu.test(stage);
+      !/^ {8}(?:continue-on-error:|if:)/mu.test(stage) &&
+      diagnosticsStage.includes("if: ${{ failure() && steps.isolated_passkey_recovery.outcome == 'failure' }}") &&
+      diagnosticsStage.includes("test-results/**/trace.zip") &&
+      diagnosticsStage.includes("test-results/**/test-failed-*.png") &&
+      diagnosticsStage.includes("retention-days: 1");
   };
   assert.equal(hasRequiredGate(workflow), true);
   for (const mutation of [
@@ -581,7 +588,10 @@ test("private GHCR images publish only after exact main-push builds pass on both
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_ID="\$image_id"/gu) ?? []).length, 2);
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_REVISION="\$image_revision"/gu) ?? []).length, 2);
   assert.equal((workflow.match(/VIRKI_RUNTIME_IMAGE_PLATFORM="\$image_platform"/gu) ?? []).length, 2);
-  assert.ok(!workflow.includes("actions/upload-artifact"));
+  const productionImagesJob = workflow.match(/(?:^|\r?\n) {2}production-images:\r?\n([\s\S]*?)(?=\r?\n {2}[a-z][a-z0-9-]+:\r?\n|$)/u)?.[1];
+  assert.ok(productionImagesJob, "the private image publishing job must remain identifiable");
+  assert.ok(!productionImagesJob.includes("actions/upload-artifact"),
+    "private production images and manifests must stay out of workflow artifacts");
   assert.doesNotMatch(workflow, /uses: actions\/(?:checkout|setup-node)@v/u);
 });
 

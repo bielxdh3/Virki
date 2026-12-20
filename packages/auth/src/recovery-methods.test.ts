@@ -7,6 +7,14 @@ import { canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, ge
 import { consumeApprovedAccountRecovery, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "./security";
 import { createRateLimitIdentifierHash } from "./rate-limit-config";
 
+test("recovery-code policies require an explicitly USER-bound context", () => {
+  const policy = { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false };
+  assert.equal(normalizeRecoveryPolicy(policy), null);
+  assert.equal(normalizeRecoveryPolicy(policy, null), null);
+  assert.deepEqual(normalizeRecoveryPolicy(policy, "USER"), policy);
+  assert.equal(normalizeRecoveryPolicy(policy, "ADMIN"), null);
+});
+
 test("TOTP recovery checks the durable per-account quota as well as the request quota", async (context) => {
   const now = new Date();
   const userId = "totp-recovery-quota-owner";
@@ -670,9 +678,12 @@ test("recovery methods require exactly two distinct proofs or one proof plus ind
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "TOTP"], adminReview: false }), { proofs: ["PASSKEY", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["TOTP", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "TOTP"], adminReview: false });
   assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL"], adminReview: false }), { proofs: ["EMAIL", "PASSKEY"], adminReview: false });
-  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }), { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false });
+  assert.deepEqual(normalizeRecoveryPolicy({ proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false }, "USER"), { proofs: ["EMAIL", "RECOVERY_CODE"], adminReview: false });
   assert.equal(normalizeRecoveryPolicy({ proofs: ["PASSKEY", "EMAIL", "TOTP"], adminReview: false }), null, "an undocumented three-factor combination must not be accepted through the backend");
-  for (const proof of ["EMAIL", "PASSKEY", "TOTP", "RECOVERY_CODE"]) assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }), { proofs: [proof], adminReview: true });
+  for (const proof of ["EMAIL", "PASSKEY", "TOTP", "RECOVERY_CODE"]) {
+    const expectedRole = proof === "RECOVERY_CODE" ? "USER" : undefined;
+    assert.deepEqual(normalizeRecoveryPolicy({ proofs: [proof], adminReview: true }, expectedRole), { proofs: [proof], adminReview: true });
+  }
   for (const policy of [
     { proofs: ["EMAIL"], adminReview: false },
     { proofs: ["TOTP"], adminReview: false },
@@ -703,14 +714,15 @@ test("recovery policy accepts exactly two distinct methods, counting independent
   ];
   const at = new Date();
   for (const pair of pairs) {
-    assert.deepEqual(normalizeRecoveryPolicy(pair), { proofs: [...pair.proofs].sort(), adminReview: pair.adminReview });
+    const expectedRole = pair.proofs.includes("RECOVERY_CODE") ? "USER" : undefined;
+    assert.deepEqual(normalizeRecoveryPolicy(pair, expectedRole), { proofs: [...pair.proofs].sort(), adminReview: pair.adminReview });
     assert.equal(isRecoveryProofSatisfied(pair.proofs, pair.adminReview, {
       emailVerifiedAt: pair.proofs.includes("EMAIL") ? at : null,
       recoveryPasskeyVerifiedAt: pair.proofs.includes("PASSKEY") ? at : null,
       recoveryTotpVerifiedAt: pair.proofs.includes("TOTP") ? at : null,
       recoveryCodeVerifiedAt: pair.proofs.includes("RECOVERY_CODE") ? at : null,
       reviewedByUserId: pair.adminReview ? "independent-reviewer" : null
-    }), true, `the server completion gate must accept ${pair.proofs.join("+")}${pair.adminReview ? "+ADMIN_REVIEW" : ""}`);
+    }, expectedRole), true, `the server completion gate must accept ${pair.proofs.join("+")}${pair.adminReview ? "+ADMIN_REVIEW" : ""}`);
   }
   for (const policy of [
     { proofs: ["EMAIL"], adminReview: false },
@@ -943,7 +955,7 @@ test("administrator queue accepts one proven factor only when reviewer is still 
   assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["EMAIL"], recoveryAdminReview: true }), false,
     "unverified email must not enter the independent ADMIN queue");
   assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["EMAIL"], recoveryAdminReview: true, emailVerifiedAt: at }), true);
-  assert.equal(recoveryReviewReady({ ...pending, recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: true, recoveryCodeVerifiedAt: at }), true);
+  assert.equal(recoveryReviewReady({ ...pending, recoveryRole: "USER", recoveryProofs: ["RECOVERY_CODE"], recoveryAdminReview: true, recoveryCodeVerifiedAt: at }), true);
 });
 
 test("verified old mailbox alone cannot veto independent recovery; approved rivals remain protected", async (context) => {

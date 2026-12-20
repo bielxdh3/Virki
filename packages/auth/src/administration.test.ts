@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { prisma } from "@virki/database";
 import * as elevationAuthorization from "./elevation-authorization";
+import { createTotpSecret, encryptTotpSecret } from "./security";
 import {
+  ADMIN_CREDENTIAL_SETUP_SCOPE,
   AdministrationMutationError,
   AdministrativePasswordReuseError,
   ELEVATION_SCOPES,
@@ -10,8 +14,11 @@ import {
   UI_ELEVATION_SCOPES,
   isElevationCeremonyOpen,
   requireSecurityElevationInTransaction,
-  resolveElevationDuration
+  resolveElevationDuration,
+  startSecurityElevationWithFactors
 } from "./administration";
+
+const testAdminPasswordHash = "$argon2id$v=19$m=65536,t=3,p=1$dmlya2ktdGVzdC1zYWx0LTAwMQ$uGKgtIg2zofX//5kRG09Xay1VBo11mEMISzDOqZnBjA";
 
 test("raw administrative expiry checks normalize timestamptz parameters to UTC for Prisma timestamp columns", () => {
   // Prisma persists DateTime as TIMESTAMP(3) without a time zone. Raw Date
@@ -55,53 +62,18 @@ test("elevation scope map exposes only implemented UI actions", () => {
     "ACCOUNT_STATE_CHANGE",
     "PROJECT_ACCESS_CHANGE",
     "PROJECT_CONNECTION_MANAGE",
-    "ADMIN_CREDENTIAL_CHANGE",
-    "ADMIN_RECOVERY_REGENERATE"
+    "ADMIN_CREDENTIAL_CHANGE"
   ]);
   assert.deepEqual(UI_ELEVATION_SCOPES, ELEVATION_SCOPES);
   assert.equal(ELEVATION_SCOPE_ACTIONS.PROJECT_ACCESS_CHANGE.ui, true);
   assert.equal(ELEVATION_SCOPE_ACTIONS.PROJECT_CONNECTION_MANAGE.ui, true);
   assert.equal(ELEVATION_SCOPE_ACTIONS.ADMIN_CREDENTIAL_CHANGE.ui, true);
-  assert.equal(ELEVATION_SCOPE_ACTIONS.ADMIN_RECOVERY_REGENERATE.ui, true);
 });
 
 test("administrative password reuse is a specific mutation rejection", () => {
   const error = new AdministrativePasswordReuseError();
   assert.ok(error instanceof AdministrationMutationError);
   assert.equal(error.name, "AdministrativePasswordReuseError");
-});
-
-test("TOTP recovery of the separate ADMIN credential revokes old passkeys without disabling login TOTP", () => {
-  const source = readFileSync(new URL("./administration.ts", import.meta.url), "utf8");
-  const start = source.indexOf("export async function recoverAdministrativeCredentialWithTotp(");
-  const end = source.indexOf("/** Start a distinct ADMIN credential-recovery proof", start);
-  assert.ok(start >= 0 && end > start, "expected isolated administrative TOTP recovery method");
-  const method = source.slice(start, end);
-  assert.match(method, /transaction\.passkeyCredential\.updateMany\(/u);
-  assert.match(method, /where:\s*\{ userId: input\.actor\.id, revokedAt: null \}/u);
-  assert.match(method, /data:\s*\{ revokedAt: checkedAt \}/u);
-  assert.match(method, /transaction\.passkeyChallenge\.deleteMany\(/u);
-  assert.doesNotMatch(method, /transaction\.totpFactor\.(?:deleteMany|updateMany)\([^\n]*status:\s*"REVOKED"/u);
-});
-
-test("all three separate ADMIN-credential recovery methods revoke old passkey proofs", () => {
-  const source = readFileSync(new URL("./administration.ts", import.meta.url), "utf8");
-  for (const [startName, endName] of [
-    ["recoverAdministrativeCredential", "recoverAdministrativeCredentialWithTotp"],
-    ["recoverAdministrativeCredentialWithTotp", "startAdministrativeEmailRecovery"],
-    ["completeAdministrativeEmailRecovery", "createEmailElevationCeremony"]
-  ]) {
-    const start = source.indexOf(`export async function ${startName}(`);
-    const end = source.indexOf(endName === "createEmailElevationCeremony" ? `async function ${endName}(` : `export async function ${endName}(`, start);
-    assert.ok(start >= 0 && end > start, `${startName} source interval must exist`);
-    const method = source.slice(start, end);
-    assert.match(method, /transaction\.passkeyCredential\.updateMany\(/u, `${startName}: old passkeys must be revoked`);
-    assert.match(method, /revokedAt:\s*null/u, `${startName}: only active passkeys should be affected`);
-    assert.match(method, /transaction\.passkeyChallenge\.deleteMany\(/u, `${startName}: pending assertions must be invalidated`);
-    assert.match(method, /transaction\.session\.updateMany\(/u, `${startName}: sibling sessions must be revoked`);
-    assert.match(method, /revokeUserAuthenticationProofsInTransaction\(/u, `${startName}: trusted devices and pending challenges must be invalidated`);
-    assert.match(method, /revokeUserOidcArtifactsInTransaction\(/u, `${startName}: OIDC artifacts must be invalidated`);
-  }
 });
 
 for (const lockTarget of ["session", "elevation"] as const) test(`transactional elevation rechecks ${lockTarget} expiry after a lock wait`, async () => {
@@ -139,7 +111,7 @@ for (const lockTarget of ["session", "elevation"] as const) test(`transactional 
   };
 
   await assert.rejects(
-    requireSecurityElevationInTransaction(transaction as never, "admin-id", "session-id", "ADMIN_RECOVERY_REGENERATE", now),
+    requireSecurityElevationInTransaction(transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", now),
     AdministrationMutationError
   );
 });
@@ -156,7 +128,7 @@ for (const credentialState of ["current", "rotated", "revoked", "missing-version
       throw new Error(`Unexpected SQL: ${sql}`);
     }
   };
-  const authorization = requireSecurityElevationInTransaction(transaction as never, "admin-id", "session-id", "ADMIN_RECOVERY_REGENERATE", new Date());
+  const authorization = requireSecurityElevationInTransaction(transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", new Date());
   if (credentialState === "current") await authorization;
   else await assert.rejects(authorization, AdministrationMutationError);
 });
@@ -259,7 +231,7 @@ test("late ADMIN elevation fence accepts a live locked proof, but rejects an exp
     }
   };
   await assert.doesNotReject(elevationAuthorization.assertSecurityElevationCurrentAfterWrite(
-    transaction as never, "admin-id", "session-id", "ADMIN_RECOVERY_REGENERATE"));
+    transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE"));
   await assert.doesNotReject(elevationAuthorization.assertSecurityElevationCurrentAfterWrite(
     transaction as never, "admin-id", "session-id", "ADMIN_CREDENTIAL_CHANGE", undefined, 600_000));
   await assert.doesNotReject(guard(transaction as never, "admin-id", "session-id",
@@ -278,10 +250,135 @@ test("late ADMIN elevation fence accepts a live locked proof, but rejects an exp
   assert.ok(queries.some(({ sql }) => sql.includes("clock_timestamp()")), "late check must use live database time");
 });
 
-test("ADMIN credential changes, recovery code rotation and recovery approvals recheck elevation after final audit", () => {
+test("late elevation guard accepts an explicitly allowed locked SUPER proof while other exact-ID checks stay strict", async () => {
+  type LateGuard = (tx: never, userId: string, sessionId: string, scope: string, revokedId?: string,
+    maxProofAgeMs?: number | null, requiredActiveElevationId?: string, allowSuperElevationForRequiredId?: boolean) => Promise<void>;
+  const guard = elevationAuthorization.assertSecurityElevationCurrentAfterWrite as unknown as LateGuard;
+  const queries: { sql: string; values: unknown[] }[] = [];
+  const transaction = {
+    $queryRaw: async (parts: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = parts.join("");
+      queries.push({ sql, values });
+      if (sql.includes('FROM "User" u JOIN "Session"')) return [{ id: "session-id" }];
+      if (sql.includes('FROM "SecurityElevation"')) {
+        const superScopeIndex = values.indexOf("ADMIN_SUPER_ELEVATION");
+        const superScopeAllowed = superScopeIndex > 0 && values[superScopeIndex - 1] === true;
+        return superScopeAllowed ? [{ id: "super-proof" }] : [];
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    }
+  };
+
+  await assert.rejects(guard(transaction as never, "admin-id", "session-id", "ACCOUNT_STATE_CHANGE",
+    undefined, null, "super-proof"), AdministrationMutationError,
+  "an exact-ID caller must not inherit super-elevation authority implicitly");
+  await assert.doesNotReject(guard(transaction as never, "admin-id", "session-id", "ACCOUNT_STATE_CHANGE",
+    undefined, null, "super-proof", true),
+  "the session-exit caller may explicitly preserve the exact locked SUPER proof");
+
+  const requiredProofQueries = queries.filter(({ values }) => values.includes("super-proof"));
+  assert.equal(requiredProofQueries.length, 2);
+  for (const { sql } of requiredProofQueries) assert.match(sql, /e\."id" =/u,
+    "the final check must stay pinned to the ID returned by the first check");
+  assert.ok(requiredProofQueries[0]?.values.includes("ACCOUNT_STATE_CHANGE"));
+});
+
+test("a failed ADMIN TOTP-backed ceremony or elevation write does not consume the authenticator step", async (context) => {
+  const secret = createTotpSecret();
+  const encryptionKey = "0123456789abcdef".repeat(4);
+  const previousKey = process.env.VIRKI_TOTP_ENCRYPTION_KEY;
+  process.env.VIRKI_TOTP_ENCRYPTION_KEY = encryptionKey;
+  context.after(() => {
+    if (previousKey === undefined) delete process.env.VIRKI_TOTP_ENCRYPTION_KEY;
+    else process.env.VIRKI_TOTP_ENCRYPTION_KEY = previousKey;
+  });
+  const secretCiphertext = encryptTotpSecret(secret);
+  const now = new Date();
+  const totpCode = totpCodeAt(secret, Math.floor(now.getTime() / 30_000));
+  const userId = "00000000-0000-4000-8000-000000000001";
+  const sessionId = "00000000-0000-4000-8000-000000000002";
+  const confirmedAt = new Date(now.getTime() - 60_000);
+  const adminPassword = "previous-password-verified-by-argon2";
+  let credentialIsActive = true;
+  let lastUsedStep: number | null = null;
+  let failedCeremonyWrites = 0;
+
+  function replaceMethod(target: object, name: string, method: unknown) {
+    const original = Reflect.get(target, name);
+    Object.defineProperty(target, name, { value: method, configurable: true, writable: true });
+    context.after(() => Object.defineProperty(target, name, { value: original, configurable: true, writable: true }));
+  }
+
+  replaceMethod(prisma.user, "findUnique", async () => ({
+    id: userId, email: "admin@example.invalid", displayName: "ADMIN", passwordHash: testAdminPasswordHash,
+    emailVerifiedAt: confirmedAt, role: "ADMIN", isActive: true, accountStatus: "ACTIVE"
+  }));
+  replaceMethod(prisma.session, "findUnique", async () => ({ userId, revokedAt: null, expiresAt: new Date(now.getTime() + 60 * 60_000) }));
+  replaceMethod(prisma.administrativeCredential, "findUnique", async () => credentialIsActive ? ({
+    passwordHash: testAdminPasswordHash, status: "ACTIVE", keyVersion: 1, revokedAt: null
+  }) : null);
+  replaceMethod(prisma, "$transaction", async (callback: (transaction: never) => Promise<unknown>) => {
+    const staged = { lastUsedStep };
+    const transaction = {
+      $queryRaw: async (parts: TemplateStringsArray) => {
+        const sql = parts.join("");
+        if (sql.includes('FROM "TotpFactor"')) return [{ id: "totp-factor" }];
+        if (sql.includes('FROM "AdministrativeCredential"')) return credentialIsActive ? [{
+          passwordHash: testAdminPasswordHash, keyVersion: 1, status: "ACTIVE", revokedAt: null
+        }] : [];
+        if (sql.includes('FROM "User" WHERE "id"')) return [{ id: userId }];
+        if (sql.includes('FROM "User" u JOIN "Session"')) return [{ id: sessionId }];
+        return [];
+      },
+      user: { findUnique: async () => ({ passwordHash: testAdminPasswordHash, secondFactorMethod: "TOTP" }) },
+      loginRateLimit: {
+        findUnique: async () => null,
+        create: async () => ({}),
+        update: async () => ({})
+      },
+      totpFactor: {
+        findUnique: async () => ({
+          id: "totp-factor", status: "ACTIVE", confirmedAt, secretCiphertext, keyVersion: 1,
+          lastUsedStep: staged.lastUsedStep
+        }),
+        updateMany: async ({ where, data }: { where: { lastUsedStep: number | null }; data: { lastUsedStep: number } }) => {
+          if (where.lastUsedStep !== staged.lastUsedStep) return { count: 0 };
+          staged.lastUsedStep = data.lastUsedStep;
+          return { count: 1 };
+        }
+      },
+      securityElevation: {
+        updateMany: async () => ({ count: 0 }),
+        create: async () => {
+          failedCeremonyWrites += 1;
+          throw new Error("simulated ADMIN elevation persistence failure");
+        }
+      }
+    };
+    const result = await callback(transaction as never);
+    lastUsedStep = staged.lastUsedStep;
+    return result;
+  });
+
+  const attempt = (proofMethods: string[], scope: "ACCOUNT_STATE_CHANGE" | "ADMIN_CREDENTIAL_CHANGE" | typeof ADMIN_CREDENTIAL_SETUP_SCOPE) =>
+    (credentialIsActive = scope !== ADMIN_CREDENTIAL_SETUP_SCOPE, startSecurityElevationWithFactors({
+      actor: { id: userId, role: "ADMIN" }, sessionId, proofMethods,
+      ...(proofMethods.includes("ADMIN_PASSWORD") ? { passwordFactorProof: adminPassword } : {}),
+      totpCode, scope, duration: { kind: "TIMED", minutes: 15 }, locale: "pt-BR", now
+    }));
+
+  await assert.rejects(attempt(["TOTP", "EMAIL"], "ACCOUNT_STATE_CHANGE"), /simulated ADMIN elevation persistence failure/u);
+  assert.equal(lastUsedStep, null, "a failed email ceremony transaction must roll back the TOTP step");
+  await assert.rejects(attempt(["ADMIN_PASSWORD", "TOTP"], "ADMIN_CREDENTIAL_CHANGE"), /simulated ADMIN elevation persistence failure/u);
+  assert.equal(lastUsedStep, null, "a failed active-elevation transaction must roll back the same TOTP step");
+  await assert.rejects(attempt(["ADMIN_PASSWORD", "TOTP"], ADMIN_CREDENTIAL_SETUP_SCOPE), /simulated ADMIN elevation persistence failure/u);
+  assert.equal(lastUsedStep, null, "a failed credential-setup ceremony must roll back the same TOTP step");
+  assert.equal(failedCeremonyWrites, 3, "each failed persistence attempt must still reach its final transaction write");
+});
+
+test("ADMIN credential changes and recovery approvals recheck elevation after final audit", () => {
   const scenarios = [
-    { file: "./administration.ts", start: "export async function changeAdministrativePassword(", end: "export async function regenerateAdministrativeRecoveryCodes(" },
-    { file: "./administration.ts", start: "export async function regenerateAdministrativeRecoveryCodes(", end: "export async function recoverAdministrativeCredential(" },
+    { file: "./administration.ts", start: "export async function changeAdministrativePassword(", end: "async function createEmailElevationCeremony(" },
     { file: "./security.ts", start: "export async function approveAccountRecovery(", end: "export async function consumeApprovedAccountRecovery(" },
     { file: "./administration.ts", start: "export async function grantProjectAccess(", end: "export async function revokeProjectAccess(" },
     { file: "./administration.ts", start: "export async function revokeProjectAccess(", end: "\n}" },
@@ -334,6 +431,9 @@ test("project grant locks ProjectConnection before User to match OIDC token issu
 
 test("ADMIN server actions and passkey mutations keep a late authorization fence", () => {
   const source = readFileSync(new URL("../../../apps/hub/src/app/admin/actions.ts", import.meta.url), "utf8");
+  const securityActions = readFileSync(new URL("../../../apps/hub/src/app/admin/security/actions.ts", import.meta.url), "utf8");
+  assert.match(securityActions, /assertSecurityElevationCurrentAfterWrite\(transaction,\s*userId,\s*sessionId,\s*"ACCOUNT_STATE_CHANGE",\s*undefined,\s*null,\s*proofId,\s*true\)/u,
+    "session revocation must recheck the exact still-active proof and explicitly permit SUPER elevation");
   const actions = [
     "setAccountStateAction", "createProjectConnectionAction",
     "updateProjectConnectionAction", "rotateProjectClientSecretAction",
@@ -376,12 +476,51 @@ test("ADMIN server actions and passkey mutations keep a late authorization fence
   assert.match(mutation, /if \(passkeyElevationId\) await assertSecurityElevationCurrentAfterWrite\(tx, userId, sessionId,\s*"ADMIN_CREDENTIAL_CHANGE", undefined, 10 \* 60_000, passkeyElevationId\)/u);
 });
 
-test("initial ADMIN credential setup, elevation activation and backup recovery recheck proofs after audit", () => {
+test("ADMIN security factor selection accepts all six distinct pairs and rejects other counts", async () => {
+  const module = await import("./administration");
+  const select = (module as unknown as Record<string, unknown>).selectAdminSecurityFactorPair;
+  assert.equal(typeof select, "function", "the server must expose the shared ADMIN factor-pair validator");
+  if (typeof select !== "function") return;
+
+  const validPairs = [
+    ["ADMIN_PASSWORD", "TOTP"],
+    ["ADMIN_PASSWORD", "PASSKEY"],
+    ["ADMIN_PASSWORD", "EMAIL"],
+    ["TOTP", "PASSKEY"],
+    ["TOTP", "EMAIL"],
+    ["PASSKEY", "EMAIL"]
+  ];
+  for (const pair of validPairs) {
+    assert.deepEqual(select([...pair].reverse()), pair, `${pair.join(" + ")} must be accepted in the owner's order`);
+  }
+  assert.equal(select(["ADMIN_PASSWORD"]), null, "one method must be rejected");
+  assert.equal(select(["ADMIN_PASSWORD", "TOTP", "EMAIL"]), null, "three methods must be rejected");
+  assert.equal(select(["TOTP", "TOTP"]), null, "the same method cannot be counted twice");
+  assert.equal(select(["TOTP", "RECOVERY_CODE"]), null, "unlisted methods must be rejected");
+});
+
+test("emailed elevations bind confirmation to the selected factor pair and scope", () => {
+  const source = readFileSync(new URL("./administration.ts", import.meta.url), "utf8");
+  assert.match(source, /challengeBinding: setupMode \? adminCredentialSetupBinding\(methods\) : adminElevationProofBinding\(methods, input\.scope\)/u);
+  const start = source.indexOf("export async function verifySecurityElevation(");
+  const end = source.indexOf("export async function listActiveSecurityElevations(", start);
+  const verifier = source.slice(start, end);
+  assert.match(verifier, /proofMethods\?: unknown/u);
+  assert.match(verifier, /selectAdminSecurityFactorPair\(input\.proofMethods \?\? \["ADMIN_PASSWORD", "EMAIL"\]\)/u);
+  assert.match(verifier, /adminElevationProofBinding\(methods, currentCeremony\.scope\)/u);
+});
+
+test("administrative recovery codes have no callable service exports", async () => {
+  const administration = await import("./administration");
+  assert.equal("recoverAdministrativeCredential" in administration, false);
+  assert.equal("regenerateAdministrativeRecoveryCodes" in administration, false);
+});
+
+test("initial ADMIN credential setup and elevation activation recheck proofs after audit", () => {
   const source = readFileSync(new URL("./administration.ts", import.meta.url), "utf8");
   for (const [start, end, finalChecks] of [
-    ["export async function completeAdministrativeCredentialSetup(", "export async function startSecurityElevation(", ["assertAdminSessionCurrentInTransaction(", "isElevationCeremonyOpen("]],
+    ["export async function completeAdministrativeCredentialSetup(", "export type AdminSecurityElevationStart", ["assertAdminSessionCurrentInTransaction(", "isElevationCeremonyOpen("]],
     ["export async function verifySecurityElevation(", "export async function listActiveSecurityElevations(", ["assertAdminSessionCurrentInTransaction(", "isElevationCeremonyOpen("]],
-    ["export async function recoverAdministrativeCredential(", "export async function recoverAdministrativeCredentialWithTotp(", ["assertAdminSessionCurrentInTransaction("]]
   ] as const) {
     const begin = source.indexOf(start);
     const finish = source.indexOf(end, begin);
@@ -394,3 +533,22 @@ test("initial ADMIN credential setup, elevation activation and backup recovery r
     }
   }
 });
+
+function totpCodeAt(secret: string, step: number): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let buffer = 0;
+  const bytes: number[] = [];
+  for (const character of secret) {
+    buffer = (buffer << 5) | alphabet.indexOf(character);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((buffer >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(Buffer.from(step.toString(16).padStart(16, "0"), "hex")).digest();
+  const offset = digest[digest.length - 1]! & 0x0f;
+  const value = digest.readUInt32BE(offset) & 0x7fffffff;
+  return String(value % 1_000_000).padStart(6, "0");
+}

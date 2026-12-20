@@ -6,7 +6,7 @@ import { decryptEmailPayload } from "./email";
 import { hashPassword } from "./index";
 import { hashRecoveryRequestKey } from "./selector-storage";
 import { createTotpSecret, encryptTotpSecret } from "./security";
-import type { ElevationScope } from "./elevation-scopes";
+import { ELEVATION_PROTOCOL_VERSION, type ElevationScope } from "./elevation-scopes";
 
 export const integrationEnabled = process.env.VIRKI_INTEGRATION_ENABLED === "true";
 export const integrationOptions = { skip: integrationEnabled ? false : "disposable integration database not configured" } as const;
@@ -75,7 +75,7 @@ export async function seedAdminSessionWithElevation(userId: string, scope: Eleva
       userId,
       sessionId: session.id,
       requestKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
-      protocolVersion: 1,
+      protocolVersion: ELEVATION_PROTOCOL_VERSION,
       credentialKeyVersion: credential.keyVersion,
       scope,
       challengeHash: "integration-fixture",

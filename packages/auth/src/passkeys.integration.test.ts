@@ -193,6 +193,30 @@ test("ADMIN hub registration requires a fresh independent elevation and rejects 
   assert.equal(await prisma.passkeyCredential.count({ where: { userId: admin.id, rpID: "hub.biel.dev.br" } }), 1);
 });
 
+test("elevated ADMIN passkey registration keeps the proof policy binding through commit", integrationOptions, async (t) => {
+  const previousGlobal = process.env.VIRKI_PASSKEYS_ENABLED;
+  const previousAdmin = process.env.VIRKI_ADMIN_PASSKEYS_ENABLED;
+  process.env.VIRKI_PASSKEYS_ENABLED = "true";
+  process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = "true";
+  t.after(() => {
+    if (previousGlobal === undefined) delete process.env.VIRKI_PASSKEYS_ENABLED; else process.env.VIRKI_PASSKEYS_ENABLED = previousGlobal;
+    if (previousAdmin === undefined) delete process.env.VIRKI_ADMIN_PASSKEYS_ENABLED; else process.env.VIRKI_ADMIN_PASSKEYS_ENABLED = previousAdmin;
+  });
+
+  const admin = await createTestUser({ label: "admin-passkey-elevated-only", role: "ADMIN", totpSecret: createTotpSecret() });
+  const { sessionId, elevationId } = await seedAdminSessionWithElevation(admin.id, "ADMIN_CREDENTIAL_CHANGE");
+  await prisma.securityElevation.update({ where: { id: elevationId }, data: { activatedAt: new Date() } });
+  const browserNonce = createPasskeyBrowserToken();
+  const options = await startPasskeyRegistration(admin.id, sessionId, "", browserNonce, "hub.biel.dev.br", "", "ADMIN", false, true);
+  const key = authenticator();
+
+  await finishPasskeyRegistration(admin.id, sessionId, browserNonce,
+    registerResponse(key, options.challenge, 0x45, "hub.biel.dev.br", "https://hub.biel.dev.br"),
+    "Elevated security key", "hub.biel.dev.br", "ADMIN", false, true);
+
+  assert.equal(await prisma.passkeyCredential.count({ where: { userId: admin.id, rpID: "hub.biel.dev.br", revokedAt: null } }), 1);
+});
+
 test("ADMIN registration challenge is invalid after administrative credential rotation, even with fresh V2 elevation", integrationOptions, async (t) => {
   const previousGlobal = process.env.VIRKI_PASSKEYS_ENABLED;
   const previousAdmin = process.env.VIRKI_ADMIN_PASSKEYS_ENABLED;

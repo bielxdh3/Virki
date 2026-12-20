@@ -172,12 +172,24 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
 
     await page.goto(`${hubUrl}/admin/security`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
-    const credential = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Credencial administrativa", exact: true }) });
-    const sendRecovery = credential.getByRole("button", { name: "Enviar código de recuperação por e-mail" });
-    await expect(sendRecovery).toBeVisible();
-    const recoveryForm = sendRecovery.locator("xpath=ancestor::form");
+    const workspace = page.locator(".admin-security-workspace");
+    await workspace.getByRole("button", { name: /Trocar senha de administrador/u }).click();
+    const credentialForm = workspace.locator("form");
+    await credentialForm.getByRole("button", { name: /App autenticador/u }).click();
+    await credentialForm.getByRole("button", { name: /Código por e-mail/u }).click();
+    const totpSecret = fixture.recoveryReviewer.totpSecret;
+    if (!totpSecret) throw new Error("Native Hub reviewer has no test TOTP fixture.");
+    const factorBefore = await database.totpFactor.findUniqueOrThrow({
+      where: { userId: fixture.recoveryReviewer.id }, select: { lastUsedStep: true }
+    });
+    const proofCode = await freshTotpCode(totpSecret, factorBefore.lastUsedStep);
+    if (!proofCode) throw new Error("Native Hub reviewer TOTP is not fresh.");
+    const newAdministrativePassword = randomUUID() + "Aa1!";
+    await credentialForm.locator('input[name="totpCode"]').fill(proofCode);
+    await credentialForm.locator('input[name="newPassword"]').fill(newAdministrativePassword);
+    await credentialForm.locator('input[name="confirmPassword"]').fill(newAdministrativePassword);
     const ceremonyBefore = await database.securityElevation.count({
-      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" }
+      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_CHANGE" }
     });
     const outboxBefore = await database.emailOutboxMessage.count({
       where: { recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" }
@@ -186,16 +198,15 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
       where: { userId: fixture.recoveryReviewer.id }, select: { keyVersion: true, passwordHash: true }
     });
 
-    await recoveryForm.locator('input[name="normalPassword"]').fill(fixture.recoveryReviewer.password);
-    await recoveryForm.locator('input[name="csrfToken"]').evaluate((input) => {
+    await credentialForm.locator('input[name="csrfToken"]').evaluate((input) => {
       (input as HTMLInputElement).value = "invalid-native-hub-csrf";
     });
     const csrfActionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-    await sendRecovery.click();
+    await credentialForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     expect((await csrfActionResponse).status(), "genuine ADMIN Server Action must reject forged session CSRF").toBe(403);
     expect(await database.securityElevation.count({
-      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" }
+      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_CHANGE" }
     })).toBe(ceremonyBefore);
     expect(await database.emailOutboxMessage.count({
       where: { recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION" }
@@ -204,21 +215,34 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
     // A valid native ADMIN request must then reach the real service/outbox,
     // proving this was not a blanket 403 from a hidden Access dependency.
     await page.goto(`${hubUrl}/admin/security`);
-    const validSend = page.getByRole("button", { name: "Enviar código de recuperação por e-mail" });
-    await validSend.locator("xpath=ancestor::form").locator('input[name="normalPassword"]').fill(fixture.recoveryReviewer.password);
+    const validWorkspace = page.locator(".admin-security-workspace");
+    await validWorkspace.getByRole("button", { name: /Trocar senha de administrador/u }).click();
+    const validForm = validWorkspace.locator("form");
+    await validForm.getByRole("button", { name: /App autenticador/u }).click();
+    await validForm.getByRole("button", { name: /Código por e-mail/u }).click();
+    const freshFactor = await database.totpFactor.findUniqueOrThrow({
+      where: { userId: fixture.recoveryReviewer.id }, select: { lastUsedStep: true }
+    });
+    const freshProofCode = await freshTotpCode(totpSecret, freshFactor.lastUsedStep);
+    if (!freshProofCode) throw new Error("Native Hub reviewer TOTP is not fresh.");
+    await validForm.locator('input[name="totpCode"]').fill(freshProofCode);
+    await validForm.locator('input[name="newPassword"]').fill(newAdministrativePassword);
+    await validForm.locator('input[name="confirmPassword"]').fill(newAdministrativePassword);
     const validActionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
-    await validSend.click();
+    await validForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
     expect((await validActionResponse).status()).toBe(200);
-    const confirmRecovery = page.getByRole("button", { name: "Confirmar código e trocar senha" });
-    await expect(confirmRecovery).toBeVisible();
-    const requestKey = await confirmRecovery.locator("xpath=ancestor::form").locator('input[name="requestKey"]').inputValue();
+    await expect(validForm.locator('input[name="emailCode"]')).toBeVisible();
+    const requestKey = await validForm.locator('input[name="requestKey"]').inputValue();
     expect(requestKey.length).toBeGreaterThan(10);
     const issued = await database.securityElevation.findUniqueOrThrow({ where: { requestKeyHash: hashRecoveryRequestKey(requestKey) } });
-    expect(issued).toMatchObject({ userId: fixture.recoveryReviewer.id, status: "PENDING", scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" });
+    expect(issued).toMatchObject({ userId: fixture.recoveryReviewer.id, status: "PENDING", scope: "ADMIN_CREDENTIAL_CHANGE" });
     expect(await database.securityElevation.count({
-      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_EMAIL_RECOVERY" }
+      where: { userId: fixture.recoveryReviewer.id, scope: "ADMIN_CREDENTIAL_CHANGE" }
     })).toBe(ceremonyBefore + 1);
+    expect((await database.totpFactor.findUniqueOrThrow({
+      where: { userId: fixture.recoveryReviewer.id }, select: { lastUsedStep: true }
+    })).lastUsedStep).not.toBe(factorBefore.lastUsedStep);
     expect(await database.emailOutboxMessage.count({
       where: { recipientEmail: fixture.recoveryReviewer.email, kind: "ADMIN_EMAIL_VERIFICATION",
         idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}` }
@@ -227,6 +251,11 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
       where: { userId: fixture.recoveryReviewer.id }, select: { keyVersion: true, passwordHash: true }
     });
     expect(adminCredentialAfter).toEqual(adminCredentialBefore);
+    expect(await database.administrativeRecoveryCode.count({ where: { userId: fixture.recoveryReviewer.id } })).toBe(0);
+    await database.securityElevation.updateMany({
+      where: { requestKeyHash: hashRecoveryRequestKey(requestKey), status: "PENDING" },
+      data: { status: "REVOKED", revokedAt: new Date() }
+    });
 
     // Even an authentic ADMIN session must not grant the Portal USER surface.
     const adminCookie = (await context.cookies(hubUrl)).find((cookie) => cookie.name === sessionCookieName)!;

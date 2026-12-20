@@ -59,13 +59,14 @@ export function availableRecoveryMethods(
   return methods;
 }
 
-export function recoveryPolicyFromMethod(value: unknown): RecoveryPolicy | null {
+export function recoveryPolicyFromMethod(value: unknown, expectedRole?: "USER" | "ADMIN"): RecoveryPolicy | null {
   if (typeof value !== "string" || !Object.hasOwn(POLICIES, value)) return null;
   const policy = POLICIES[value as RecoveryRequestMethod];
+  if (expectedRole === "ADMIN" && policy.proofs.includes("RECOVERY_CODE")) return null;
   return { proofs: [...policy.proofs], adminReview: policy.adminReview };
 }
 
-// Reverse only the six public, fixed method policies; never trust a caller's
+// Reverse only the public, fixed method policies; never trust a caller's
 // potentially corrupted intent cookie as the source of this mapping.
 export function recoveryMethodFromPolicy(value: RecoveryPolicy): RecoveryRequestMethod | null {
   return (Object.keys(POLICIES) as RecoveryRequestMethod[]).find(method =>

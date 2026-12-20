@@ -969,6 +969,7 @@ jobs:
           VIRKI_INTEGRATION_DATABASE_URL="$VIRKI_E2E_DATABASE_URL" npm run test:integration
 
       - name: Run browser E2E
+        id: browser_e2e
         run: |
           cleanup_url="$(cat "$VIRKI_E2E_AUDIT_CLEANUP_URL_FILE")"
           # The next step runs production-mode E2E with this same isolated fixture.
@@ -977,13 +978,24 @@ jobs:
           trap 'unset cleanup_url' EXIT
           VIRKI_E2E_AUDIT_CLEANUP_DATABASE_URL="$cleanup_url" npm run test:e2e
 
+      - name: Upload ADMIN proof-selection failure diagnostics
+        if: ${{ failure() && steps.browser_e2e.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authenticated-browser-e2e-admin-proof-selection
+          path: test-results/**/attachments/admin-elevation-proof-*
+          if-no-files-found: ignore
+          retention-days: 1
+
       - name: Run isolated passkey recovery browser E2E
+        id: isolated_passkey_recovery
         env:
           # Explicit, test-only opt-in. Never set privileged passkeys on the
           # production-mode Hub step or on deployed services.
           VIRKI_E2E_PASSKEYS: "true"
           VIRKI_E2E_ADMIN_PASSKEYS: "true"
           VIRKI_E2E_REQUIRE_RECOVERY_PASSKEYS: "true"
+          VIRKI_E2E_FAILURE_DIAGNOSTICS: "true"
         run: |
           set -euo pipefail
           cleanup_url="$(cat "$VIRKI_E2E_AUDIT_CLEANUP_URL_FILE")"
@@ -993,6 +1005,18 @@ jobs:
           # The brand-new Portal-RP USER recovery must actually PASS. Existing
           # passkey tests passing cannot silently replace it after a rename or SKIP.
           node scripts/e2e/verify-passkey-browser-gate.mjs "$output_file"
+
+      - name: Upload isolated passkey recovery failure diagnostics
+        if: ${{ failure() && steps.isolated_passkey_recovery.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authenticated-browser-e2e-passkey-recovery-failure
+          path: |
+            test-results/**/error-context.md
+            test-results/**/test-failed-*.png
+            test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Run mandatory native Hub browser E2E without Cloudflare Access JWT
         env:

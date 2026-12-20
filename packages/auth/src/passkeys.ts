@@ -163,6 +163,17 @@ async function saveChallenge(challenge: string, ceremony: "REGISTRATION" | "AUTH
   if (expired.length) await prisma.passkeyChallenge.deleteMany({ where: { id: { in: expired.map(row => row.id) }, expiresAt: { lte: new Date() } } });
 }
 
+async function saveChallengeInTransaction(tx: Prisma.TransactionClient, challenge: string, ceremony: "REGISTRATION" | "AUTHENTICATION", token: string, rpID: string, origin: string, userId?: string, sessionId?: string, proofHash?: string) {
+  requireBrowserToken(token);
+  await tx.passkeyChallenge.create({ data: {
+    challengeHash: hashPasskeyChallenge(challenge), ceremony, browserHash: browserDigest(token),
+    userId: userId ?? null, sessionId: sessionId ?? null, rpID, origin, proofHash: proofHash ?? null,
+    expiresAt: new Date(Date.now() + CHALLENGE_TTL_MS)
+  } });
+  const expired = await tx.passkeyChallenge.findMany({ where: { expiresAt: { lte: new Date() } }, select: { id: true }, take: 64, orderBy: { expiresAt: "asc" } });
+  if (expired.length) await tx.passkeyChallenge.deleteMany({ where: { id: { in: expired.map(row => row.id) }, expiresAt: { lte: new Date() } } });
+}
+
 async function lockLiveSession(tx: Prisma.TransactionClient, userId: string, sessionId: string) {
   const sessions = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "Session"
@@ -189,7 +200,7 @@ async function requireConfiguredTotpProof(tx: Prisma.TransactionClient, userId: 
 // User lock before changing either User or TotpFactor. Exclude lastUsedStep:
 // consuming a normal TOTP assertion must not invalidate an otherwise valid
 // proof, while enabling, disabling or replacing the factor always must.
-async function registrationProofBinding(tx: Prisma.TransactionClient, userId: string, role: PasskeyRole, adminEnrollmentOnly = false) {
+async function registrationProofBinding(tx: Prisma.TransactionClient, userId: string, role: PasskeyRole, adminEnrollmentOnly = false, adminElevationOnly = false) {
   const user = await tx.user.findUnique({ where: { id: userId }, select: {
     passwordHash: true, secondFactorMethod: true, updatedAt: true, role: true, emailVerifiedAt: true,
     totpFactor: { select: { id: true, status: true, secretCiphertext: true, confirmedAt: true } }
@@ -212,7 +223,7 @@ async function registrationProofBinding(tx: Prisma.TransactionClient, userId: st
   return {
     passwordHash: user.passwordHash,
     digest: hashPasskeyChallenge(JSON.stringify([
-      adminEnrollmentOnly ? "admin-mfa-enrollment-v1" : role === "ADMIN" ? "passkey-registration-factor-policy-v4-admin" : "passkey-registration-factor-policy-v3",
+      adminEnrollmentOnly ? "admin-mfa-enrollment-v1" : adminElevationOnly ? "admin-passkey-stepup-v1" : role === "ADMIN" ? "passkey-registration-factor-policy-v4-admin" : "passkey-registration-factor-policy-v3",
       role, user.passwordHash, user.updatedAt.toISOString(),
       user.emailVerifiedAt?.toISOString() ?? null, user.secondFactorMethod, factor?.id ?? null, factor?.status ?? null,
       factor?.secretCiphertext ?? null, factor?.confirmedAt?.toISOString() ?? null,
@@ -231,15 +242,15 @@ async function requireAdminMfaEnrollmentSession(tx: Prisma.TransactionClient, us
       (user.totpFactor?.status === "ACTIVE" && user.totpFactor.confirmedAt) || activePasskeys !== 0) throw FAILURE;
 }
 
-export async function startPasskeyRegistration(userId: string, sessionId: string, password: string, token: string, host?: string, totpCode = "", role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
+export async function startPasskeyRegistration(userId: string, sessionId: string, password: string, token: string, host?: string, totpCode = "", role: PasskeyRole = "USER", adminEnrollmentOnly = false, adminElevationOnly = false) {
   requireAdminPasskeyFlag(role);
-  if (adminEnrollmentOnly && role !== "ADMIN") throw FAILURE;
+  if (((adminEnrollmentOnly || adminElevationOnly) && role !== "ADMIN") || (adminEnrollmentOnly && adminElevationOnly)) throw FAILURE;
   requireBrowserToken(token);
   const { rpID, origin } = expectedPasskeyRP(process.env, host, role);
   await consumeSecurityProofAttempt(userId);
   const user = await checkActiveUser(userId, sessionId, role);
-  if (!user.passwordHash || !await verifyPassword(user.passwordHash, password)) throw FAILURE;
-  const proofHash = await prisma.$transaction(async (tx) => {
+  if (!user.passwordHash || (!adminElevationOnly && !await verifyPassword(user.passwordHash, password))) throw FAILURE;
+  const options = await prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
     if (role === "ADMIN") {
       if (adminEnrollmentOnly) await requireAdminMfaEnrollmentSession(tx, userId, sessionId, rpID);
@@ -248,30 +259,30 @@ export async function startPasskeyRegistration(userId: string, sessionId: string
     const lockedUser = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
     if (!lockedUser?.passwordHash || lockedUser.passwordHash !== user.passwordHash) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
-    if (!adminEnrollmentOnly) await requireConfiguredTotpProof(tx, userId, totpCode);
-    const binding = await registrationProofBinding(tx, userId, role, adminEnrollmentOnly);
+    const existing = await tx.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { credentialId: true, transports: true }, take: MAX_PASSKEYS });
+    if (existing.length >= MAX_PASSKEYS) throw FAILURE;
+    const options = await generateRegistrationOptions({
+      rpName: "Virki", rpID, userID: Buffer.from(userId, "utf8"), userName: user.email,
+      // Anonymous account recovery cannot enumerate credential IDs before an
+      // independent proof. Every newly enrolled recovery-capable key must be
+      // discoverable; older non-discoverable keys remain usable with the
+      // proof-gated allowCredentials fallback in recovery-methods.ts.
+      attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      excludeCredentials: existing.map((entry) => ({ id: entry.credentialId, transports: entry.transports as never })),
+      supportedAlgorithmIDs: [-7, -257], timeout: CHALLENGE_TTL_MS
+    });
+    if (!adminEnrollmentOnly && !adminElevationOnly) await requireConfiguredTotpProof(tx, userId, totpCode);
+    const binding = await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly);
     if (binding.passwordHash !== user.passwordHash) throw FAILURE;
-    return binding.digest;
+    await saveChallengeInTransaction(tx, options.challenge, "REGISTRATION", token, rpID, origin, userId, sessionId, binding.digest);
+    return options;
   });
-  const existing = await prisma.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { credentialId: true, transports: true }, take: MAX_PASSKEYS });
-  if (existing.length >= MAX_PASSKEYS) throw FAILURE;
-  const options = await generateRegistrationOptions({
-    rpName: "Virki", rpID, userID: Buffer.from(userId, "utf8"), userName: user.email,
-    // Anonymous account recovery cannot enumerate credential IDs before an
-    // independent proof. Every newly enrolled recovery-capable key must be
-    // discoverable; older non-discoverable keys remain usable with the
-    // proof-gated allowCredentials fallback in recovery-methods.ts.
-    attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
-    excludeCredentials: existing.map((entry) => ({ id: entry.credentialId, transports: entry.transports as never })),
-    supportedAlgorithmIDs: [-7, -257], timeout: CHALLENGE_TTL_MS
-  });
-  await saveChallenge(options.challenge, "REGISTRATION", token, rpID, origin, userId, sessionId, proofHash);
   return options;
 }
 
-export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: RegistrationResponseJSON, name: string, host?: string, role: PasskeyRole = "USER", adminEnrollmentOnly = false) {
+export async function finishPasskeyRegistration(userId: string, sessionId: string, token: string, response: RegistrationResponseJSON, name: string, host?: string, role: PasskeyRole = "USER", adminEnrollmentOnly = false, adminElevationOnly = false) {
   requireAdminPasskeyFlag(role);
-  if (adminEnrollmentOnly && role !== "ADMIN") throw FAILURE;
+  if (((adminEnrollmentOnly || adminElevationOnly) && role !== "ADMIN") || (adminEnrollmentOnly && adminElevationOnly)) throw FAILURE;
   const safeName = validatePasskeyName(name);
   if (!safeName) throw FAILURE;
   const challenge = readClientChallenge(response?.response?.clientDataJSON, "webauthn.create");
@@ -284,7 +295,7 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
   if (!verification.verified || !verification.registrationInfo) throw FAILURE;
   if (row.expiresAt <= new Date()) throw FAILURE;
   const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
-  await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
     let passkeyElevationId: string | undefined;
     if (role === "ADMIN") {
@@ -293,19 +304,20 @@ export async function finishPasskeyRegistration(userId: string, sessionId: strin
     }
     if (row.expiresAt <= new Date()) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
-    if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly)).digest !== row.proofHash) throw FAILURE;
+    if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly)).digest !== row.proofHash) throw FAILURE;
     if (await tx.passkeyCredential.count({ where: { userId, rpID, revokedAt: null } }) >= MAX_PASSKEYS) throw FAILURE;
-    await tx.passkeyCredential.create({ data: {
+    const passkey = await tx.passkeyCredential.create({ data: {
       credentialId: credential.id, publicKey: Buffer.from(credential.publicKey), counter: BigInt(credential.counter),
       transports: credential.transports ?? [], backupEligible: credentialDeviceType === "multiDevice", backupState: credentialBackedUp,
       userId, name: safeName, rpID
-    } });
+    }, select: { id: true, name: true, createdAt: true, lastUsedAt: true, backupEligible: true, backupState: true } });
     await writeAuditLogInTransaction(tx, { eventType: "PASSKEY_REGISTERED", result: "SUCCESS", actorUserId: userId, resource: "identity.passkey" });
     await lockLiveSession(tx, userId, sessionId);
-    if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly)).digest !== row.proofHash) throw FAILURE;
+    if ((await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly)).digest !== row.proofHash) throw FAILURE;
     if (row.expiresAt <= new Date()) throw FAILURE;
     if (passkeyElevationId) await assertSecurityElevationCurrentAfterWrite(tx, userId, sessionId,
       "ADMIN_CREDENTIAL_CHANGE", undefined, 10 * 60_000, passkeyElevationId);
+    return passkey;
   });
 }
 
@@ -394,22 +406,23 @@ export async function listUserPasskeys(userId: string, role: PasskeyRole = "USER
   return prisma.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { id: true, name: true, createdAt: true, lastUsedAt: true, backupEligible: true, backupState: true }, orderBy: { createdAt: "desc" } });
 }
 
-export async function mutatePasskey(userId: string, sessionId: string, id: string, password: string, operation: "rename" | "revoke", name?: string, totpCode = "", role: PasskeyRole = "USER", host?: string) {
+export async function mutatePasskey(userId: string, sessionId: string, id: string, password: string, operation: "rename" | "revoke", name?: string, totpCode = "", role: PasskeyRole = "USER", host?: string, adminElevationOnly = false) {
   requireAdminPasskeyFlag(role);
+  if (adminElevationOnly && role !== "ADMIN") throw FAILURE;
   const { rpID } = expectedPasskeyRP(process.env, host, role);
   if (!/^[A-Za-z0-9_-]{8,80}$/u.test(id)) throw FAILURE;
   const safeName = operation === "rename" ? validatePasskeyName(name ?? "") : null;
   if (operation === "rename" && !safeName) throw FAILURE;
   await consumeSecurityProofAttempt(userId);
   const user = await checkActiveUser(userId, sessionId, role);
-  if (!user.passwordHash || !await verifyPassword(user.passwordHash, password)) throw FAILURE;
+  if (!user.passwordHash || (!adminElevationOnly && !await verifyPassword(user.passwordHash, password))) throw FAILURE;
   await prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
     const passkeyElevationId = role === "ADMIN" ? await requireFreshAdminPasskeyElevation(tx, userId, sessionId) : undefined;
     const lockedUser = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
     if (!lockedUser?.passwordHash || lockedUser.passwordHash !== user.passwordHash) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
-    await requireConfiguredTotpProof(tx, userId, totpCode);
+    if (!adminElevationOnly) await requireConfiguredTotpProof(tx, userId, totpCode);
     const result = await tx.passkeyCredential.updateMany({
       where: { id, userId, rpID, revokedAt: null },
       data: operation === "rename" ? { name: safeName! } : { revokedAt: new Date() }

@@ -42,6 +42,9 @@ test("ADMIN recovery choices never include recovery-code methods", async () => {
   const adminMethods = availableRecoveryMethods("ADMIN", true, true);
   assert.deepEqual(adminMethods, ["TOTP_EMAIL", "PASSKEY_EMAIL", "PASSKEY_TOTP", "EMAIL_ADMIN", "TOTP_ADMIN", "PASSKEY_ADMIN"]);
   assert.ok(adminMethods.every((method) => !method.includes("RECOVERY_CODE")));
+  for (const method of ["EMAIL_RECOVERY_CODE", "PASSKEY_RECOVERY_CODE", "TOTP_RECOVERY_CODE", "RECOVERY_CODE_ADMIN"] as const) {
+    assert.equal(recoveryPolicyFromMethod(method, "ADMIN"), null, `${method} must not be restored for an ADMIN account`);
+  }
   assert.deepEqual(availableRecoveryMethods("USER", true, true), [
     "TOTP_EMAIL", "EMAIL_RECOVERY_CODE", "TOTP_RECOVERY_CODE", "PASSKEY_EMAIL", "PASSKEY_TOTP",
     "PASSKEY_RECOVERY_CODE", "EMAIL_ADMIN", "TOTP_ADMIN", "RECOVERY_CODE_ADMIN", "PASSKEY_ADMIN"

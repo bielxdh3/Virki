@@ -42,7 +42,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
     : null;
   const recoveryPolicy = proven && params?.requestId && proven.requestId === params.requestId ? proven.policy
     : recoveryIntent && params?.requestId && recoveryIntent.requestId === params.requestId
-      ? recoveryPolicyFromMethod(recoveryIntent.method) : null;
+      ? recoveryPolicyFromMethod(recoveryIntent.method, expectedRole) : null;
   const isMultiMethodRequest = Boolean(params?.requestId && requestKey && browserToken && recoveryPolicy);
   // Unknown accounts receive the same pre-proof screen as legitimate requests.
   // Never fall back to the legacy "invalid link" branch for synthetic requests.

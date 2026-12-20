@@ -18,6 +18,7 @@ assertDirectPlaywrightPlatform(process.platform, discoveryOnly);
 
 const productionHubMode = process.env.VIRKI_E2E_HUB_MODE === "production";
 const nativeHubGate = process.env.VIRKI_E2E_NATIVE_HUB === "required";
+const retainFailureDiagnostics = process.env.VIRKI_E2E_FAILURE_DIAGNOSTICS === "true";
 if (process.env.VIRKI_E2E_NATIVE_HUB && !nativeHubGate) {
   throw new Error("Native Hub E2E requires the exact explicit 'required' opt-in.");
 }
@@ -228,6 +229,7 @@ export default defineConfig({
   retries: 0,
   reporter: "list",
   use: {
+    ...(retainFailureDiagnostics ? { screenshot: "only-on-failure" as const, trace: "retain-on-failure" as const } : {}),
     browserName: "chromium",
     launchOptions: {
       executablePath: process.env.VIRKI_E2E_CHROMIUM_EXECUTABLE_PATH || undefined,

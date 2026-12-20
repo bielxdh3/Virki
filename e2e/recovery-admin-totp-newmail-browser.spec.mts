@@ -299,40 +299,46 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(afterProof.emailVerifiedAt).toBeNull();
     await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
     await ownerPage.reload();
-    await expect(ownerPage.locator("article.list-row").filter({ hasText: ownedEmail }),
-      "the owner cannot review their own recovery, regardless of role or surface").toHaveCount(0);
+    if (accountRole === "ADMIN") {
+      await ownerPage.waitForLoadState("networkidle");
+      const ownerRecoveryTask = ownerPage.getByRole("button", { name: /Aprovar recuperação/u });
+      await ownerRecoveryTask.click();
+      await expect(ownerRecoveryTask).toHaveAttribute("aria-pressed", "true");
+      await expect(ownerPage.locator("article.list-row").filter({ hasText: ownedEmail }),
+        "an ADMIN cannot review their own recovery").toHaveCount(0);
+    } else {
+      await expect(ownerPage.getByRole("button", { name: /Aprovar recuperação/u }),
+        "a USER cannot access ADMIN recovery review").toHaveCount(0);
+    }
     await reviewerPage.reload();
-    const approvable = reviewerPage.locator("article.list-row").filter({ hasText: ownedEmail });
+    await reviewerPage.waitForLoadState("networkidle");
+    const workspace = reviewerPage.locator(".admin-security-workspace");
+    const recoveryTask = workspace.getByRole("button", { name: /Aprovar recuperação/u });
+    await recoveryTask.click();
+    await expect(recoveryTask).toHaveAttribute("aria-pressed", "true");
+    const form = workspace.locator("form");
+    const approvable = form.locator("article.list-row").filter({ hasText: ownedEmail });
     await expect(approvable).toBeVisible();
     await expect(approvable.locator('[data-recovery-review-details="true"]')).toContainText("Aplicativo autenticador + aprovação administrativa");
-
-    // Having the reviewer role alone is insufficient. The action must reject
-    // approval until the different ADMIN obtains a scoped security elevation.
-    await approvable.getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?error=recovery#admin-content`);
-    expect((await database.accountRecoveryRequest.findUniqueOrThrow({
-      where: { id: requestId }, select: { status: true, reviewedByUserId: true }
-    }))).toEqual({ status: "PENDING", reviewedByUserId: null });
-
-    const elevation = reviewerPage.locator("section.surface").filter({
-      has: reviewerPage.getByRole("heading", { name: "Elevação temporária", exact: true })
-    });
-    recoveryPhase = "reviewer-elevation";
-    const form = elevation.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-    await form.locator('select[name="scope"]').selectOption("ACCOUNT_STATE_CHANGE");
-    await form.getByLabel("Senha normal atual", { exact: true }).fill(reviewer.password);
-    await form.getByLabel("Senha administrativa", { exact: true }).fill(reviewer.administrativePassword);
-    await form.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-    const verificationForm = elevation.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-    await expect(verificationForm.getByLabel("Código", { exact: true })).toBeVisible();
-    const elevationKey = await verificationForm.locator('input[name="requestKey"]').inputValue();
+    await form.locator('select[name="requestId"]').selectOption(requestId);
+    const administrativePasswordProof = form.getByRole("button", { name: /Senha de administrador/u });
+    const emailProof = form.getByRole("button", { name: /Código por e-mail/u });
+    await administrativePasswordProof.click();
+    await expect(administrativePasswordProof).toHaveAttribute("aria-pressed", "true");
+    await expect(form.getByRole("button", { name: "Confirmar ação", exact: true })).toBeDisabled();
+    await emailProof.click();
+    await expect(emailProof).toHaveAttribute("aria-pressed", "true");
+    await form.locator('input[name="administrativePassword"]').fill(reviewer.administrativePassword);
+    await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+    await expect(form.locator('input[name="emailCode"]')).toBeVisible();
+    const elevationKey = await form.locator('input[name="requestKey"]').inputValue();
     const elevationCode = await outboxCode(database, reviewer.email, "ADMIN_EMAIL_VERIFICATION", `admin-elevation:${hashRecoveryRequestKey(elevationKey)}`);
-    await verificationForm.getByLabel("Código", { exact: true }).fill(elevationCode);
-    await verificationForm.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=elevation#admin-content`);
-    await reviewerPage.locator("article.list-row").filter({ hasText: ownedEmail })
-      .getByRole("button", { name: "Aprovar recuperação", exact: true }).click();
-    await expect(reviewerPage).toHaveURL(`${hubUrl}/admin/security?status=recovery#admin-content`);
+    await form.locator('input[name="emailCode"]').fill(elevationCode);
+    recoveryPhase = "reviewer-proof";
+    await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
+    await expect.poll(async () => (await database.accountRecoveryRequest.findUniqueOrThrow({
+      where: { id: requestId }, select: { status: true }
+    })).status, { timeout: 30_000 }).toBe("APPROVED");
     recoveryPhase = "recovery-approved";
     const approved = await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },

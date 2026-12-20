@@ -97,23 +97,6 @@ async function latestCode(db: PrismaClient, email: string, kind: string, key?: s
   return code!;
 }
 
-async function elevateWithUi(page: Page, db: PrismaClient, actor: Reviewer | Owner, scope: "ADMIN_CREDENTIAL_CHANGE" | "ACCOUNT_STATE_CHANGE") {
-  const section = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) });
-  const start = section.locator('select[name="scope"]').locator("xpath=ancestor::form[1]");
-  await start.locator('select[name="scope"]').selectOption(scope);
-  await start.getByLabel("Senha normal atual", { exact: true }).fill(actor.password);
-  await start.getByLabel("Senha administrativa", { exact: true }).fill(actor.administrativePassword);
-  await start.getByRole("button", { name: "Solicitar elevação", exact: true }).click();
-  const verify = section.locator('input[name="requestKey"]').locator("xpath=ancestor::form[1]");
-  await expect(verify.getByLabel("Código", { exact: true })).toBeVisible();
-  const requestKey = await verify.locator('input[name="requestKey"]').inputValue();
-  await verify.getByLabel("Código", { exact: true }).fill(await latestCode(db, actor.email, "ADMIN_EMAIL_VERIFICATION", requestKey));
-  await verify.getByRole("button", { name: "Ativar elevação", exact: true }).click();
-  await expect(page).toHaveURL(`${hub}/admin/security?status=elevation#admin-content`);
-  await expect(page.locator("section.surface").filter({ has: page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-    .locator("article.list-row").filter({ hasText: scope === "ADMIN_CREDENTIAL_CHANGE" ? "Alterar credencial administrativa" : "Alterar contas" })).toBeVisible();
-}
-
 async function newHubContext(browser: Browser): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext();
   try {
@@ -143,74 +126,80 @@ async function installVirtualAuthenticator(context: BrowserContext, page: Page,
 async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owner) {
   await page.goto(`${hub}/admin/security`);
   await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
+  const workspace = page.locator(".admin-security-workspace");
   const manager = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
+  await expect(manager).toHaveCount(0);
+  const csrfToken = await workspace.locator('form input[name="csrfToken"]').inputValue();
+  const factor = await db.totpFactor.findUniqueOrThrow({
+    where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+  });
+  expect(factor.status).toBe("ACTIVE");
+  expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
+    .toMatchObject({ secondFactorMethod: "TOTP" });
+
+  const deniedStatus = await page.evaluate(async ({ csrfToken, password, totpCode }) => {
+    const response = await fetch("/api/passkeys", {
+      method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin",
+      body: JSON.stringify({ action: "admin-register-options", csrfToken, password, totpCode })
+    });
+    return response.status;
+  }, {
+    csrfToken, password: owner.password,
+    totpCode: await freshTotpCode(owner.totpSecret, factor.lastUsedStep)
+  });
+  expect(deniedStatus, "a correct normal password and TOTP still need a fresh ADMIN elevation").toBe(403);
+  expect(await db.passkeyCredential.count({ where: { userId: owner.id } })).toBe(0);
+
+  await workspace.getByRole("button", { name: /^Chaves de acesso/u }).click();
+  await expect(manager).toHaveCount(0);
+  const proof = workspace.locator(".admin-security-proof");
+  await proof.getByRole("button", { name: /^Senha de administrador/u }).click();
+  await expect(manager).toHaveCount(0);
+  await proof.getByRole("button", { name: /^App autenticador/u }).click();
+  const form = workspace.locator(".admin-security-task-panel form");
+  await form.getByLabel("Senha de administrador", { exact: true }).fill(owner.administrativePassword);
+  const latestFactor = await db.totpFactor.findUniqueOrThrow({
+    where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
+  });
+  expect(latestFactor.status).toBe("ACTIVE");
+  await form.getByLabel("Código do app autenticador", { exact: true })
+    .fill(await freshTotpCode(owner.totpSecret, latestFactor.lastUsedStep));
+  await form.getByRole("button", { name: "Confirmar ação", exact: true }).click();
   await expect(manager).toBeVisible();
+
   const optionsResponse = () => page.waitForResponse(response =>
     new URL(response.url()).pathname === "/api/passkeys" &&
     response.request().method() === "POST" &&
-    response.request().postDataJSON()?.action === "admin-register-options",
+    response.request().postDataJSON()?.action === "admin-elevated-register-options",
+  { timeout: 10_000 });
+  const registrationResponse = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/passkeys" &&
+    response.request().method() === "POST" &&
+    response.request().postDataJSON()?.action === "admin-elevated-register-verify",
   { timeout: 10_000 });
   const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
   await expect(add).toBeDisabled();
-  // The owner satisfies the ADMIN MFA policy with an active TOTP factor.
-  // Passkey registration must require that real factor proof.
-  expect(await db.user.findUniqueOrThrow({ where: { id: owner.id }, select: { secondFactorMethod: true } }))
-    .toMatchObject({ secondFactorMethod: "TOTP" });
-  await expect(manager.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
-  // Password alone is not enough without a recently activated, separately
-  // confirmed administrative elevation. The browser calls the actual API.
-  await fillEnabledEnrollmentForm(manager, db, owner);
-  const deniedOptions = optionsResponse();
-  await add.click({ timeout: 6_000 });
-  expect((await deniedOptions).status(), "an ADMIN without a fresh elevation must be rejected by the API").toBe(403);
-  await expect(manager.getByRole("alert")).toContainText("Não foi possível confirmar a alteração");
-  expect(await db.passkeyCredential.count({ where: { userId: owner.id } })).toBe(0);
-
-  await elevateWithUi(page, db, owner, "ADMIN_CREDENTIAL_CHANGE");
-  // The elevation action navigates back to this page. A full document reload
-  // mounts a fresh controlled form after the rejected registration attempt;
-  // otherwise App Router can preserve stale client state across the action.
-  await page.reload();
-  await expect(page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-  const renewed = page.locator("section.surface").filter({ has: page.getByRole("heading", { name: /^Chaves de acesso/ }) });
-  const renewedAdd = renewed.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
-  await expect(renewed).toBeVisible();
-  await expect(renewedAdd).toBeDisabled();
-  await expect(renewed.getByLabel("Código atual do aplicativo autenticador")).toHaveCount(1);
-  await fillEnabledEnrollmentForm(renewed, db, owner);
+  await manager.getByLabel("Nome da chave de acesso", { exact: true }).fill("Owned Chromium ADMIN factor");
   const acceptedOptions = optionsResponse();
-  await renewedAdd.click({ timeout: 6_000 });
+  const completedRegistration = registrationResponse();
+  await add.click({ timeout: 6_000 });
   expect((await acceptedOptions).status(), "enrollment must reach the real server and start WebAuthn").toBe(200);
-  await expect(page.getByText("Owned Chromium ADMIN factor", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const registration = await completedRegistration;
+  expect(registration.status(), "enrollment must finish WebAuthn before its credential is persisted").toBe(200);
+  const registrationBody = await registration.json() as { passkey?: Record<string, unknown> };
+  expect(registrationBody.passkey).toMatchObject({ id: expect.any(String), name: "Owned Chromium ADMIN factor" });
+  expect(registrationBody.passkey).not.toHaveProperty("credentialId");
+  expect(registrationBody.passkey).not.toHaveProperty("publicKey");
+  await expect(workspace.getByRole("button", { name: /^Chaves de acesso/u }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect(manager.getByText("Owned Chromium ADMIN factor", { exact: true }),
+    "the registered ADMIN passkey must render before the next browser operation").toBeVisible({ timeout: 30_000 });
   const rows = await db.passkeyCredential.findMany({ where: { userId: owner.id, revokedAt: null } });
   expect(rows).toHaveLength(1);
+  expect(rows[0]!.id).toBe(registrationBody.passkey?.id);
   expect(rows[0]!.rpID).toBe("hub.localhost");
   expect(rows[0]!.credentialId.length).toBeGreaterThan(16);
   return rows[0]!;
-}
-
-async function fillEnabledEnrollmentForm(manager: ReturnType<Page["locator"]>, db: PrismaClient, owner: Owner) {
-  const passwordInput = manager.getByLabel("Senha atual para autorizar alterações");
-  const totpInput = manager.getByLabel("Código atual do aplicativo autenticador");
-  const nameInput = manager.getByLabel("Nome da chave de acesso");
-  const add = manager.getByRole("button", { name: "Adicionar chave de acesso", exact: true });
-  // After the elevation Server Action, the HTML may arrive before React
-  // hydrates. Filling that pre-hydration DOM does not update controlled state.
-  // Retry real form input until React enables its own button, with a short gate.
-  await expect.poll(async () => {
-    const factor = await db.totpFactor.findUniqueOrThrow({
-      where: { userId: owner.id }, select: { status: true, lastUsedStep: true }
-    });
-    expect(factor.status).toBe("ACTIVE");
-    await passwordInput.fill(owner.password, { timeout: 3_000 });
-    await totpInput.fill(await freshTotpCode(owner.totpSecret, factor.lastUsedStep), { timeout: 3_000 });
-    await nameInput.fill("Owned Chromium ADMIN factor", { timeout: 3_000 });
-    return (await passwordInput.inputValue()) === owner.password &&
-      /^\d{6}$/u.test(await totpInput.inputValue()) &&
-      (await nameInput.inputValue()) === "Owned Chromium ADMIN factor" &&
-      await add.isEnabled();
-  }, { message: "React-controlled ADMIN enrollment fields must enable the real button", timeout: 6_000,
-    intervals: [100, 250, 500] }).toBe(true);
 }
 
 async function startPasskeyAdminRecovery(page: Page, email: string) {
@@ -298,6 +287,8 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
 
     await target.context.clearCookies(); // Recovery is unauthenticated but Hub Access still required.
     await target.page.goto(`${hub}/recover`);
+    await expect(recoveryChoiceLocator(target.page, "RECOVERY_CODE"),
+      "the Hub must never offer recovery codes for ADMIN accounts").toHaveCount(0);
     await target.page.getByLabel("E-mail da conta", { exact: true }).fill(owner.email);
     await selectRecoveryMethod(target.page, "PASSKEY_ADMIN");
     await target.page.locator('form input[name="csrfToken"]').first().evaluate(input => {
@@ -360,7 +351,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     reviewerSession = await attachSession(independent.context, db, reviewer.id);
     await independent.page.goto(`${hub}/admin/security`);
     await expect(independent.page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-    const reviewRow = independent.page.locator("article.list-row").filter({ hasText: owner.email });
+    const workspace = independent.page.locator(".admin-security-workspace");
+    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
+    const reviewRow = workspace.locator("article.list-row").filter({ hasText: owner.email });
     await expect(reviewRow,
       "an unverified PASSKEY_ADMIN request must not reach the independent reviewer's approvable queue").toHaveCount(0);
 
@@ -371,60 +364,93 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(target.page.getByLabel("Nova senha", { exact: true })).toHaveCount(0);
 
     await independent.page.reload();
+    await workspace.getByRole("button", { name: /^Aprovar recuperação/u }).click();
     await expect(reviewRow).toBeVisible();
-    await expect(reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
-    const beforeDeniedApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
+    const pendingRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \([1-9]\d*\)/u });
+    await expect(pendingRecoveryQueueButton.locator("strong")).toHaveText(/^Aprovar recuperação \([1-9]\d*\)$/u);
+    const pendingCountMatch = (await pendingRecoveryQueueButton.locator("strong").innerText()).match(/\((\d+)\)$/u);
+    expect(pendingCountMatch, "the pending recovery queue must expose its current request count").not.toBeNull();
+    const pendingRecoveryCountBeforeApproval = Number(pendingCountMatch![1]);
+    const reviewForm = workspace.locator(".admin-security-task-panel form");
+    const confirmApproval = reviewForm.getByRole("button", { name: "Confirmar ação", exact: true });
+    await expect(confirmApproval, "ADMIN recovery must not expose a one-click approval").toBeDisabled();
+    await reviewForm.locator('select[name="requestId"]').selectOption(requestId);
+    await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Senha de administrador/u }).click();
+    await expect(reviewForm.getByLabel("Senha de administrador", { exact: true }),
+      "a single factor must not expose its credential field").toHaveCount(0);
+    await expect(confirmApproval, "one recovery-review factor cannot approve the request").toBeDisabled();
+    const pendingBeforeApproval = await db.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
       select: { status: true, reviewedByUserId: true, approvedAt: true, recoveryPasskeyVerifiedAt: true,
         requestKeyHash: true, expiresAt: true }
     });
-    expect(beforeDeniedApproval.status).toBe("PENDING");
-    expect(beforeDeniedApproval.reviewedByUserId).toBeNull();
-    expect(beforeDeniedApproval.approvedAt).toBeNull();
-    expect(beforeDeniedApproval.recoveryPasskeyVerifiedAt).not.toBeNull();
+    expect(pendingBeforeApproval.status).toBe("PENDING");
+    expect(pendingBeforeApproval.reviewedByUserId).toBeNull();
+    expect(pendingBeforeApproval.approvedAt).toBeNull();
+    expect(pendingBeforeApproval.recoveryPasskeyVerifiedAt).not.toBeNull();
     const successfulApprovalAuditBefore = await db.auditLog.count({
       where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" }
     });
-    // Server Component forms can submit as native POST before hydration;
-    // identifying the owned request body is safer than requiring next-action.
-    const deniedApprovalPost = independent.page.waitForResponse(response =>
-      new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().postData()?.includes(requestId)),
-    { timeout: 10_000 });
-    await reviewRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click({ timeout: 6_000 });
-    const deniedApproval = await deniedApprovalPost;
-    expect(deniedApproval.status(), "the request must reach the authorization action, not fail at Access/CSRF/HTTP500")
-      .toBeGreaterThanOrEqual(200);
-    expect(deniedApproval.status()).toBeLessThan(400);
-    expect(deniedApproval.request().headers().origin).toBe(hub);
-    expect(deniedApproval.request().postData(), "the reviewer must POST the owned request ID to the Server Action")
-      .toContain(requestId);
-    await expect(independent.page).toHaveURL(`${hub}/admin/security?error=recovery#admin-content`);
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },
-      select: { status: true, reviewedByUserId: true, approvedAt: true, recoveryPasskeyVerifiedAt: true,
-        requestKeyHash: true, expiresAt: true }
-    }), "a reviewer without ACCOUNT_STATE_CHANGE must leave the request PENDING with original factor proof")
-      .toEqual(beforeDeniedApproval);
+      select: { status: true, reviewedByUserId: true, approvedAt: true }
+    }), "the one-factor review attempt must leave the recovery pending")
+      .toEqual({ status: "PENDING", reviewedByUserId: null, approvedAt: null });
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }),
-      "denied approval must not write a successful account recovery approval audit")
+      "one factor must not write a successful account recovery approval audit")
       .toBe(successfulApprovalAuditBefore);
-    await elevateWithUi(independent.page, db, reviewer, "ACCOUNT_STATE_CHANGE");
-    const elevatedRow = independent.page.locator("article.list-row").filter({ hasText: owner.email });
-    await expect(elevatedRow.getByRole("button", { name: "Aprovar recuperação", exact: true })).toBeVisible();
+
+    await workspace.locator(".admin-security-proof").getByRole("button", { name: /^Código por e-mail/u }).click();
+    await expect(confirmApproval, "recovery approval requires two different proof methods").toBeEnabled();
+    await expect(reviewForm.getByLabel("Senha de administrador", { exact: true }),
+      "the password field appears only after a distinct second factor is selected").toBeVisible();
+    await reviewForm.getByLabel("Senha de administrador", { exact: true }).fill(reviewer.administrativePassword);
+    const emailChallengePost = independent.page.waitForResponse(response =>
+      new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
+      Boolean(response.request().postData()?.includes(requestId)),
+    { timeout: 10_000 });
+    await confirmApproval.click({ timeout: 6_000 });
+    const emailChallengeResponse = await emailChallengePost;
+    expect(emailChallengeResponse.status(), "the first ADMIN factor must start the bound email proof")
+      .toBeGreaterThanOrEqual(200);
+    expect(emailChallengeResponse.status()).toBeLessThan(400);
+    await expect(reviewForm.locator('input[name="emailCode"]')).toBeVisible();
+    expect(await reviewForm.locator('input[name="requestId"]').inputValue(),
+      "the selected recovery request must stay bound while the second ADMIN proof is pending").toBe(requestId);
+    const elevationKey = await reviewForm.locator('input[name="requestKey"]').inputValue();
+    const elevationCode = await latestCode(db, reviewer.email, "ADMIN_EMAIL_VERIFICATION", elevationKey);
+    await reviewForm.locator('input[name="emailCode"]').fill(elevationCode);
+    const recoveryApprovalDocumentMarker = randomUUID();
+    await independent.page.evaluate(marker => {
+      document.documentElement.dataset.recoveryApprovalDocumentMarker = marker;
+    }, recoveryApprovalDocumentMarker);
     const approvedActionPost = independent.page.waitForResponse(response =>
       new URL(response.url()).origin === hub && new URL(response.url()).pathname === "/admin/security" &&
-      response.request().method() === "POST" && Boolean(response.request().postData()?.includes(requestId)),
+      response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]) &&
+      Boolean(response.request().postData()?.includes(requestId)),
     { timeout: 10_000 });
-    await elevatedRow.getByRole("button", { name: "Aprovar recuperação", exact: true }).click({ timeout: 6_000 });
+    await reviewForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     const approvedActionResponse = await approvedActionPost;
-    expect(approvedActionResponse.status(), "elevated approval must reach a successful real Server Action")
+    expect(approvedActionResponse.status(), "two-factor approval must reach a successful real Server Action")
       .toBeGreaterThanOrEqual(200);
     expect(approvedActionResponse.status()).toBeLessThan(400);
     expect(approvedActionResponse.request().postData()).toContain(requestId);
-    await expect(independent.page).toHaveURL(`${hub}/admin/security?status=recovery#admin-content`);
+    const approvedActionPayload = await approvedActionResponse.text();
+    expect(approvedActionPayload.includes("completedRecoveryRequestId") && approvedActionPayload.includes(requestId),
+      "the successful Server Action response must carry its validated recovery id to the client").toBe(true);
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
-      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id });
+      .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
+        recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
+    const refreshedRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(\d+\)/u });
+    await expect(refreshedRecoveryQueueButton.locator("strong"))
+      .toHaveText(`Aprovar recuperação (${pendingRecoveryCountBeforeApproval - 1})`);
+    const queuedRequestIds = await reviewForm.locator('select[name="requestId"] option')
+      .evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
+    expect(queuedRequestIds, "the exact request approved by this action must leave the queue").not.toContain(requestId);
+    expect(await independent.page.evaluate(marker =>
+      document.documentElement.dataset.recoveryApprovalDocumentMarker === marker, recoveryApprovalDocumentMarker),
+    "revalidating the recovery queue must preserve the current document").toBe(true);
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }))
       .toBe(successfulApprovalAuditBefore + 1);
 
@@ -990,14 +1016,14 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
     const openForm = async () => {
       await current.page.goto(`${hub}/admin/security`);
       await expect(current.page.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-      const form = current.page.locator("section.surface")
-        .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-        .locator('form[data-super-elevation="passkey"]');
+      const workspace = current.page.locator(".admin-security-workspace");
+      await workspace.getByRole("button", { name: "Acesso completo com passkey", exact: false }).click();
+      const form = workspace.locator('form[data-super-elevation="passkey"]');
       await expect(form.getByRole("heading", { name: "Elevação completa com passkey", exact: true })).toBeVisible();
       return form;
     };
-    // A fresh document mounts a hydrated controlled form; retry real input
-    // until React enables the submit button, as fillEnabledEnrollmentForm does.
+    // A fresh document may expose this controlled field before hydration;
+    // retry real input until React enables the submit button.
     const submit = async (form: ReturnType<Page["locator"]>, administrativePassword: string) => {
       const input = form.getByLabel("Senha administrativa separada", { exact: true });
       const button = form.getByRole("button", { name: "Ativar com passkey por até uma hora", exact: true });
@@ -1041,9 +1067,8 @@ test("Chromium ADMIN PASSKEY_SUPER_ELEVATION: needs the separate administrative 
     expect(rows[0]).toMatchObject({ status: "ACTIVE", userId: owner.id, sessionId: session.id });
     expect(rows[0]!.activatedAt).not.toBeNull();
     expect(rows[0]!.expiresAt.getTime() - rows[0]!.activatedAt!.getTime()).toBeLessThanOrEqual(60 * 60_000);
-    await expect(current.page.locator("section.surface")
-      .filter({ has: current.page.getByRole("heading", { name: "Elevação temporária", exact: true }) })
-      .locator("article.list-row").filter({ hasText: "Todas as permissões de elevação" })).toBeVisible();
+    await expect(current.page.locator(".admin-security-workspace .admin-security-active article.list-row")
+      .filter({ hasText: "Acesso administrativo completo" })).toBeVisible();
     const audits = (await db.auditLog.findMany({
       where: { actorUserId: owner.id, eventType: "ADMIN_ELEVATION_ACTIVATED", result: "SUCCESS" }, select: { metadata: true }
     })).filter(row => (row.metadata as { scope?: unknown } | null)?.scope === "ADMIN_SUPER_ELEVATION");
