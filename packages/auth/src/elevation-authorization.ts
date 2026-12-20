@@ -95,7 +95,8 @@ export async function assertSecurityElevationCurrentAfterWrite(
   scope: ElevationScope,
   revokedByThisMutationElevationId?: string,
   maximumProofAgeMs: number | null = null,
-  requiredActiveElevationId?: string
+  requiredActiveElevationId?: string,
+  allowSuperElevationForRequiredId = false
 ): Promise<void> {
   await assertAdminSessionCurrentInTransaction(transaction, userId, sessionId, new Date());
   // Changing the ADMIN password deliberately rotates the credential key and
@@ -132,7 +133,7 @@ export async function assertSecurityElevationCurrentAfterWrite(
       JOIN "Session" s ON s."id" = e."sessionId" AND s."userId" = e."userId"
       JOIN "User" u ON u."id" = e."userId"
     WHERE e."userId" = ${userId} AND e."sessionId" = ${sessionId}
-      AND (e."scope" = ${scope} OR (${requiredActiveElevationId === undefined}::boolean AND e."scope" = ${SUPER_ELEVATION_SCOPE}))
+      AND (e."scope" = ${scope} OR ((${requiredActiveElevationId === undefined}::boolean OR ${allowSuperElevationForRequiredId}::boolean) AND e."scope" = ${SUPER_ELEVATION_SCOPE}))
       AND e."protocolVersion" = ${ELEVATION_PROTOCOL_VERSION}
       AND (${requiredActiveElevationId === undefined}::boolean OR e."id" = ${requiredActiveElevationId ?? ""})
       AND e."status" = 'ACTIVE'::"SecurityElevationStatus" AND e."revokedAt" IS NULL

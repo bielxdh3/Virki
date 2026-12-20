@@ -149,41 +149,34 @@ function adminElevationProofBinding(methods: readonly AdminSecurityFactor[], sco
   return JSON.stringify(["admin-elevation-proof-v2", scope, methods]);
 }
 
-async function createAdminCredentialSetupProofCeremony(
+async function createAdminCredentialSetupProofCeremonyInTransaction(
+  transaction: Prisma.TransactionClient,
   actor: { id: string; role: string },
   sessionId: string,
   methods: readonly AdminSecurityFactor[],
-  now: Date
-): Promise<string> {
-  const requestKey = randomBytes(24).toString("base64url");
+  checkedAt: Date,
+  requestKey: string
+): Promise<Date> {
   const binding = adminCredentialSetupBinding(methods);
-  await prisma.$transaction(async (transaction) => {
-    await lockAdminSessionInTransaction(transaction, actor.id, sessionId, now);
-    const credential = await lockAdministrativeCredentialInTransaction(transaction, actor.id);
-    if (credential?.status === "ACTIVE" && !credential.revokedAt) throw new AdministrationMutationError();
-    const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
-    await assertAdminSessionCurrentInTransaction(transaction, actor.id, sessionId, checkedAt);
-    await transaction.securityElevation.updateMany({
-      where: { userId: actor.id, sessionId, scope: ADMIN_CREDENTIAL_SETUP_SCOPE, status: "PENDING" },
-      data: { status: "REVOKED", revokedAt: checkedAt }
-    });
-    await transaction.securityElevation.create({
-      data: {
-        requestKeyHash: hashRecoveryRequestKey(requestKey), userId: actor.id, sessionId,
-        protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: null, scope: ADMIN_CREDENTIAL_SETUP_SCOPE,
-        challengeHash: hashSecurityCode(binding), status: "PENDING", manualUntilRevoked: false,
-        expiresAt: new Date(checkedAt.getTime() + ELEVATION_CEREMONY_TTL_MS), createdAt: checkedAt
-      }
-    });
-    await writeAuditLogInTransaction(transaction, {
-      eventType: "ADMIN_CREDENTIAL_SETUP", result: "INFO", actorUserId: actor.id, actorRole: "ADMIN",
-      sessionRef: hashAuditSessionReference(sessionId), resource: "identity.admin",
-      message: "Administrative credential setup proof started.", metadata: { proofMethods: [...methods], requestRef: hashAuditIdentifier(requestKey) }
-    });
-    const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
-    await assertAdminSessionCurrentInTransaction(transaction, actor.id, sessionId, committedAt);
-  }, { isolationLevel: "Serializable" });
-  return requestKey;
+  const expiresAt = new Date(checkedAt.getTime() + ELEVATION_CEREMONY_TTL_MS);
+  await transaction.securityElevation.updateMany({
+    where: { userId: actor.id, sessionId, scope: ADMIN_CREDENTIAL_SETUP_SCOPE, status: "PENDING" },
+    data: { status: "REVOKED", revokedAt: checkedAt }
+  });
+  await transaction.securityElevation.create({
+    data: {
+      requestKeyHash: hashRecoveryRequestKey(requestKey), userId: actor.id, sessionId,
+      protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: null, scope: ADMIN_CREDENTIAL_SETUP_SCOPE,
+      challengeHash: hashSecurityCode(binding), status: "PENDING", manualUntilRevoked: false,
+      expiresAt, createdAt: checkedAt
+    }
+  });
+  await writeAuditLogInTransaction(transaction, {
+    eventType: "ADMIN_CREDENTIAL_SETUP", result: "INFO", actorUserId: actor.id, actorRole: "ADMIN",
+    sessionRef: hashAuditSessionReference(sessionId), resource: "identity.admin",
+    message: "Administrative credential setup proof started.", metadata: { proofMethods: [...methods], requestRef: hashAuditIdentifier(requestKey) }
+  });
+  return expiresAt;
 }
 
 async function consumeAdminTotpFactorInTransaction(transaction: Prisma.TransactionClient, userId: string, code: string, checkedAt: Date) {
@@ -288,7 +281,9 @@ export async function startSecurityElevationWithFactors(input: {
   const hasEmail = methods.includes("EMAIL");
   const hasTotp = methods.includes("TOTP");
   if (hasTotp) {
-    const consumed = await prisma.$transaction(async (transaction) => {
+    const requestKey = randomBytes(24).toString("base64url");
+    const emailCode = hasEmail ? generateNumericCode() : undefined;
+    const result = await prisma.$transaction(async (transaction) => {
       await lockAdminSessionInTransaction(transaction, input.actor.id, input.sessionId, now);
       const currentAdmin = await transaction.user.findUnique({ where: { id: input.actor.id }, select: { passwordHash: true, secondFactorMethod: true } });
       const lockedCredential = await lockAdministrativeCredentialInTransaction(transaction, input.actor.id);
@@ -302,58 +297,59 @@ export async function startSecurityElevationWithFactors(input: {
       const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
       await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, checkedAt);
       const proof = await consumeAdminTotpFactorInTransaction(transaction, input.actor.id, input.totpCode!, checkedAt);
-      const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
-      await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, committedAt);
-      if (verifyTotpCode(proof.secret, input.totpCode!, committedAt, proof.factor.lastUsedStep) !== proof.usedStep) {
-        throw new AdministrationMutationError();
+      const recheckProofAtCommit = async () => {
+        const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
+        await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, committedAt);
+        if (verifyTotpCode(proof.secret, input.totpCode!, committedAt, proof.factor.lastUsedStep) !== proof.usedStep) {
+          throw new AdministrationMutationError();
+        }
+        return committedAt;
+      };
+
+      if (hasEmail) {
+        const sendAttempt = await consumeRateLimitAttemptInTransaction(
+          transaction, `admin-email-ceremony:${input.actor.id}`, checkedAt, 10
+        );
+        if (!sendAttempt.allowed) throw new AdministrationMutationError();
+        const expiresAt = duration.expiresAt;
+        await createEmailElevationCeremonyInTransaction(transaction, {
+          userId: input.actor.id, sessionId: input.sessionId, scope: input.scope,
+          kind: "ADMIN_EMAIL_VERIFICATION", recipientEmail: admin.email, displayName: admin.displayName,
+          locale: input.locale, now: checkedAt, manualUntilRevoked: duration.manualUntilRevoked,
+          credentialKeyVersion,
+          challengeBinding: setupMode ? adminCredentialSetupBinding(methods) : adminElevationProofBinding(methods, input.scope),
+          audit: { eventType: "ADMIN_ELEVATION_STARTED", result: "INFO", actorUserId: input.actor.id,
+            actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId), resource: "identity.elevation",
+            message: "Administrative elevation started.", metadata: { scope: input.scope, proofMethods: [...methods] } }
+        }, requestKey, emailCode!, expiresAt);
+        const committedAt = await recheckProofAtCommit();
+        if (expiresAt <= committedAt) throw new AdministrationMutationError();
+        return { status: "email-sent" as const, requestKey, manualUntilRevoked: duration.manualUntilRevoked, expiresAt };
       }
-      return { ...proof, checkedAt };
-    }, { isolationLevel: "Serializable" });
 
-    if (hasEmail) {
-      const requestKey = await createEmailElevationCeremony({
-        userId: input.actor.id, sessionId: input.sessionId, scope: input.scope,
-        kind: "ADMIN_EMAIL_VERIFICATION", recipientEmail: admin.email, displayName: admin.displayName,
-        locale: input.locale, now, expiresAt: duration?.expiresAt,
-        manualUntilRevoked: duration?.manualUntilRevoked ?? false, credentialKeyVersion,
-        challengeBinding: setupMode ? adminCredentialSetupBinding(methods) : adminElevationProofBinding(methods, input.scope),
-        audit: { eventType: "ADMIN_ELEVATION_STARTED", result: "INFO", actorUserId: input.actor.id,
-          actorRole: "ADMIN", sessionRef: hashAuditSessionReference(input.sessionId), resource: "identity.elevation",
-          message: "Administrative elevation started.", metadata: { scope: input.scope, proofMethods: [...methods] } }
-      });
-      return { status: "email-sent", requestKey, manualUntilRevoked: duration?.manualUntilRevoked ?? false,
-        expiresAt: duration?.expiresAt ?? new Date(now.getTime() + ELEVATION_CEREMONY_TTL_MS) };
-    }
+      if (setupMode) {
+        const expiresAt = await createAdminCredentialSetupProofCeremonyInTransaction(
+          transaction, input.actor, input.sessionId, methods, checkedAt, requestKey
+        );
+        await recheckProofAtCommit();
+        return { status: "setup-ready" as const, requestKey, manualUntilRevoked: false, expiresAt };
+      }
 
-    if (setupMode) {
-      const requestKey = await createAdminCredentialSetupProofCeremony(input.actor, input.sessionId, methods, now);
-      return { status: "setup-ready", requestKey, manualUntilRevoked: false, expiresAt: new Date(now.getTime() + ELEVATION_CEREMONY_TTL_MS) };
-    }
-
-    const requestKey = randomBytes(24).toString("base64url");
-    const expiresAt = await prisma.$transaction(async (transaction) => {
-      await lockAdminSessionInTransaction(transaction, input.actor.id, input.sessionId, now);
-      const lockedCredential = await lockAdministrativeCredentialInTransaction(transaction, input.actor.id);
-      if (lockedCredential?.status !== "ACTIVE" || lockedCredential.revokedAt ||
+      if (!credentialKeyVersion || lockedCredential?.status !== "ACTIVE" || lockedCredential.revokedAt ||
           lockedCredential.keyVersion !== credentialKeyVersion || lockedCredential.passwordHash !== credential?.passwordHash) {
         throw new AdministrationMutationError();
       }
-      const checkedAt = new Date(Math.max(now.getTime(), Date.now()));
-      await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, checkedAt);
-      const result = await issueActiveAdminElevationInTransaction(transaction, {
+      const active = await issueActiveAdminElevationInTransaction(transaction, {
         userId: input.actor.id, sessionId: input.sessionId, requestKey, credentialKeyVersion: lockedCredential.keyVersion,
         scope: input.scope, manualUntilRevoked: duration.manualUntilRevoked,
         durationMinutes: input.duration.kind === "TIMED" ? input.duration.minutes : undefined,
         checkedAt, proofMethods: methods
       });
-      const committedAt = new Date(Math.max(checkedAt.getTime(), Date.now()));
-      await assertAdminSessionCurrentInTransaction(transaction, input.actor.id, input.sessionId, committedAt);
-      if (result.expiresAt <= committedAt || verifyTotpCode(consumed.secret, input.totpCode!, committedAt, consumed.factor.lastUsedStep) !== consumed.usedStep) {
-        throw new AdministrationMutationError();
-      }
-      return result.expiresAt;
+      const committedAt = await recheckProofAtCommit();
+      if (active.expiresAt <= committedAt) throw new AdministrationMutationError();
+      return { status: "active" as const, requestKey, manualUntilRevoked: duration.manualUntilRevoked, expiresAt: active.expiresAt };
     }, { isolationLevel: "Serializable" });
-    return { status: "active", requestKey, manualUntilRevoked: duration.manualUntilRevoked, expiresAt };
+    return result;
   }
 
   if (!methods.includes("ADMIN_PASSWORD") || !hasEmail || (!setupMode && !credentialKeyVersion)) throw new AdministrationMutationError();
@@ -1063,12 +1059,22 @@ async function createEmailElevationCeremony(input: { userId: string; sessionId: 
   await prisma.$transaction(async (transaction) => {
     await lockAdminSessionInTransaction(transaction, input.userId, input.sessionId, input.now);
     if (input.credentialKeyVersion !== undefined) await lockActiveAdministrativeCredentialVersion(transaction, input.userId, input.credentialKeyVersion);
-    await transaction.securityElevation.updateMany({ where: { userId: input.userId, sessionId: input.sessionId, status: "PENDING" }, data: { status: "REVOKED", revokedAt: input.now } });
-    await transaction.securityElevation.create({ data: { requestKeyHash: hashRecoveryRequestKey(requestKey), userId: input.userId, sessionId: input.sessionId, protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: input.credentialKeyVersion ?? null, scope: input.scope, challengeHash: hashSecurityCode(input.challengeBinding === undefined ? code : `${code}:${input.challengeBinding}`), status: "PENDING", manualUntilRevoked: input.manualUntilRevoked ?? false, expiresAt, createdAt: input.now } });
-    await enqueueEmailMessageForClient(transaction, { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}`, kind: input.kind, recipientEmail: input.recipientEmail, locale: input.locale, payload: { publicValues: { displayName: input.displayName ?? "" }, protectedValues: { code } } });
-    if (input.audit) await writeAuditLogInTransaction(transaction, { ...input.audit, metadata: { ...input.audit.metadata, requestRef: hashAuditIdentifier(requestKey) } });
+    await createEmailElevationCeremonyInTransaction(transaction, input, requestKey, code, expiresAt);
   });
   return requestKey;
+}
+
+async function createEmailElevationCeremonyInTransaction(
+  transaction: Prisma.TransactionClient,
+  input: { userId: string; sessionId: string; scope: string; kind: "ADMIN_EMAIL_VERIFICATION"; recipientEmail: string; challengeBinding?: string; displayName: string | null; locale: EmailLocale; now: Date; manualUntilRevoked?: boolean; credentialKeyVersion?: number; audit?: AuditLogInput },
+  requestKey: string,
+  code: string,
+  expiresAt: Date
+): Promise<void> {
+  await transaction.securityElevation.updateMany({ where: { userId: input.userId, sessionId: input.sessionId, status: "PENDING" }, data: { status: "REVOKED", revokedAt: input.now } });
+  await transaction.securityElevation.create({ data: { requestKeyHash: hashRecoveryRequestKey(requestKey), userId: input.userId, sessionId: input.sessionId, protocolVersion: ELEVATION_PROTOCOL_VERSION, credentialKeyVersion: input.credentialKeyVersion ?? null, scope: input.scope, challengeHash: hashSecurityCode(input.challengeBinding === undefined ? code : `${code}:${input.challengeBinding}`), status: "PENDING", manualUntilRevoked: input.manualUntilRevoked ?? false, expiresAt, createdAt: input.now } });
+  await enqueueEmailMessageForClient(transaction, { idempotencyKey: `admin-elevation:${hashRecoveryRequestKey(requestKey)}`, kind: input.kind, recipientEmail: input.recipientEmail, locale: input.locale, payload: { publicValues: { displayName: input.displayName ?? "" }, protectedValues: { code } } });
+  if (input.audit) await writeAuditLogInTransaction(transaction, { ...input.audit, metadata: { ...input.audit.metadata, requestRef: hashAuditIdentifier(requestKey) } });
 }
 
 async function getPendingCeremony(transaction: Prisma.TransactionClient, requestKey: string, userId: string, sessionId: string, scope: string | undefined, now: Date) {

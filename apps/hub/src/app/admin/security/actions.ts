@@ -77,7 +77,7 @@ async function revokeOtherAdminSessions(userId: string, sessionId: string): Prom
       });
     }
     await assertAdminSessionCurrentInTransaction(transaction, userId, sessionId, new Date());
-    await assertSecurityElevationCurrentAfterWrite(transaction, userId, sessionId, "ACCOUNT_STATE_CHANGE", undefined, null, proofId);
+    await assertSecurityElevationCurrentAfterWrite(transaction, userId, sessionId, "ACCOUNT_STATE_CHANGE", undefined, null, proofId, true);
   });
 }
 

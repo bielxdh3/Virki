@@ -163,6 +163,17 @@ async function saveChallenge(challenge: string, ceremony: "REGISTRATION" | "AUTH
   if (expired.length) await prisma.passkeyChallenge.deleteMany({ where: { id: { in: expired.map(row => row.id) }, expiresAt: { lte: new Date() } } });
 }
 
+async function saveChallengeInTransaction(tx: Prisma.TransactionClient, challenge: string, ceremony: "REGISTRATION" | "AUTHENTICATION", token: string, rpID: string, origin: string, userId?: string, sessionId?: string, proofHash?: string) {
+  requireBrowserToken(token);
+  await tx.passkeyChallenge.create({ data: {
+    challengeHash: hashPasskeyChallenge(challenge), ceremony, browserHash: browserDigest(token),
+    userId: userId ?? null, sessionId: sessionId ?? null, rpID, origin, proofHash: proofHash ?? null,
+    expiresAt: new Date(Date.now() + CHALLENGE_TTL_MS)
+  } });
+  const expired = await tx.passkeyChallenge.findMany({ where: { expiresAt: { lte: new Date() } }, select: { id: true }, take: 64, orderBy: { expiresAt: "asc" } });
+  if (expired.length) await tx.passkeyChallenge.deleteMany({ where: { id: { in: expired.map(row => row.id) }, expiresAt: { lte: new Date() } } });
+}
+
 async function lockLiveSession(tx: Prisma.TransactionClient, userId: string, sessionId: string) {
   const sessions = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "Session"
@@ -239,7 +250,7 @@ export async function startPasskeyRegistration(userId: string, sessionId: string
   await consumeSecurityProofAttempt(userId);
   const user = await checkActiveUser(userId, sessionId, role);
   if (!user.passwordHash || (!adminElevationOnly && !await verifyPassword(user.passwordHash, password))) throw FAILURE;
-  const proofHash = await prisma.$transaction(async (tx) => {
+  const options = await prisma.$transaction(async (tx) => {
     if (!await lockActiveLoginAccountInTransaction(tx, userId, role)) throw FAILURE;
     if (role === "ADMIN") {
       if (adminEnrollmentOnly) await requireAdminMfaEnrollmentSession(tx, userId, sessionId, rpID);
@@ -248,24 +259,24 @@ export async function startPasskeyRegistration(userId: string, sessionId: string
     const lockedUser = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
     if (!lockedUser?.passwordHash || lockedUser.passwordHash !== user.passwordHash) throw FAILURE;
     await lockLiveSession(tx, userId, sessionId);
+    const existing = await tx.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { credentialId: true, transports: true }, take: MAX_PASSKEYS });
+    if (existing.length >= MAX_PASSKEYS) throw FAILURE;
+    const options = await generateRegistrationOptions({
+      rpName: "Virki", rpID, userID: Buffer.from(userId, "utf8"), userName: user.email,
+      // Anonymous account recovery cannot enumerate credential IDs before an
+      // independent proof. Every newly enrolled recovery-capable key must be
+      // discoverable; older non-discoverable keys remain usable with the
+      // proof-gated allowCredentials fallback in recovery-methods.ts.
+      attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      excludeCredentials: existing.map((entry) => ({ id: entry.credentialId, transports: entry.transports as never })),
+      supportedAlgorithmIDs: [-7, -257], timeout: CHALLENGE_TTL_MS
+    });
     if (!adminEnrollmentOnly && !adminElevationOnly) await requireConfiguredTotpProof(tx, userId, totpCode);
     const binding = await registrationProofBinding(tx, userId, role, adminEnrollmentOnly, adminElevationOnly);
     if (binding.passwordHash !== user.passwordHash) throw FAILURE;
-    return binding.digest;
+    await saveChallengeInTransaction(tx, options.challenge, "REGISTRATION", token, rpID, origin, userId, sessionId, binding.digest);
+    return options;
   });
-  const existing = await prisma.passkeyCredential.findMany({ where: { userId, rpID, revokedAt: null }, select: { credentialId: true, transports: true }, take: MAX_PASSKEYS });
-  if (existing.length >= MAX_PASSKEYS) throw FAILURE;
-  const options = await generateRegistrationOptions({
-    rpName: "Virki", rpID, userID: Buffer.from(userId, "utf8"), userName: user.email,
-    // Anonymous account recovery cannot enumerate credential IDs before an
-    // independent proof. Every newly enrolled recovery-capable key must be
-    // discoverable; older non-discoverable keys remain usable with the
-    // proof-gated allowCredentials fallback in recovery-methods.ts.
-    attestationType: "none", authenticatorSelection: { residentKey: "required", userVerification: "required" },
-    excludeCredentials: existing.map((entry) => ({ id: entry.credentialId, transports: entry.transports as never })),
-    supportedAlgorithmIDs: [-7, -257], timeout: CHALLENGE_TTL_MS
-  });
-  await saveChallenge(options.challenge, "REGISTRATION", token, rpID, origin, userId, sessionId, proofHash);
   return options;
 }
 

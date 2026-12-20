@@ -60,6 +60,8 @@ test("ADMIN session exit and account recovery still check their elevation inside
   const runTask = functionNamed("runTask");
   const sessionMutation = sourceText.slice(sourceText.indexOf("async function revokeOtherAdminSessions"), sourceText.indexOf("async function runTask"));
   assert.match(sessionMutation, /requireSecurityElevationInTransaction\(transaction, userId, sessionId, "ACCOUNT_STATE_CHANGE"/u);
+  assert.match(sessionMutation, /assertSecurityElevationCurrentAfterWrite\(transaction, userId, sessionId, "ACCOUNT_STATE_CHANGE", undefined, null, proofId, true\)/u,
+    "session exit must explicitly preserve the exact full-elevation proof returned by its initial check");
   assert.equal(callsNamed(runTask, "approveAccountRecovery").length, 1);
   assert.match(runTask.getText(sourceFile), /await approveAccountRecovery\(session\.user, session\.id, requestId\);\s*return requestId;/u,
     "the successful Server Action must return the exact request it approved");
