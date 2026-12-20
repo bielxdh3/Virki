@@ -9,5 +9,16 @@ test("ADMIN security mutations rely on Server Action revalidation without a dupl
   assert.match(actionsSource, /revalidatePath\("\/admin\/security"\)/u,
     "successful mutations must revalidate the dynamic security page in the Server Action");
   assert.doesNotMatch(controlsSource, /router\.refresh\(\)/u,
-    "calling router.refresh after revalidatePath sends a second route refresh and can discard the queue update");
+    "revalidatePath already refreshes the active route, so the client must not start another refresh");
+});
+
+test("a completed recovery approval returns its server-validated request id to the queue state", () => {
+  assert.match(actionsSource, /completedRecoveryRequestId\?: string/u,
+    "the Server Action result must carry the approved request id");
+  assert.match(actionsSource, /await approveAccountRecovery\(session\.user, session\.id, requestId\);\s*return requestId;/u,
+    "the id must come from the request that the protected mutation actually approved");
+  assert.equal((controlsSource.match(/const completedRecoveryRequestId = completed\.completedRecoveryRequestId/gu) ?? []).length, 2,
+    "both successful Server Action paths must read the authoritative request id");
+  assert.equal((controlsSource.match(/recordCompletedAdminRecoveryRequest\(current, completed, completedRecoveryRequestId\)/gu) ?? []).length, 2,
+    "both successful Server Action paths must use the authoritative result instead of form state");
 });

@@ -31,6 +31,7 @@ export type AdminSecurityTaskState = {
   status: "idle" | "error" | "complete" | "email-sent" | "setup-ready" | "password-reuse" | "password-mismatch";
   requestKey?: string;
   alreadyElevated?: boolean;
+  completedRecoveryRequestId?: string;
 };
 
 const shortElevation = { kind: "TIMED", minutes: 15 } as const;
@@ -86,7 +87,7 @@ async function runTask(task: SecurityTask, formData: FormData, session: Awaited<
     const requestId = readBoundedFormString(formData, "requestId", 100);
     if (!requestId) throw new AdministrationMutationError();
     await approveAccountRecovery(session.user, session.id, requestId);
-    return;
+    return requestId;
   }
   if (task === "credential") {
     const credential = await import("@virki/auth/administration").then(module => module.getAdministrativeCredentialState(session.user.id));
@@ -166,18 +167,18 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       }
 
       if (alreadyElevated) {
-        await runTask(task, formData, session);
+        const completedRecoveryRequestId = await runTask(task, formData, session);
         revalidatePath("/admin/security");
-        return { status: "complete" };
+        return { status: "complete", ...(completedRecoveryRequestId ? { completedRecoveryRequestId } : {}) };
       }
 
       if (requestKey) {
         if (!methods.includes("EMAIL")) throw new AdministrationMutationError();
         await verifySecurityElevation({ actor: session.user, sessionId: session.id, requestKey, code, proofMethods: methods });
         proofJustVerified = true;
-        await runTask(task, formData, session);
+        const completedRecoveryRequestId = await runTask(task, formData, session);
         revalidatePath("/admin/security");
-        return { status: "complete" };
+        return { status: "complete", ...(completedRecoveryRequestId ? { completedRecoveryRequestId } : {}) };
       }
 
       const started = await startSecurityElevationWithFactors({
@@ -188,9 +189,9 @@ export async function executeAdminSecurityTaskAction(_state: AdminSecurityTaskSt
       });
       if (started.status === "email-sent") return { status: "email-sent", requestKey: started.requestKey };
       proofJustVerified = true;
-      await runTask(task, formData, session);
+      const completedRecoveryRequestId = await runTask(task, formData, session);
       revalidatePath("/admin/security");
-      return { status: "complete" };
+      return { status: "complete", ...(completedRecoveryRequestId ? { completedRecoveryRequestId } : {}) };
     } catch (error) {
       await recordSecurityDenial(await headers(), "admin-security-proof", "rejected", session);
       const afterVerification = proofJustVerified ? { alreadyElevated: true as const } : {};

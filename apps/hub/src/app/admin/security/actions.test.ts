@@ -61,6 +61,8 @@ test("ADMIN session exit and account recovery still check their elevation inside
   const sessionMutation = sourceText.slice(sourceText.indexOf("async function revokeOtherAdminSessions"), sourceText.indexOf("async function runTask"));
   assert.match(sessionMutation, /requireSecurityElevationInTransaction\(transaction, userId, sessionId, "ACCOUNT_STATE_CHANGE"/u);
   assert.equal(callsNamed(runTask, "approveAccountRecovery").length, 1);
+  assert.match(runTask.getText(sourceFile), /await approveAccountRecovery\(session\.user, session\.id, requestId\);\s*return requestId;/u,
+    "the successful Server Action must return the exact request it approved");
   assert.equal(callsNamed(action, "verifySecurityElevation").length, 1);
 });
 
@@ -76,8 +78,10 @@ test("ADMIN task data refresh stays in Server Actions without a duplicate client
     "the Server Action already refreshes the active route through revalidatePath");
   assert.match(controlsText, /visibleAdminRecoveryRequests\(recoveryRequests, completedRecoveryRequestIds\)/u,
     "the recovery task must mask approvals confirmed by its own Server Action while refreshed props arrive");
-  assert.equal((controlsText.match(/recordCompletedAdminRecoveryRequest\(current, completed, submittedTaskFields\.requestId\)/gu) ?? []).length, 2,
-    "both successful Server Action paths must update the same recovery queue state");
+  assert.equal((controlsText.match(/const completedRecoveryRequestId = completed\.completedRecoveryRequestId/gu) ?? []).length, 2,
+    "both successful Server Action paths must read the authoritative request id");
+  assert.equal((controlsText.match(/recordCompletedAdminRecoveryRequest\(current, completed, completedRecoveryRequestId\)/gu) ?? []).length, 2,
+    "both successful Server Action paths must update the queue from the authoritative action result");
 });
 
 test("task errors after email proof preserve the verified elevation continuation", () => {

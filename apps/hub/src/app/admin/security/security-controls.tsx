@@ -150,7 +150,8 @@ export function AdminSecurityWorkspace({
         setResult(next);
         setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
         if (completed.status === "complete") {
-          if (task === "recovery") setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, submittedTaskFields.requestId));
+          const completedRecoveryRequestId = completed.completedRecoveryRequestId;
+          if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
           clearCompletedTaskForm();
         }
         return;
@@ -162,7 +163,8 @@ export function AdminSecurityWorkspace({
       setResult(next);
       setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
       if (completed.status === "complete") {
-        if (task === "recovery") setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, submittedTaskFields.requestId));
+        const completedRecoveryRequestId = completed.completedRecoveryRequestId;
+        if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
         if (task === "passkeys") setPasskeysUnlocked(true);
         else clearCompletedTaskForm();
       }
