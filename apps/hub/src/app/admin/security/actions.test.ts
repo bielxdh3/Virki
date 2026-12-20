@@ -64,7 +64,7 @@ test("ADMIN session exit and account recovery still check their elevation inside
   assert.equal(callsNamed(action, "verifySecurityElevation").length, 1);
 });
 
-test("ADMIN task data refresh stays in the client while server actions only revalidate the route", () => {
+test("ADMIN task data refresh stays in Server Actions without a duplicate client refresh", () => {
   const action = functionNamed("executeAdminSecurityTaskAction");
   const serverRefreshes = callsNamed(action, "refresh");
   assert.equal(serverRefreshes.length, 0,
@@ -72,9 +72,8 @@ test("ADMIN task data refresh stays in the client while server actions only reva
   assert.ok(callsNamed(action, "revalidatePath").some((call) =>
     call.arguments[0]?.getText(sourceFile) === '"/admin/security"'),
   "successful mutations must invalidate the server route data");
-  assert.match(controlsText, /useRouter\(\)/u);
-  assert.match(controlsText, /router\.refresh\(\)/u,
-    "the client must request the refreshed server component data after a successful mutation");
+  assert.doesNotMatch(controlsText, /useRouter|router\.refresh\(\)/u,
+    "the Server Action already refreshes the active route through revalidatePath");
   assert.match(controlsText, /visibleAdminRecoveryRequests\(recoveryRequests, completedRecoveryRequestIds\)/u,
     "the recovery task must mask approvals confirmed by its own Server Action while refreshed props arrive");
   assert.equal((controlsText.match(/recordCompletedAdminRecoveryRequest\(current, completed, submittedTaskFields\.requestId\)/gu) ?? []).length, 2,
