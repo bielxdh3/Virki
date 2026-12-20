@@ -1143,9 +1143,11 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
       if (frame === reviewerPage.mainFrame()) recoveryApprovalReloadedDocument = true;
     });
     await form.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
-    await expect(workspace.getByRole("button", { name: "Aprovar recuperação (0)", exact: true }),
+    const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
+    await expect(emptyRecoveryQueueButton,
       "wait for the client-side Server Action and refreshed recovery queue before checking persisted approval")
       .toBeVisible();
+    await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
     expect(await form.getByRole("alert").count(),

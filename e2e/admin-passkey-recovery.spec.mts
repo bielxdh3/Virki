@@ -431,8 +431,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       .toBeGreaterThanOrEqual(200);
     expect(approvedActionResponse.status()).toBeLessThan(400);
     expect(approvedActionResponse.request().postData()).toContain(requestId);
-    await expect(workspace.getByRole("button", { name: "Aprovar recuperação (0)", exact: true }))
-      .toBeVisible();
+    const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
+    await expect(emptyRecoveryQueueButton).toBeVisible();
+    await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
