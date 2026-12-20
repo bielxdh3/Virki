@@ -368,6 +368,9 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await expect(reviewRow).toBeVisible();
     const pendingRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \([1-9]\d*\)/u });
     await expect(pendingRecoveryQueueButton.locator("strong")).toHaveText(/^Aprovar recuperação \([1-9]\d*\)$/u);
+    const pendingCountMatch = (await pendingRecoveryQueueButton.locator("strong").innerText()).match(/\((\d+)\)$/u);
+    expect(pendingCountMatch, "the pending recovery queue must expose its current request count").not.toBeNull();
+    const pendingRecoveryCountBeforeApproval = Number(pendingCountMatch![1]);
     const reviewForm = workspace.locator(".admin-security-task-panel form");
     const confirmApproval = reviewForm.getByRole("button", { name: "Confirmar ação", exact: true });
     await expect(confirmApproval, "ADMIN recovery must not expose a one-click approval").toBeDisabled();
@@ -439,9 +442,12 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     expect(await db.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId } }))
       .toMatchObject({ status: "APPROVED", reviewedByUserId: reviewer.id,
         recoveryPasskeyVerifiedAt: pendingBeforeApproval.recoveryPasskeyVerifiedAt });
-    const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
-    await expect(emptyRecoveryQueueButton).toBeVisible();
-    await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
+    const refreshedRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(\d+\)/u });
+    await expect(refreshedRecoveryQueueButton.locator("strong"))
+      .toHaveText(`Aprovar recuperação (${pendingRecoveryCountBeforeApproval - 1})`);
+    const queuedRequestIds = await reviewForm.locator('select[name="requestId"] option')
+      .evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
+    expect(queuedRequestIds, "the exact request approved by this action must leave the queue").not.toContain(requestId);
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
     expect(await db.auditLog.count({ where: { actorUserId: reviewer.id, eventType: "ACCOUNT_RECOVERY_APPROVED" } }))

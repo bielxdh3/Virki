@@ -130,16 +130,23 @@ test("A02 hosted CI must execute the first-ADMIN bootstrap against a separately 
 test("hosted passkey recovery requires physical USER Portal PASSKEY_ADMIN PASS and rejects silent SKIP", () => {
   const hasRequiredGate = (source) => {
     const start = source.indexOf("- name: Run isolated passkey recovery browser E2E");
+    const diagnosticsStart = source.indexOf("- name: Upload isolated passkey recovery failure diagnostics");
     const end = source.indexOf("- name: Run mandatory native Hub browser E2E without Cloudflare Access JWT");
-    if (start < 0 || end <= start) return false;
-    const stage = source.slice(start, end);
+    if (start < 0 || diagnosticsStart <= start || end <= diagnosticsStart) return false;
+    const stage = source.slice(start, diagnosticsStart);
+    const diagnosticsStage = source.slice(diagnosticsStart, end);
     return stage.includes('VIRKI_E2E_PASSKEYS: "true"') &&
       stage.includes('VIRKI_E2E_REQUIRE_RECOVERY_PASSKEYS: "true"') &&
+      stage.includes('VIRKI_E2E_FAILURE_DIAGNOSTICS: "true"') &&
       stage.includes("set -euo pipefail") &&
       stage.includes("--grep 'PASSKEY_|USER virtual authenticator' --forbid-only 2>&1 | tee") &&
       stage.includes('node scripts/e2e/verify-passkey-browser-gate.mjs "$output_file"') &&
       source.includes('scripts/production-ci.test.mjs scripts/e2e/verify-passkey-browser-gate.test.mjs') &&
-      !/^ {8}(?:continue-on-error:|if:)/mu.test(stage);
+      !/^ {8}(?:continue-on-error:|if:)/mu.test(stage) &&
+      diagnosticsStage.includes("if: ${{ failure() && steps.isolated_passkey_recovery.outcome == 'failure' }}") &&
+      diagnosticsStage.includes("test-results/**/trace.zip") &&
+      diagnosticsStage.includes("test-results/**/test-failed-*.png") &&
+      diagnosticsStage.includes("retention-days: 1");
   };
   assert.equal(hasRequiredGate(workflow), true);
   for (const mutation of [

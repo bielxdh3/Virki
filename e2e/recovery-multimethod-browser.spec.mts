@@ -1120,6 +1120,9 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     await expect(reviewRow).toBeVisible();
     const pendingRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \([1-9]\d*\)/u });
     await expect(pendingRecoveryQueueButton.locator("strong")).toHaveText(/^Aprovar recuperação \([1-9]\d*\)$/u);
+    const pendingCountMatch = (await pendingRecoveryQueueButton.locator("strong").innerText()).match(/\((\d+)\)$/u);
+    expect(pendingCountMatch, "the pending recovery queue must expose its current request count").not.toBeNull();
+    const pendingRecoveryCountBeforeApproval = Number(pendingCountMatch![1]);
     await expect(reviewRow.locator('[data-recovery-review-details="true"]'))
       .toContainText("Método solicitado: Chave de acesso");
     await form.locator('select[name="requestId"]').selectOption(requestId);
@@ -1160,11 +1163,12 @@ test("USER PASSKEY_ADMIN: signed Portal passkey, independent Hub approval, pendi
     expect(await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: requestId }, select: {
       status: true, reviewedByUserId: true, recoveryNewEmailVerifiedAt: true
     } })).toEqual({ status: "APPROVED", reviewedByUserId: reviewer.id, recoveryNewEmailVerifiedAt: null });
-    const emptyRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(0\)/u });
-    await expect(emptyRecoveryQueueButton,
-      "wait for the client-side Server Action and refreshed recovery queue before checking persisted approval")
-      .toBeVisible();
-    await expect(emptyRecoveryQueueButton.locator("strong")).toHaveText("Aprovar recuperação (0)");
+    const refreshedRecoveryQueueButton = workspace.getByRole("button", { name: /^Aprovar recuperação \(\d+\)/u });
+    await expect(refreshedRecoveryQueueButton.locator("strong"))
+      .toHaveText(`Aprovar recuperação (${pendingRecoveryCountBeforeApproval - 1})`);
+    const queuedRequestIds = await form.locator('select[name="requestId"] option')
+      .evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
+    expect(queuedRequestIds, "the exact request approved by this action must leave the queue").not.toContain(requestId);
     expect(recoveryApprovalReloadedDocument,
       "revalidating the recovery queue must not trigger a full document reload").toBe(false);
 
