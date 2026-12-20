@@ -38,7 +38,8 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
       credentialReady={credentialReady}
       totpActive={totpActive}
       emailVerified={Boolean(factor?.emailVerifiedAt)}
-      passkeyAvailable={adminPasskeysEnabled && adminPasskeys.length > 0}
+      adminPasskeysEnabled={adminPasskeysEnabled}
+      hasAdminPasskey={adminPasskeys.length > 0}
       nativePerimeter={isNativeHubPerimeterEnabled()}
       passkeys={adminPasskeys.map(({ createdAt, lastUsedAt, ...item }) => ({ ...item, createdAt: createdAt.toISOString(), lastUsedAt: lastUsedAt?.toISOString() ?? null }))}
       active={activeElevations.map((item) => ({ ...item, expiresAt: item.expiresAt.toISOString() }))}

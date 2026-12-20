@@ -4,8 +4,9 @@ import { ELEVATION_SCOPES, type ElevationScope } from "@virki/auth/elevation-sco
 import { RecoveryReviewDetails, recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 
 export type AdminTask = "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation";
-export function isAdminTaskAvailable(task: AdminTask, credentialReady: boolean, passkeyAvailable: boolean): boolean {
-  return task !== "super-elevation" || (credentialReady && passkeyAvailable);
+export function isAdminTaskAvailable(task: AdminTask, credentialReady: boolean, hasAdminPasskey: boolean, adminPasskeysEnabled: boolean): boolean {
+  if (task === "passkeys") return adminPasskeysEnabled;
+  return task !== "super-elevation" || (credentialReady && adminPasskeysEnabled && hasAdminPasskey);
 }
 export type ProofMethod = "ADMIN_PASSWORD" | "TOTP" | "PASSKEY" | "EMAIL";
 export type RecoveryRequest = {

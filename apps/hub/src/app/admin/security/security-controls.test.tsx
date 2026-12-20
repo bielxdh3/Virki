@@ -18,7 +18,7 @@ async function loadSecurityControls() {
       onRecoveryRequestChange?: (requestId: string) => void;
     }) => React.ReactNode;
     AdminSecurityProofSelection: (props: { selectedMethods: string[]; emailPending?: boolean; proofLocked?: boolean }) => React.ReactNode;
-    isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, passkeyAvailable: boolean) => boolean;
+    isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, hasAdminPasskey: boolean, adminPasskeysEnabled: boolean) => boolean;
   };
 }
 
@@ -99,10 +99,19 @@ test("selected recovery request stays selected while ADMIN proof is continued", 
     "the selected recovery request must remain bound when the reviewer form is rendered for the email proof step");
 });
 
-test("full passkey elevation is offered only when its credential and ADMIN passkey exist", async () => {
+test("ADMIN passkey management stays available for first enrollment only when enabled", async () => {
   const controls = await loadSecurityControls();
-  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, true), true);
-  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, false), false);
-  assert.equal(controls.isAdminTaskAvailable("super-elevation", false, true), false);
-  assert.equal(controls.isAdminTaskAvailable("access", false, false), true);
+  assert.equal(controls.isAdminTaskAvailable("passkeys", true, false, false), false);
+  assert.equal(controls.isAdminTaskAvailable("passkeys", true, false, true), true);
+  assert.equal(controls.isAdminTaskAvailable("passkeys", true, true, true), true);
+  assert.equal(controls.isAdminTaskAvailable("passkeys", true, true, false), false);
+});
+
+test("full passkey elevation is offered only when its credential, feature, and ADMIN passkey exist", async () => {
+  const controls = await loadSecurityControls();
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, true, true), true);
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, false, true), false);
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", true, true, false), false);
+  assert.equal(controls.isAdminTaskAvailable("super-elevation", false, true, true), false);
+  assert.equal(controls.isAdminTaskAvailable("access", false, false, false), true);
 });

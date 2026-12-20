@@ -31,7 +31,8 @@ export function AdminSecurityWorkspace({
   credentialReady,
   totpActive,
   emailVerified,
-  passkeyAvailable,
+  adminPasskeysEnabled,
+  hasAdminPasskey,
   nativePerimeter,
   passkeys,
   active,
@@ -42,7 +43,8 @@ export function AdminSecurityWorkspace({
   credentialReady: boolean;
   totpActive: boolean;
   emailVerified: boolean;
-  passkeyAvailable: boolean;
+  adminPasskeysEnabled: boolean;
+  hasAdminPasskey: boolean;
   nativePerimeter: boolean;
   passkeys: PasskeyRow[];
   active: ActiveElevation[];
@@ -62,11 +64,11 @@ export function AdminSecurityWorkspace({
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
   const accessReleased = active.length > 0;
   const visibleRecoveryRequests = visibleAdminRecoveryRequests(recoveryRequests, completedRecoveryRequestIds);
-  const visibleTaskChoices = taskChoices.filter((choice) => isAdminTaskAvailable(choice.id, credentialReady, passkeyAvailable));
+  const visibleTaskChoices = taskChoices.filter((choice) => isAdminTaskAvailable(choice.id, credentialReady, hasAdminPasskey, adminPasskeysEnabled));
   const availableMethods: ProofMethod[] = emailVerified ? [
     "ADMIN_PASSWORD",
     ...(totpActive ? ["TOTP" as const] : []),
-    ...(passkeyAvailable ? ["PASSKEY" as const] : []),
+    ...(adminPasskeysEnabled && hasAdminPasskey ? ["PASSKEY" as const] : []),
     "EMAIL"
   ] : [];
 
