@@ -101,7 +101,19 @@ test("ADMIN investigates persisted audit with safe details, filters, paging, UTC
     await expect(detailSummary).toBeFocused();
     for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }, { width: 1280, height: 800 }]) {
       await page.setViewportSize(viewport);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+      // Next devtools injects a portal beside the app root; measure Virki's shell itself.
+      const overflow = await page.locator(".admin-shell").evaluate((appShell) => {
+        return {
+          appWidth: appShell.getBoundingClientRect().width,
+          appScrollWidth: appShell.scrollWidth,
+          appClientWidth: appShell.clientWidth,
+          viewportWidth: window.innerWidth
+        };
+      });
+      expect(overflow.appWidth, `app shell exceeds viewport at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
+        .toBeLessThanOrEqual(overflow.viewportWidth);
+      expect(overflow.appScrollWidth, `app content overflows at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
+        .toBeLessThanOrEqual(overflow.appClientWidth);
     }
     const contrast = await page.getByRole("heading", { name: "Auditoria", exact: true }).evaluate((node) => {
       const style = getComputedStyle(node);
