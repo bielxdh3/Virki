@@ -101,7 +101,19 @@ test("ADMIN investigates persisted audit with safe details, filters, paging, UTC
     await expect(detailSummary).toBeFocused();
     for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }, { width: 1280, height: 800 }]) {
       await page.setViewportSize(viewport);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+      const overflow = await page.evaluate(() => {
+        const viewportWidth = window.innerWidth;
+        const candidates = Array.from(document.querySelectorAll("body *"))
+          .map((element) => {
+            const rect = element.getBoundingClientRect();
+            return { tag: element.tagName, className: element.getAttribute("class"), left: rect.left, right: rect.right };
+          })
+          .filter((element) => element.right > viewportWidth + 1)
+          .slice(0, 10);
+        return { documentWidth: document.documentElement.scrollWidth, viewportWidth, candidates };
+      });
+      expect(overflow.documentWidth, `horizontal overflow at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
+        .toBeLessThanOrEqual(overflow.viewportWidth);
     }
     const contrast = await page.getByRole("heading", { name: "Auditoria", exact: true }).evaluate((node) => {
       const style = getComputedStyle(node);
