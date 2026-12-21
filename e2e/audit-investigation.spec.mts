@@ -101,19 +101,19 @@ test("ADMIN investigates persisted audit with safe details, filters, paging, UTC
     await expect(detailSummary).toBeFocused();
     for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }, { width: 1280, height: 800 }]) {
       await page.setViewportSize(viewport);
-      const overflow = await page.evaluate(() => {
-        const viewportWidth = window.innerWidth;
-        const candidates = Array.from(document.querySelectorAll("body *"))
-          .map((element) => {
-            const rect = element.getBoundingClientRect();
-            return { tag: element.tagName, className: element.getAttribute("class"), left: rect.left, right: rect.right };
-          })
-          .filter((element) => element.right > viewportWidth + 1)
-          .slice(0, 10);
-        return { documentWidth: document.documentElement.scrollWidth, viewportWidth, candidates };
+      // Next devtools injects a portal beside the app root; measure Virki's shell itself.
+      const overflow = await page.locator(".admin-shell").evaluate((appShell) => {
+        return {
+          appWidth: appShell.getBoundingClientRect().width,
+          appScrollWidth: appShell.scrollWidth,
+          appClientWidth: appShell.clientWidth,
+          viewportWidth: window.innerWidth
+        };
       });
-      expect(overflow.documentWidth, `horizontal overflow at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
+      expect(overflow.appWidth, `app shell exceeds viewport at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
         .toBeLessThanOrEqual(overflow.viewportWidth);
+      expect(overflow.appScrollWidth, `app content overflows at ${viewport.width}x${viewport.height}: ${JSON.stringify(overflow)}`)
+        .toBeLessThanOrEqual(overflow.appClientWidth);
     }
     const contrast = await page.getByRole("heading", { name: "Auditoria", exact: true }).evaluate((node) => {
       const style = getComputedStyle(node);
