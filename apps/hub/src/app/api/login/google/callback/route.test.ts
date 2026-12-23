@@ -172,7 +172,7 @@ test("Google callback from an older attempt preserves the current attempt cookie
   }
 });
 
-test("successive Google logins reuse the browser device identity and still require fresh TOTP proof", { timeout: 20_000 }, async () => {
+test("overlapping Google callbacks from two tabs preserve each interaction and require fresh TOTP proof", { timeout: 20_000 }, async () => {
   const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET", "VIRKI_OIDC_ADAPTER_KEY", "VIRKI_TOTP_ENCRYPTION_KEY"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
@@ -180,9 +180,12 @@ test("successive Google logins reuse the browser device identity and still requi
   const originalAuditCreate = prisma.auditLog.create;
   const originalFederatedIdentityFind = prisma.federatedIdentity.findUnique;
   const userId = "google-login-device-user";
-  const deviceToken = "d".repeat(43);
-  const deviceIdHash = hashDeviceToken(deviceToken);
   const materials = [createGoogleOidcAttemptMaterial(), createGoogleOidcAttemptMaterial()];
+  const returnTos = [
+    "/interaction/project-a-12345678?virki_auth_request=project-a",
+    "/interaction/project-b-87654321?virki_auth_request=project-b"
+  ];
+  const attemptCookieName = (state: string) => `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}_${createHash("sha256").update(state, "ascii").digest("hex")}`;
   const now = new Date();
   const attempts = new Map(materials.map((material, index) => {
     const attempt = {
@@ -193,7 +196,7 @@ test("successive Google logins reuse the browser device identity and still requi
       intent: "LOGIN",
       userId: null,
       sessionId: null,
-      returnTo: "/workspace/goal?tab=review",
+      returnTo: returnTos[index]!,
       reauth: true,
       expiresAt: new Date(now.getTime() + 60_000),
       consumedAt: null as Date | null,
@@ -203,6 +206,7 @@ test("successive Google logins reuse the browser device identity and still requi
   }));
   const materialsByCode = new Map([["first-google-code", materials[0]], ["second-google-code", materials[1]]]);
   const createdChallenges: Array<Record<string, unknown>> = [];
+  const returnedDeviceHashes: string[] = [];
   const providerRequests: string[] = [];
   let accountLookups = 0;
   let federatedIdentityLookups = 0;
@@ -261,10 +265,7 @@ test("successive Google logins reuse the browser device identity and still requi
     $queryRaw: async () => [{ id: userId }],
     trustedDevice: {
       updateMany: async () => ({ count: 0 }),
-      findUnique: async ({ where }: { where: { userId_deviceIdHash: { deviceIdHash: string } } }) =>
-        where.userId_deviceIdHash.deviceIdHash === deviceIdHash
-          ? { status: "TRUSTED", revokedAt: null, rememberedUntil: new Date(Date.now() + 60_000), strongVerifiedAt: new Date(Date.now() - 1_000) }
-          : null
+      findUnique: async () => null
     },
     deviceChallenge: {
       findFirst: async () => null,
@@ -328,25 +329,39 @@ test("successive Google logins reuse the browser device identity and still requi
       VIRKI_OIDC_ADAPTER_KEY: "ab".repeat(32),
       VIRKI_TOTP_ENCRYPTION_KEY: "cd".repeat(32)
     });
-    for (const [index, material] of materials.entries()) {
+    const browserCookies = [
+      ...materials.map((material) => `${attemptCookieName(material.state)}=${encodeGoogleOidcAttemptCookie(material)}`)
+    ].join("; ");
+    const responses = await Promise.all(materials.map((material, index) => {
       const code = index === 0 ? "first-google-code" : "second-google-code";
-      const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; ${DEVICE_COOKIE_NAME}=${deviceToken}`;
-      const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&code=${code}`, {
-        headers: { host: "portal.example.test", cookie }
+      return GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&code=${code}`, {
+        headers: { host: "portal.example.test", cookie: browserCookies }
       }));
+    }));
+    for (const [index, response] of responses.entries()) {
       assert.equal(response.status, 303);
       const verifyUrl = new URL(response.headers.get("location")!);
       assert.equal(verifyUrl.pathname, "/login/verify",
         `Google callback did not reach fresh proof: ${JSON.stringify({ providerRequests, accountLookups, federatedIdentityLookups, createdChallenges: createdChallenges.length })}`);
       assert.equal(verifyUrl.searchParams.get("factor"), "totp", "each federated login must keep the required TOTP step");
-      assert.equal(verifyUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+      assert.equal(verifyUrl.searchParams.get("returnTo"), returnTos[index]);
       assert.equal(verifyUrl.searchParams.get("reauth"), "1");
-      assert.equal(response.cookies.get(DEVICE_COOKIE_NAME)?.value, deviceToken,
-        "a successful Google callback must keep the existing browser device identity");
+      const ceremonyId = verifyUrl.searchParams.get("ceremony");
+      assert.ok(ceremonyId);
+      const challengeDeviceCookieName = `${DEVICE_COOKIE_NAME}_challenge_${createHash("sha256").update(ceremonyId, "ascii").digest("hex")}`;
+      const challengeDeviceToken = response.cookies.get(challengeDeviceCookieName)?.value;
+      assert.ok(challengeDeviceToken, "each callback must bind its verification ceremony to its own device cookie");
+      returnedDeviceHashes.push(hashDeviceToken(challengeDeviceToken));
+      assert.equal(response.cookies.get(attemptCookieName(materials[index]!.state))?.value, "",
+        "a callback must clear only its own tab's state cookie");
+      assert.equal(response.cookies.get(attemptCookieName(materials[1 - index]!.state)), undefined,
+        "a callback must preserve the other tab's pending state cookie");
+      assert.equal(response.cookies.get(DEVICE_COOKIE_NAME), undefined,
+        "a pending second-factor flow must not overwrite the browser's shared device cookie");
     }
     assert.equal(createdChallenges.length, 2, "successive Google logins each create a fresh proof ceremony");
-    assert.deepEqual([...new Set(createdChallenges.map((challenge) => challenge.deviceIdHash))], [deviceIdHash],
-      "both proof ceremonies must belong to the same browser device");
+    assert.deepEqual(new Set(returnedDeviceHashes), new Set(createdChallenges.map((challenge) => challenge.deviceIdHash)),
+      "each pending proof ceremony must be retrievable with the device token in its own response");
     for (const challenge of createdChallenges) {
       assert.equal(challenge.factorChoice, "TOTP");
       assert.equal(challenge.primaryAuthenticationMethod, "federated");

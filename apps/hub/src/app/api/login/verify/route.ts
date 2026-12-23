@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { CSRF_FORM_FIELD_NAME, validateCsrfToken } from "@virki/auth/csrf";
 import { createAuditRequestMetadata, hashAuditSessionReference, hashAuditIdentifier, writeAuditLogRequired } from "@virki/auth";
-import { DEVICE_COOKIE_NAME, verifyLoginBackupCode, verifyLoginEmailCode, verifyLoginRecoveryCode, verifyLoginTotpCode } from "@virki/auth/security";
+import { DEVICE_COOKIE_NAME, getLoginCeremonyDeviceCookieName, verifyLoginBackupCode, verifyLoginEmailCode, verifyLoginRecoveryCode, verifyLoginTotpCode } from "@virki/auth/security";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../../lib/cloudflare-access";
 import { getSurface, getSurfaceBaseUrl, hasSameOrigin, safeReturnTo } from "../../../../lib/surface";
 import { createLoginResponseAfterRequiredAudit, createVerifiedLoginAudit, type LoginSurface, type LoginVerificationFactor } from "../../../../lib/login-audit";
@@ -26,7 +26,10 @@ export async function POST(request: Request) {
   const requiredRole = surface === "hub" ? "ADMIN" : surface === "portal" ? "USER" : undefined;
   const code = read(formData, "code");
   const returnTo = safeReturnTo(read(formData, "returnTo"), surface);
-  const deviceToken = readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME);
+  const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony);
+  const challengeDeviceToken = challengeDeviceCookieName ? readCookie(request.headers.get("cookie"), challengeDeviceCookieName) : undefined;
+  const usedChallengeDeviceCookieName = challengeDeviceToken === undefined ? null : challengeDeviceCookieName;
+  const deviceToken = challengeDeviceToken ?? readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME);
   if (!deviceToken) return new NextResponse("Forbidden", { status: 403 });
   const baseUrl = getSurfaceBaseUrl(request.headers, request.url);
   if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } });
@@ -53,15 +56,15 @@ export async function POST(request: Request) {
       }
       if (!result.session) throw new Error("missing-session");
       if (result.adminMfaEnrollmentRequired) {
-        return sessionResponse(result.session, baseUrl, null, surface, "email", auditMetadata, "/account/security?adminEnrollment=1");
+        return sessionResponse(result.session, baseUrl, null, surface, "email", auditMetadata, deviceToken, usedChallengeDeviceCookieName, "/account/security?adminEnrollment=1");
       }
-      return sessionResponse(result.session, baseUrl, returnTo, surface, "email", auditMetadata);
+      return sessionResponse(result.session, baseUrl, returnTo, surface, "email", auditMetadata, deviceToken, usedChallengeDeviceCookieName);
     }
     if (factor === "totp") {
-      return sessionResponse(await verifyLoginTotpCode(ceremony, code, deviceToken, () => new Date(), requiredRole), baseUrl, returnTo, surface, "totp", auditMetadata);
+      return sessionResponse(await verifyLoginTotpCode(ceremony, code, deviceToken, () => new Date(), requiredRole), baseUrl, returnTo, surface, "totp", auditMetadata, deviceToken, usedChallengeDeviceCookieName);
     }
     if (factor === "backup") {
-      return sessionResponse(await verifyLoginBackupCode(ceremony, code, deviceToken, new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim()), baseUrl, returnTo, surface, "backup", auditMetadata);
+      return sessionResponse(await verifyLoginBackupCode(ceremony, code, deviceToken, new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim()), baseUrl, returnTo, surface, "backup", auditMetadata, deviceToken, usedChallengeDeviceCookieName);
     }
     if (factor === "recovery") {
       const result = await verifyLoginRecoveryCode(ceremony, code, deviceToken, () => new Date(), requiredRole, request.headers.get("cf-connecting-ip")?.trim());
@@ -74,7 +77,7 @@ export async function POST(request: Request) {
         if (reauth) emailUrl.searchParams.set("reauth", "1");
         return NextResponse.redirect(emailUrl, { status: 303 });
       }
-      return sessionResponse(result.session, baseUrl, returnTo, surface, "recovery", auditMetadata, "/account/security?recovered=totp");
+      return sessionResponse(result.session, baseUrl, returnTo, surface, "recovery", auditMetadata, deviceToken, usedChallengeDeviceCookieName, "/account/security?recovered=totp");
     }
   } catch {
     await writeLoginVerificationFailureAudit(request.headers, readCookie(request.headers.get("cookie"), SESSION_COOKIE_NAME), {
@@ -92,6 +95,8 @@ async function sessionResponse(
   surface: LoginSurface,
   factor: LoginVerificationFactor,
   requestMetadata: ReturnType<typeof createAuditRequestMetadata>,
+  deviceToken: string,
+  challengeDeviceCookieName: string | null,
   recoveredFallback?: string
 ) {
   return createLoginResponseAfterRequiredAudit(
@@ -99,6 +104,22 @@ async function sessionResponse(
     () => {
       const response = NextResponse.redirect(new URL(getLoginRedirectPath(returnTo, recoveredFallback, surface === "hub" ? "/admin/accounts" : "/"), baseUrl), { status: 303 });
       response.cookies.set(SESSION_COOKIE_NAME, session.token, getSessionCookieOptions(session.expiresAt));
+      response.cookies.set(DEVICE_COOKIE_NAME, deviceToken, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 180 * 24 * 60 * 60
+      });
+      if (challengeDeviceCookieName) {
+        response.cookies.set(challengeDeviceCookieName, "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 0
+        });
+      }
       return response;
     },
     auditUnavailableResponse

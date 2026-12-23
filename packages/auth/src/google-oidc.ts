@@ -41,6 +41,13 @@ export type GoogleOidcAttemptMaterial = {
 
 const GOOGLE_DISCOVERY_URL = new URL("https://accounts.google.com/.well-known/openid-configuration");
 export const GOOGLE_OIDC_ATTEMPT_COOKIE_NAME = "virki_google_oidc_attempt";
+
+export function getGoogleOidcAttemptCookieName(state: string): string | null {
+  if (!isOpaqueVerifier(state)) return null;
+  const stateHash = createHash("sha256").update(state, "ascii").digest("hex");
+  return `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}_${stateHash}`;
+}
+
 const MAX_OIDC_BODY_BYTES = 64 * 1024;
 const MAX_DISCOVERY_CACHE_MS = 60 * 60 * 1_000;
 const DEFAULT_DISCOVERY_CACHE_MS = 5 * 60 * 1_000;

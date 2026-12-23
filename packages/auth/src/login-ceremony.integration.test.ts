@@ -14,6 +14,7 @@ import {
   DEVICE_TRUST_TTL_MS,
   generateDeviceToken,
   generateRecoveryCode,
+  getLoginChallengeFactor,
   getLoginCeremonyFailureStage,
   hashDeviceToken,
   hashRecoveryRequestKey,
@@ -310,6 +311,47 @@ test("Google primary login still completes a registered USER TOTP factor", integ
   assert.deepEqual(persisted, { primaryAuthenticationMethod: "federated", status: "VERIFIED", factorChoice: "TOTP" });
   const session = await verifyLoginTotpCode(ceremony.ceremonyId, totpAt(secret, now), ceremony.deviceToken, now, "USER");
   assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
+});
+
+test("overlapping federated logins on one trusted device keep independent TOTP ceremonies through proof", integrationOptions, async () => {
+  const secret = createTotpSecret();
+  const user = await createTestUser({ totpSecret: secret, label: "google-trusted-overlap" });
+  await linkGoogleIdentityForTest(user.id);
+  const deviceToken = generateDeviceToken();
+  const startedAt = new Date();
+  await prisma.trustedDevice.create({ data: {
+    userId: user.id,
+    deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")),
+    deviceIdHash: hashDeviceToken(deviceToken)
+  } });
+
+  const start = () => startLoginCeremony(
+    user.id, deviceToken, "pt-BR", startedAt, true, "USER", undefined, "REGISTERED", undefined, () => startedAt, "federated"
+  );
+  const [firstStart, secondStart] = await Promise.all([start(), start()]);
+  const first = ceremonyOf(firstStart);
+  const second = ceremonyOf(secondStart);
+  assert.notEqual(first.ceremonyId, second.ceremonyId, "each federated interaction must own a separate factor challenge");
+  assert.equal(first.deviceToken, deviceToken);
+  assert.equal(second.deviceToken, deviceToken, "both challenges must remain bound to the trusted browser");
+  assert.equal(await getLoginChallengeFactor(first.ceremonyId, deviceToken, "USER"), "totp");
+  assert.equal(await getLoginChallengeFactor(second.ceremonyId, deviceToken, "USER"), "totp");
+
+  const firstProofAt = new Date(startedAt.getTime());
+  const firstCode = totpAt(secret, firstProofAt);
+  let secondProofAt = new Date(firstProofAt.getTime() + 30_000);
+  let secondCode = totpAt(secret, secondProofAt);
+  for (let step = 0; step < 10 && secondCode === firstCode; step += 1) {
+    secondProofAt = new Date(secondProofAt.getTime() + 30_000);
+    secondCode = totpAt(secret, secondProofAt);
+  }
+  assert.notEqual(secondCode, firstCode, "the second proof must use a distinct TOTP step");
+  const firstSession = await verifyLoginTotpCode(first.ceremonyId, firstCode, deviceToken, firstProofAt, "USER");
+  assert.equal(await getLoginChallengeFactor(second.ceremonyId, deviceToken, "USER"), "totp",
+    "completing the first interaction must not revoke the other challenge");
+  const secondSession = await verifyLoginTotpCode(second.ceremonyId, secondCode, deviceToken, secondProofAt, "USER");
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: firstSession.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: secondSession.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
 });
 
 test("HTTP REGISTERED login preserves a password-only session for a remembered USER TOTP browser", integrationOptions, async () => {
