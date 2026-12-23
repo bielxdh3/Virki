@@ -522,7 +522,9 @@ export async function startLoginCeremony(
         const factorChoice = factorSelection === "REGISTERED" ? (requiresTotp ? "TOTP" : "EMAIL") : null;
         const totpOnly = factorChoice === "TOTP" || (factorChoice === null && Boolean(user.emailVerifiedAt) && requiresTotp && isTrusted);
         stage = "challenge-revoke";
-        const recent = await transaction.deviceChallenge.findFirst({
+        // Each federated callback is a separate interaction, even when the
+        // browser and enrolled factor are the same as another pending callback.
+        const recent = primaryAuthenticationMethod === "federated" ? null : await transaction.deviceChallenge.findFirst({
           where: { userId, deviceIdHash, requiresTotp, factorChoice, primaryAuthenticationMethod, status: totpOnly ? "VERIFIED" : "PENDING", emailVerifiedAt: null, consumedAt: null, expiresAt: { gt: now }, createdAt: { gt: new Date(now.getTime() - LOGIN_EMAIL_CEREMONY_REUSE_MS), lte: now } },
           orderBy: { createdAt: "desc" },
           select: { ceremonyIdCiphertext: true, ceremonyIdHash: true }
@@ -543,7 +545,16 @@ export async function startLoginCeremony(
         const code = totpOnly ? "totp-only" : generateNumericCode();
         const ceremonyId = randomBytes(24).toString("base64url");
         stage = "challenge-revoke";
-        await transaction.deviceChallenge.updateMany({ where: { userId, deviceIdHash, status: { in: ["PENDING", "VERIFIED"] } }, data: { status: "REVOKED" } });
+        // Keep other federated callbacks on this device alive; password logins still replace them.
+        await transaction.deviceChallenge.updateMany({
+          where: {
+            userId,
+            deviceIdHash,
+            status: { in: ["PENDING", "VERIFIED"] },
+            ...(primaryAuthenticationMethod === "federated" ? { primaryAuthenticationMethod: "pwd" } : {})
+          },
+          data: { status: "REVOKED" }
+        });
         stage = "challenge-code-hash";
         const codeHash = hashSecurityCode(code);
         stage = "challenge-create";
