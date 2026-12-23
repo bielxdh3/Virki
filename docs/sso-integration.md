@@ -34,6 +34,8 @@ Google sign-in is an optional USER portal login method. Configure a Google OAuth
 
 Virki requests only the `openid` scope, uses Authorization Code with PKCE S256, and validates Google's signed ID token, issuer, audience, expiry, nonce, and subject. The account must already have a linked Google identity; Virki never creates an account or matches Google identity by email. Link an identity from the USER account security page after a recent Virki MFA or passkey proof; the Google return is accepted for linking only while the browser still presents the same Virki session that started it. A linked Google login still requires the account's registered Virki second factor before a session is created. Google tokens are discarded by Virki and are never forwarded to relying projects. This setting does not change ADMIN login or the Virki issuer's project OIDC contract.
 
+A relying project may add `idp_hint=google` to its authorization request to ask the portal to use Google for an unauthenticated USER. The hint only starts Google sign-in when Google is configured; an unknown hint, disabled Google login, or Google error leaves the ordinary portal login available. The Google identity must already be linked, Virki still requires the registered second factor, and the project grant is still checked when the OIDC interaction resumes. The hint does not change authorization or assurance requirements.
+
 ## Consent and session behavior
 
 Virki authenticates the user on the portal host. A valid portal session is required at interaction completion. The project access grant is checked server-side at authorization, not inferred from a browser link or client claim. Virki does not receive or enforce project-internal roles.

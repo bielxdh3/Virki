@@ -8,6 +8,9 @@ test("only the portal login links to the configured Hub hostname", async (contex
   const mutableEnv = process.env as unknown as Record<string, string | undefined>;
   const priorEnv = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
   let host = "portal.synthetic.invalid";
+  let session: { user: { role: string } } | null = null;
+  let googleCredentials: { clientId: string } | null = null;
+  let redirectedTo: string | null;
   mutableEnv.NODE_ENV = "test";
   process.env.VIRKI_PORTAL_HOSTNAME = "portal.synthetic.invalid";
   process.env.VIRKI_HUB_HOSTNAME = "hub.synthetic.invalid";
@@ -30,17 +33,20 @@ test("only the portal login links to the configured Hub hostname", async (contex
   context.mock.module("next/navigation", {
     namedExports: {
       forbidden: () => { throw new Error("unexpected forbidden route"); },
-      redirect: (location: string) => { throw new Error(`unexpected redirect to ${location}`); }
+      redirect: (location: string) => { redirectedTo = location; throw new Error(`unexpected redirect to ${location}`); }
     }
   });
   context.mock.module("@virki/auth/csrf", {
     namedExports: { CSRF_FORM_FIELD_NAME: "csrfToken", createCsrfToken: () => "csrf-test" }
   });
-  context.mock.module("../../lib/auth", { namedExports: { getCurrentSession: async () => null } });
+  context.mock.module("../../lib/auth", { namedExports: { getCurrentSession: async () => session } });
   context.mock.module("../../lib/cloudflare-access", {
     namedExports: { isCloudflareAccessAllowed: () => true, validateHubCloudflareAccess: async () => true }
   });
   context.mock.module("@virki/auth/passkeys", { namedExports: { passkeysEnabledForRequest: () => false } });
+  context.mock.module("@virki/auth/google-oidc", {
+    namedExports: { readGoogleOidcCredentials: () => googleCredentials }
+  });
   context.mock.module("./passkey-login", { namedExports: { PasskeyLogin: () => null } });
   context.mock.module("../password-field", {
     namedExports: { PasswordField: ({ id }: { id: string }) => React.createElement("input", { id }) }
@@ -56,4 +62,38 @@ test("only the portal login links to the configured Hub hostname", async (contex
   mutableEnv.NODE_ENV = "test";
   const hubMarkup = await renderLogin();
   assert.doesNotMatch(hubMarkup, /Sou administrador/u);
+
+  host = "portal.synthetic.invalid";
+  const interactionReturnTo = "/interaction/abcdefgh?virki_auth_request=synthetic-marker";
+  const unsupportedHintMarkup = renderToStaticMarkup(await LoginPage({
+    searchParams: Promise.resolve({ idp_hint: "microsoft", returnTo: interactionReturnTo })
+  }));
+  assert.match(unsupportedHintMarkup, /name="email"/u);
+  assert.doesNotMatch(unsupportedHintMarkup, /api\/login\/google\/start/u);
+
+  googleCredentials = { clientId: "google-test-client" };
+  redirectedTo = null;
+  await assert.rejects(() => LoginPage({ searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo }) }));
+  assert.equal(redirectedTo, `/api/login/google/start?returnTo=${encodeURIComponent(interactionReturnTo)}`);
+
+  redirectedTo = null;
+  const callbackError = renderToStaticMarkup(await LoginPage({
+    searchParams: Promise.resolve({ idp_hint: "google", error: "google-login", returnTo: interactionReturnTo })
+  }));
+  assert.match(callbackError, /Google/u);
+  assert.match(callbackError, /name="email"/u);
+  assert.equal(redirectedTo, null, "a Google callback error must leave the ordinary login screen available");
+
+  googleCredentials = null;
+  const disabledGoogle = renderToStaticMarkup(await LoginPage({
+    searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo })
+  }));
+  assert.match(disabledGoogle, /name="email"/u);
+  assert.doesNotMatch(disabledGoogle, /api\/login\/google\/start/u);
+
+  googleCredentials = { clientId: "google-test-client" };
+  session = { user: { role: "USER" } };
+  redirectedTo = null;
+  await assert.rejects(() => LoginPage({ searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo }) }));
+  assert.equal(redirectedTo, interactionReturnTo, "an existing portal session must resume the interaction normally");
 });

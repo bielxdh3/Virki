@@ -582,6 +582,43 @@ test("actual issuer round-trips state and binds the issued ID token to the reque
   assert.equal(claims.nonce, nonce, "the ID token must bind to the exact nonce from this authorization request");
 });
 
+test("actual issuer preserves the Google hint and interaction return through a TOTP session to an authorization code", integrationOptions, async () => {
+  const totpSecret = createTotpSecret();
+  const fixture = await seed({ totpSecret });
+  const client = browser();
+  const state = randomBytes(24).toString("base64url");
+  const nonce = randomBytes(24).toString("base64url");
+  const login = await client.follow(authorization(fixture.clientId, { state, nonce, idp_hint: "google" }));
+
+  assert.equal(login.pathname, "/login");
+  assert.equal(login.searchParams.get("idp_hint"), "google");
+  const returnTo = login.searchParams.get("returnTo");
+  assert.ok(returnTo, "the issuer must retain the pending interaction URL for portal login");
+  const interactionReturnTo = new URL(returnTo, origin);
+  assert.match(interactionReturnTo.pathname, /^\/interaction\/[A-Za-z0-9_-]{8,160}$/u);
+  assert.ok(interactionReturnTo.searchParams.get("virki_auth_request"), "the authenticated interaction marker must survive the login redirect");
+
+  const unsupportedHint = await browser().follow(authorization(fixture.clientId, { idp_hint: "microsoft" }));
+  assert.equal(unsupportedHint.pathname, "/login");
+  assert.equal(unsupportedHint.searchParams.has("idp_hint"), false, "an unsupported provider hint must leave the normal portal login path");
+
+  const session = await completeTotpLogin(fixture, totpSecret);
+  client.setSession(session.token);
+  const callback = await client.follow(interactionReturnTo.href);
+  assert.equal(callback.origin, "https://project.integration.invalid");
+  assert.equal(callback.searchParams.get("state"), state);
+  const code = callback.searchParams.get("code");
+  assert.ok(code, "the same OIDC interaction must complete after second-factor verification");
+
+  const token = await exchange(fixture.clientId, code);
+  assert.equal(token.status, 200);
+  assert.ok(token.body.id_token);
+  const claims = JSON.parse(Buffer.from(token.body.id_token.split(".")[1], "base64url").toString("utf8")) as { acr?: string; amr?: string[]; nonce?: string };
+  assert.equal(claims.nonce, nonce);
+  assert.equal(claims.acr, "urn:virki:loa:2");
+  assert.ok(claims.amr?.includes("mfa"));
+});
+
 test("actual issuer rejects missing or duplicated state and nonce before creating an Interaction", integrationOptions, async () => {
   const fixture = await seed();
   const client = browser();

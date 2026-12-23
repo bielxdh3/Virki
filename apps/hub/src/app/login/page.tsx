@@ -11,7 +11,7 @@ import { readGoogleOidcCredentials } from "@virki/auth/google-oidc";
 
 export const dynamic = "force-dynamic";
 
-export default async function LoginPage({ searchParams }: { searchParams?: Promise<{ error?: string; invited?: string; reauth?: string; recovered?: string; returnTo?: string; adminMfa?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams?: Promise<{ error?: string; idp_hint?: string; invited?: string; reauth?: string; recovered?: string; returnTo?: string; adminMfa?: string }> }) {
   const requestHeaders = await headers();
   const surface = getSurface(requestHeaders);
   if (surface === "unknown") forbidden();
@@ -26,6 +26,8 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
   if (session && !reauth) redirect(returnTo ?? (session.user.role === "ADMIN" ? "/admin/accounts" : "/"));
   const csrfToken = createCsrfToken({ scope: "login" });
   const googleLoginEnabled = (surface === "portal" || surface === "local") && readGoogleOidcCredentials() !== null;
+  const googleLoginHref = `/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`;
+  if (!session && params?.idp_hint === "google" && googleLoginEnabled && !params?.error) redirect(googleLoginHref);
 
   return (
     <main className="auth-page">
@@ -50,7 +52,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
           {params?.error === "google-unavailable" ? <p className="form-error" role="alert">O login com Google está indisponível. Você ainda pode entrar com e-mail e senha, seguindo as verificações de segurança da sua conta.</p> : null}
           <button className="button-primary" type="submit">Entrar</button>
         </form>
-        {googleLoginEnabled ? <p><a className="button-secondary" href={`/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`}>Continuar com Google</a></p> : null}
+        {googleLoginEnabled ? <p><a className="button-secondary" href={googleLoginHref}>Continuar com Google</a></p> : null}
         {passkeysEnabledForRequest(surface, requestHost(requestHeaders), process.env, loginRole) ? <PasskeyLogin role={loginRole} returnTo={returnTo ?? "/"} /> : null}
         <a className="subtle-link" href="/recover">Recuperar conta</a>
         {adminLoginHref ? <a className="subtle-link" href={adminLoginHref}>Sou administrador</a> : null}

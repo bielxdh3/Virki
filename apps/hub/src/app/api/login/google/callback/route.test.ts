@@ -193,7 +193,7 @@ test("successive Google logins reuse the browser device identity and still requi
       intent: "LOGIN",
       userId: null,
       sessionId: null,
-      returnTo: "/workspace/goal?tab=review",
+      returnTo: "/interaction/abcdefgh?virki_auth_request=synthetic-marker",
       reauth: true,
       expiresAt: new Date(now.getTime() + 60_000),
       consumedAt: null as Date | null,
@@ -339,7 +339,7 @@ test("successive Google logins reuse the browser device identity and still requi
       assert.equal(verifyUrl.pathname, "/login/verify",
         `Google callback did not reach fresh proof: ${JSON.stringify({ providerRequests, accountLookups, federatedIdentityLookups, createdChallenges: createdChallenges.length })}`);
       assert.equal(verifyUrl.searchParams.get("factor"), "totp", "each federated login must keep the required TOTP step");
-      assert.equal(verifyUrl.searchParams.get("returnTo"), "/workspace/goal?tab=review");
+      assert.equal(verifyUrl.searchParams.get("returnTo"), "/interaction/abcdefgh?virki_auth_request=synthetic-marker");
       assert.equal(verifyUrl.searchParams.get("reauth"), "1");
       assert.equal(response.cookies.get(DEVICE_COOKIE_NAME)?.value, deviceToken,
         "a successful Google callback must keep the existing browser device identity");

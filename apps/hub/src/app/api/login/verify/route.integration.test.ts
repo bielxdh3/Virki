@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomInt } from "node:crypto";
+import { createHmac, randomBytes, randomInt } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { CSRF_FORM_FIELD_NAME, createCsrfToken } from "@virki/auth/csrf";
@@ -14,10 +14,36 @@ after(() => prisma.$disconnect());
 type Ceremony = Extract<LoginCeremonyStart, { kind: "CEREMONY" }>;
 
 async function createTrustedTotpDevice(label: string) {
-  const user = await createTestUser({ label, totpSecret: createTotpSecret() });
+  const totpSecret = createTotpSecret();
+  const user = await createTestUser({ label, totpSecret });
   const deviceToken = randomBytes(32).toString("base64url");
   await prisma.trustedDevice.create({ data: { userId: user.id, deviceKeyHash: hashRecoveryRequestKey(randomBytes(24).toString("base64url")), deviceIdHash: hashDeviceToken(deviceToken) } });
-  return { user, deviceToken };
+  return { user, deviceToken, totpSecret };
+}
+
+function base32Decode(value: string): Buffer {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const character of value) {
+    buffer = ((buffer << 5) | alphabet.indexOf(character)) & 0xffff;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((buffer >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function totpAt(secret: string, now: Date): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(now.getTime() / 1_000 / 30)));
+  const digest = createHmac("sha1", base32Decode(secret)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary = ((digest[offset] & 0x7f) << 24) | (digest[offset + 1] << 16) | (digest[offset + 2] << 8) | digest[offset + 3];
+  return String(binary % 1_000_000).padStart(6, "0");
 }
 
 async function startTotpRecoveryChallenge(userId: string, deviceToken: string, now: Date): Promise<Ceremony> {
@@ -212,6 +238,49 @@ test("authenticated login rotates an attacker-supplied pre-auth session cookie a
       "the attacker-supplied identifier must not resolve to an authenticated session");
     assert.equal((await getSessionByToken(authenticatedSessionToken))?.user.id, user.id,
       "the newly issued session must resolve to the authenticated account");
+  } finally {
+    if (previousHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = previousHostname;
+    if (previousUrl === undefined) delete process.env.VIRKI_PORTAL_URL;
+    else process.env.VIRKI_PORTAL_URL = previousUrl;
+  }
+});
+
+test("USER TOTP verification returns to the pending OIDC interaction after required proof", integrationOptions, async () => {
+  const previousHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const previousUrl = process.env.VIRKI_PORTAL_URL;
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.biel.dev.br";
+  process.env.VIRKI_PORTAL_URL = "https://portal.biel.dev.br";
+
+  try {
+    const { user, deviceToken, totpSecret } = await createTrustedTotpDevice("oidc-interaction-return");
+    const now = new Date();
+    const ceremony = await startTotpRecoveryChallenge(user.id, deviceToken, now);
+    const returnTo = "/interaction/abcdefgh?virki_auth_request=synthetic-marker";
+    const formData = new FormData();
+    formData.set(CSRF_FORM_FIELD_NAME, createCsrfToken({ scope: "login-verification" }));
+    formData.set("ceremony", ceremony.ceremonyId);
+    formData.set("factor", "totp");
+    formData.set("code", totpAt(totpSecret, now));
+    formData.set("returnTo", returnTo);
+
+    const response = await POST(new Request("https://portal.biel.dev.br/api/login/verify", {
+      method: "POST",
+      headers: {
+        host: "portal.biel.dev.br",
+        origin: "https://portal.biel.dev.br",
+        cookie: `${DEVICE_COOKIE_NAME}=${deviceToken}`
+      },
+      body: formData
+    }));
+
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), `https://portal.biel.dev.br${returnTo}`);
+    const sessionToken = response.cookies.get(SESSION_COOKIE_NAME)?.value;
+    assert.ok(sessionToken, "the portal session is issued only after TOTP verification");
+    const session = await getSessionByToken(sessionToken);
+    assert.equal(session?.user.id, user.id);
+    assert.ok(session?.authenticationMethods.includes("mfa"));
   } finally {
     if (previousHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
     else process.env.VIRKI_PORTAL_HOSTNAME = previousHostname;

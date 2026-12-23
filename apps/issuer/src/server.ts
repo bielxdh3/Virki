@@ -93,6 +93,7 @@ consentPrompt.checks.add(new interactionPolicy.Check(
 const provider = new Provider(issuer, {
   ...OIDC_DISCOVERY_CONFIGURATION,
   clientBasedCORS: OIDC_PROVIDER_SECURITY_CONFIGURATION.clientBasedCORS,
+  extraParams: { idp_hint: null },
   adapter: (model) => new PrismaOidcAdapter(model),
   pairwiseIdentifier: createPairwiseIdentifier(prisma as unknown as PairwiseSubjectDatabase),
   clients: [],
@@ -397,6 +398,7 @@ async function handleInteraction(context: KoaContextWithOIDC, uid: string): Prom
   if (!session) {
     const login = new URL("/login", issuer);
     login.searchParams.set("returnTo", `${interactionReturnTo.pathname}${interactionReturnTo.search}`);
+    if (getString(interaction.params.idp_hint) === "google") login.searchParams.set("idp_hint", "google");
     context.status = 303;
     context.redirect(login.href);
     return;
