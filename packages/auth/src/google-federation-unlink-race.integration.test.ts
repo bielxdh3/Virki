@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { after, test } from "node:test";
-import { prisma } from "@virki/database";
+import { prisma, PrismaClient } from "@virki/database";
 import { GOOGLE_OIDC_ISSUER, hashGoogleSubject, unlinkGoogleIdentity } from "./google-federation";
 import { hashRecoveryRequestKey } from "./selector-storage";
 import { createTestUser, integrationOptions } from "./integration-fixtures";
 import { createTotpSecret, SecurityMutationError, startLoginCeremony, verifyLoginTotpCode } from "./security";
 
-after(() => prisma.$disconnect());
+const lockObserver = new PrismaClient();
+
+after(async () => {
+  await Promise.all([prisma.$disconnect(), lockObserver.$disconnect()]);
+});
 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
@@ -21,15 +25,24 @@ function capture<T>(promise: Promise<T>): Promise<Outcome<T>> {
 async function waitForBlockedUserQueries(blockerPid: number, expected: number): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const blocked = await prisma.$queryRaw<Array<{ waiters: number }>>`
-      SELECT count(*)::int AS waiters
+    type BlockedQuery = { pid: number; query: string; blockingPids: number[]; eventType: string | null };
+    const blocked = await lockObserver.$queryRaw<BlockedQuery[]>`
+      SELECT pid, query, pg_blocking_pids(pid) AS "blockingPids",
+        wait_event_type AS "eventType"
       FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock'
-        AND pg_blocking_pids(pid) @> ARRAY[${blockerPid}]::integer[]
-        AND query LIKE '%FROM "User"%'
-        AND query LIKE '%FOR UPDATE%'
+      WHERE datname = current_database() AND state = 'active'
+        AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()
     `;
-    if ((blocked[0]?.waiters ?? 0) >= expected) return;
+    const byPid = new Map(blocked.map((row) => [row.pid, row]));
+    function reachesBlocker(pid: number, visited = new Set<number>()): boolean {
+      if (pid === blockerPid) return true;
+      if (visited.has(pid)) return false;
+      visited.add(pid);
+      return (byPid.get(pid)?.blockingPids ?? []).some((blockedBy) => reachesBlocker(blockedBy, visited));
+    }
+    const waiters = blocked.filter((row) => row.eventType === "Lock" && /FROM\s+"User"/u.test(row.query) &&
+      /FOR\s+UPDATE/u.test(row.query) && reachesBlocker(row.pid));
+    if (waiters.length >= expected) return;
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error(`Timed out waiting for ${expected} account-lock waiter(s).`);

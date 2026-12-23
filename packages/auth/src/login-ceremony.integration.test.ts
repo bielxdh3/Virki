@@ -3,6 +3,7 @@ import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma, PrismaClient } from "@virki/database";
 import { createTestUser, integrationOptions, queuedEmails } from "./integration-fixtures";
+import { GOOGLE_OIDC_ISSUER, hashGoogleSubject } from "./google-federation";
 import { hashOidcIdentifier } from "./oidc-secrets";
 import { hashSessionToken } from "./index";
 import { startMultiMethodRecovery, verifyMultiMethodRecoveryEmail, verifyMultiMethodRecoveryTotp } from "./recovery-methods";
@@ -66,6 +67,16 @@ async function countTrustedRows(userId: string, deviceToken: string): Promise<nu
 async function seedOidcArtifact(userId: string): Promise<void> {
   await prisma.oidcArtifact.create({
     data: { model: "AccessToken", idHash: `int-${randomUUID()}`, payloadCiphertext: "x", accountIdHash: hashOidcIdentifier(userId) }
+  });
+}
+
+async function linkGoogleIdentityForTest(userId: string): Promise<void> {
+  await prisma.federatedIdentity.create({
+    data: {
+      userId,
+      issuer: GOOGLE_OIDC_ISSUER,
+      subjectHash: hashGoogleSubject(GOOGLE_OIDC_ISSUER, randomBytes(24).toString("base64url"))
+    }
   });
 }
 
@@ -252,6 +263,7 @@ test("an EMAIL-factor user keeps a remembered browser for 7 days", integrationOp
 
 test("Google primary login persists its method and waits for the USER email second factor", integrationOptions, async () => {
   const user = await createTestUser({ label: "google-primary-email-factor" });
+  await linkGoogleIdentityForTest(user.id);
   const now = new Date();
   await assert.rejects(
     startLoginCeremony(user.id, undefined, "pt-BR", now, false, "USER", undefined, "REGISTERED", undefined, () => now, "federated"),
@@ -285,6 +297,7 @@ test("Google primary login persists its method and waits for the USER email seco
 test("Google primary login still completes a registered USER TOTP factor", integrationOptions, async () => {
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "google-primary-totp-factor" });
+  await linkGoogleIdentityForTest(user.id);
   const now = new Date();
   const ceremony = ceremonyOf(await startLoginCeremony(
     user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now, "federated"
