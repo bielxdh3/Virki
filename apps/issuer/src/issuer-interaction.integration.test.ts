@@ -588,7 +588,13 @@ test("actual issuer preserves the Google hint and interaction return through a T
   const client = browser();
   const state = randomBytes(24).toString("base64url");
   const nonce = randomBytes(24).toString("base64url");
-  const login = await client.follow(authorization(fixture.clientId, { state, nonce, idp_hint: "google" }));
+  const login = await client.follow(authorization(fixture.clientId, {
+    state,
+    nonce,
+    acr_values: "urn:virki:loa:2",
+    claims: JSON.stringify({ id_token: { acr: { essential: true, values: ["urn:virki:loa:2"] }, amr: { essential: true } } }),
+    idp_hint: "google"
+  }));
 
   assert.equal(login.pathname, "/login");
   assert.equal(login.searchParams.get("idp_hint"), "google");

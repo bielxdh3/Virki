@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   exchangeGoogleAuthorizationCode,
+  getGoogleOidcAttemptCookieName,
   GOOGLE_OIDC_ATTEMPT_COOKIE_NAME,
   parseGoogleOidcAttemptCookie,
   readGoogleOidcCredentials,
@@ -33,9 +34,16 @@ export async function GET(request: Request) {
   if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } });
 
   const callbackUrl = new URL(request.url);
-  const attemptCookie = readCookie(request.headers.get("cookie"), GOOGLE_OIDC_ATTEMPT_COOKIE_NAME);
-  const material = parseGoogleOidcAttemptCookie(attemptCookie);
   const stateValues = callbackUrl.searchParams.getAll("state");
+  const stateCookieName = stateValues.length === 1 && stateValues[0]
+    ? getGoogleOidcAttemptCookieName(stateValues[0])
+    : null;
+  const stateCookie = stateCookieName ? readCookie(request.headers.get("cookie"), stateCookieName) : undefined;
+  // Keep existing login attempts and identity-link callbacks on the shared cookie name working.
+  const legacyCookie = readCookie(request.headers.get("cookie"), GOOGLE_OIDC_ATTEMPT_COOKIE_NAME);
+  const attemptCookieName = stateCookie !== undefined && stateCookieName ? stateCookieName : GOOGLE_OIDC_ATTEMPT_COOKIE_NAME;
+  const attemptCookie = stateCookie ?? legacyCookie;
+  const material = parseGoogleOidcAttemptCookie(attemptCookie);
   const stateMatchesCookie = material !== null && stateValues.length === 1 && stateValues[0] === material.state;
   let attempt: Awaited<ReturnType<typeof consumeGoogleOidcAttempt>> | null = null;
   let redirectUrl: URL;
@@ -67,7 +75,7 @@ export async function GET(request: Request) {
       await completeGoogleIdentityLink({ attemptId: attempt.id, issuer: identity.issuer, subject: identity.subject });
       redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
       redirectUrl.searchParams.set("status", "google-linked");
-      return clearAttemptCookie(noStoreRedirect(redirectUrl));
+      return clearAttemptCookie(noStoreRedirect(redirectUrl), attemptCookieName);
     }
 
     const userId = await findGoogleFederatedLoginUserId(identity.issuer, identity.subject);
@@ -115,7 +123,7 @@ export async function GET(request: Request) {
       },
       () => new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } })
     );
-    return clearAttemptCookie(response);
+    return clearAttemptCookie(response, attemptCookieName);
   } catch {
     if (attempt?.intent === "LINK") {
       redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
@@ -141,7 +149,7 @@ export async function GET(request: Request) {
       } catch { /* Authentication failures remain generic when audit storage is unavailable. */ }
     }
     const response = noStoreRedirect(redirectUrl);
-    return stateMatchesCookie ? clearAttemptCookie(response) : response;
+    return stateMatchesCookie ? clearAttemptCookie(response, attemptCookieName) : response;
   }
 }
 
@@ -151,8 +159,8 @@ function noStoreRedirect(url: URL): NextResponse {
   return response;
 }
 
-function clearAttemptCookie(response: NextResponse): NextResponse {
-  response.cookies.set(GOOGLE_OIDC_ATTEMPT_COOKIE_NAME, "", {
+function clearAttemptCookie(response: NextResponse, name: string): NextResponse {
+  response.cookies.set(name, "", {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
