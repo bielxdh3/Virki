@@ -29,6 +29,7 @@ import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReview
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import { configuredSurfaceHostname } from "./surface-hostnames";
+import { GOOGLE_OIDC_ISSUER } from "./google-federation";
 
 export { DEVICE_COOKIE_NAME } from "./constants";
 export { hashRecoveryRequestKey };
@@ -1361,6 +1362,13 @@ async function consumeChallengeAndCreateSession(transaction: Prisma.TransactionC
     select: { primaryAuthenticationMethod: true, user: { select: { role: true } } }
   });
   if (!challenge || (challenge.primaryAuthenticationMethod === "federated" && challenge.user.role !== "USER")) throw new SecurityMutationError();
+  if (challenge.primaryAuthenticationMethod === "federated") {
+    const identity = await transaction.federatedIdentity.findUnique({
+      where: { userId_issuer: { userId, issuer: GOOGLE_OIDC_ISSUER } },
+      select: { id: true }
+    });
+    if (!identity) throw new SecurityMutationError();
+  }
   const consumed = await transaction.deviceChallenge.updateMany({ where: { id: challengeId, status: "VERIFIED", consumedAt: null, expiresAt: { gt: now } }, data: { consumedAt: now } });
   if (consumed.count !== 1) throw new SecurityMutationError();
   if (rememberDevice) await establishRememberedLoginGrant(transaction, userId, deviceIdHash, now);

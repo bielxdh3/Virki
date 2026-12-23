@@ -407,7 +407,7 @@ DECLARE
   table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
-    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'GoogleOidcAttempt',
+    'AccountRecoveryRequest', 'AdministrativeRecoveryCode', 'DeviceChallenge', 'FederatedIdentity', 'GoogleOidcAttempt',
     'LoginRateLimit', 'OidcArtifact', 'PasskeyChallenge', 'ProjectConnection',
     'RecoveryCode', 'RecoveryEmailRebind', 'SecurityElevation', 'Session', 'TrustedDevice'
   ] LOOP
@@ -890,8 +890,8 @@ BEGIN
   END LOOP;
 
   IF to_regclass('public."FederatedIdentity"') IS NOT NULL THEN
-    EXECUTE 'REVOKE UPDATE, DELETE ON TABLE public."FederatedIdentity" FROM virki_hub';
-    EXECUTE 'GRANT SELECT, INSERT ON TABLE public."FederatedIdentity" TO virki_hub';
+    EXECUTE 'REVOKE UPDATE ON TABLE public."FederatedIdentity" FROM virki_hub';
+    EXECUTE 'GRANT SELECT, INSERT, DELETE ON TABLE public."FederatedIdentity" TO virki_hub';
   END IF;
 
   IF to_regclass('public."SanitizedAuditReference"') IS NOT NULL THEN

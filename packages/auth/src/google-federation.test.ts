@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial } from "./google-oidc";
+import { hashDeviceToken, hashEmailAddress, hashSecurityCode, SecurityMutationError, verifyLoginEmailCode } from "./security";
 
 let federation: typeof import("./google-federation") | undefined;
 try {
@@ -231,6 +232,389 @@ test("Google identity collision fails without changing an existing provider link
   }
 });
 
+test("Google link callback rejects an attempt removed while unlinking", async () => {
+  const complete = federation?.completeGoogleIdentityLink;
+  if (!complete) {
+    assert.fail("Google identity links must revalidate their pending attempt after taking the account lock");
+    return;
+  }
+  const originalTransaction = prisma.$transaction;
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let pendingAttemptLockChecked = false;
+  let federatedCreateCalled = false;
+  const queries: string[] = [];
+  prisma.$transaction = (async (operation: unknown) => {
+    const transaction = {
+      googleOidcAttempt: {
+        findUnique: async () => ({
+          id: "attempt-unlinked", intent: "LINK", userId: "user-current", sessionId: "session-current",
+          expiresAt: new Date(now.getTime() + 60_000), consumedAt: now, createdAt: now
+        })
+      },
+      $queryRaw: async (parts: { join: (separator?: string) => string }) => {
+        const query = parts.join("");
+        queries.push(query);
+        if (query.includes('FROM "User"')) return [{ id: "user-current" }];
+        if (query.includes('FROM "GoogleOidcAttempt"')) {
+          pendingAttemptLockChecked = true;
+          return [];
+        }
+        if (query.includes('FROM "Session"')) return [{ id: "session-current" }];
+        return [{ id: "locked" }];
+      },
+      session: {
+        findUnique: async () => ({
+          id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+          revokedAt: null, authenticationMethods: ["federated", "otp", "mfa"],
+          user: { role: "USER", isActive: true, accountStatus: "ACTIVE" }
+        })
+      },
+      federatedIdentity: { create: async () => { federatedCreateCalled = true; return {}; } },
+      auditLog: { create: async () => ({ id: "audit-link" }) }
+    };
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  try {
+    await assert.rejects(
+      complete({ attemptId: "attempt-unlinked", issuer: "https://accounts.google.com", subject: "subject", now }),
+      /Google sign-in could not be completed/u
+    );
+    assert.equal(pendingAttemptLockChecked, true, `the callback must lock and revalidate its attempt after locking the user: ${queries.join(" | ")}`);
+    assert.equal(federatedCreateCalled, false);
+  } finally {
+    prisma.$transaction = originalTransaction;
+  }
+});
+
+test("Google identity unlink rejects a session without recent MFA or passkey proof", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("Google identity unlink must be available only through a verified account session");
+    return;
+  }
+
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let identityDeleteCalls = 0;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => [{ id: "locked" }],
+    session: {
+      findUnique: async () => ({
+        id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null, authenticationMethods: ["pwd"],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: "password-hash" }
+      })
+    },
+    federatedIdentity: {
+      deleteMany: async () => { identityDeleteCalls += 1; return { count: 1 }; }
+    }
+  }, async () => {
+    await assert.rejects(
+      unlink({ userId: "user-current", sessionId: "session-current", now }),
+      /Google sign-in could not be completed/u
+    );
+  });
+  assert.equal(identityDeleteCalls, 0, "a session without recent Virki factor proof must keep the Google identity linked");
+});
+
+test("Google identity unlink refuses to remove the last available sign-in method", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("Google identity unlink must preserve another usable sign-in method");
+    return;
+  }
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let identityDeleteCalls = 0;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => [{ id: "locked" }],
+    session: {
+      findUnique: async () => ({
+        id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null, authenticationMethods: ["federated", "mfa"],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: null }
+      })
+    },
+    passkeyCredential: { count: async () => 0 },
+    federatedIdentity: { deleteMany: async () => { identityDeleteCalls += 1; return { count: 1 }; } }
+  }, async () => {
+    await assert.rejects(
+      unlink({ userId: "user-current", sessionId: "session-current", passkeyRpId: "portal.example.test", now }),
+      /Google sign-in could not be completed/u
+    );
+  });
+  assert.equal(identityDeleteCalls, 0);
+});
+
+test("Google identity unlink cannot target an identity through another account's session", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("Google identity unlink must bind its account to the active Virki session");
+    return;
+  }
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let sessionLookupCalls = 0;
+  let identityDeleteCalls = 0;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => sessionLookupCalls++ === 0 ? [{ id: "locked-account" }] : [],
+    session: { findUnique: async () => { throw new Error("The mismatched account must fail before loading the session"); } },
+    federatedIdentity: { deleteMany: async () => { identityDeleteCalls += 1; return { count: 1 }; } }
+  }, async () => {
+    await assert.rejects(
+      unlink({ userId: "user-other-account", sessionId: "session-current", now }),
+      /Google sign-in could not be completed/u
+    );
+  });
+  assert.equal(identityDeleteCalls, 0);
+});
+
+test("Google identity unlink removes pending links, revokes other federated sessions, and rejects repetition", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("Google identity unlink must revoke stale link attempts and other Google sessions");
+    return;
+  }
+  const envKeys = ["VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET"] as const;
+  const before = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let linked = true;
+  let pendingAttemptFilter: unknown;
+  let federatedCeremonyFilter: unknown;
+  let sessionRevocationFilter: unknown;
+  let auditData: unknown;
+  let auditEvents = 0;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => [{ id: "locked" }],
+    session: {
+      findUnique: async () => ({
+        id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null, authenticationMethods: ["federated", "otp", "mfa"],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: "password-hash" }
+      }),
+      updateMany: async ({ where }: { where: unknown }) => { sessionRevocationFilter = where; return { count: 2 }; }
+    },
+    federatedIdentity: {
+      deleteMany: async () => {
+        if (!linked) return { count: 0 };
+        linked = false;
+        return { count: 1 };
+      }
+    },
+    googleOidcAttempt: {
+      deleteMany: async ({ where }: { where: unknown }) => { pendingAttemptFilter = where; return { count: 3 }; }
+    },
+    deviceChallenge: {
+      updateMany: async ({ where }: { where: unknown }) => { federatedCeremonyFilter = where; return { count: 2 }; }
+    },
+    auditLog: { create: async ({ data }: { data: unknown }) => { auditEvents += 1; auditData = data; return { id: "audit-1" }; } }
+  }, async () => {
+    for (const key of envKeys) delete process.env[key];
+    try {
+      await unlink({ userId: "user-current", sessionId: "session-current", now });
+      await assert.rejects(unlink({ userId: "user-current", sessionId: "session-current", now }), /Google sign-in could not be completed/u);
+    } finally {
+      for (const key of envKeys) {
+        if (before[key] === undefined) delete process.env[key];
+        else Reflect.set(process.env, key, before[key]);
+      }
+    }
+  });
+  assert.equal(linked, false);
+  assert.deepEqual(pendingAttemptFilter, { userId: "user-current", intent: "LINK" });
+  assert.deepEqual(federatedCeremonyFilter, {
+    userId: "user-current", primaryAuthenticationMethod: "federated",
+    status: { in: ["PENDING", "VERIFIED"] }, consumedAt: null
+  });
+  assert.deepEqual(sessionRevocationFilter, {
+    userId: "user-current", id: { not: "session-current" }, authenticationMethods: { has: "federated" }, revokedAt: null,
+    expiresAt: { gt: now }
+  });
+  assert.equal(auditEvents, 1, "only the first unlink is recorded as a successful account change");
+  assert.equal((auditData as { eventType?: string }).eventType, "ACCOUNT_STATE_CHANGED");
+  assert.equal((auditData as { result?: string }).result, "SUCCESS");
+  assert.equal((auditData as { actorUserId?: string }).actorUserId, "user-current");
+  assert.equal((auditData as { resource?: string }).resource, "identity.federated");
+});
+
+test("Google identity unlink accepts an active passkey as the remaining sign-in method", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("An active USER passkey must count as another usable sign-in method");
+    return;
+  }
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let passkeyQuery: unknown;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => [{ id: "locked" }],
+    session: {
+      findUnique: async () => ({
+        id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null, authenticationMethods: ["webauthn"],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: null }
+      }),
+      updateMany: async () => ({ count: 0 })
+    },
+    passkeyCredential: { count: async (input: unknown) => { passkeyQuery = input; return 1; } },
+    federatedIdentity: { deleteMany: async () => ({ count: 1 }) },
+    googleOidcAttempt: { deleteMany: async () => ({ count: 0 }) },
+    auditLog: { create: async () => ({ id: "audit-unlink" }) }
+  }, async () => {
+    await unlink({ userId: "user-current", sessionId: "session-current", passkeyRpId: "portal.example.test", now });
+  });
+  assert.deepEqual(passkeyQuery, { where: { userId: "user-current", rpID: "portal.example.test", revokedAt: null } });
+});
+
+test("Google identity unlink rate-limits repeated requests per account", async () => {
+  const unlink = federation?.unlinkGoogleIdentity;
+  if (!unlink) {
+    assert.fail("Google identity unlink must limit repeated requests per account");
+    return;
+  }
+  const now = new Date("2026-12-18T19:00:00.000Z");
+  let accountAndSessionQueries = 0;
+  await withGoogleUnlinkTransactions({
+    $queryRaw: async () => { accountAndSessionQueries += 1; return [{ id: "locked" }]; },
+    session: {
+      findUnique: async () => ({
+        id: "session-current", userId: "user-current", createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null, authenticationMethods: ["pwd"],
+        user: { role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: "password-hash" }
+      })
+    }
+  }, async () => {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await assert.rejects(
+        unlink({ userId: "user-current", sessionId: "session-current", now }),
+        /Google sign-in could not be completed/u
+      );
+    }
+  });
+  assert.equal(accountAndSessionQueries, 10, "the sixth request must be rejected before the account/session transaction");
+});
+
+test("federated second-factor verification rejects a ceremony after its Google identity is unlinked", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "test";
+  const now = new Date("2026-12-23T12:00:00.000Z");
+  const ceremonyId = "google-unlink-ceremony-abcdefghijkl";
+  const deviceToken = createGoogleOidcAttemptMaterial().state;
+  const userId = "google-unlink-user";
+  const email = "google-unlink@example.invalid";
+  const challenge = {
+    id: "google-unlink-challenge",
+    userId,
+    deviceIdHash: hashDeviceToken(deviceToken),
+    emailAddressHash: hashEmailAddress(email),
+    codeHash: hashSecurityCode("123456"),
+    requiresTotp: false,
+    factorChoice: "EMAIL",
+    primaryAuthenticationMethod: "federated",
+    status: "PENDING",
+    expiresAt: new Date(now.getTime() + 60_000),
+    consumedAt: null,
+    user: {
+      email,
+      emailNormalized: email,
+      role: "USER",
+      isActive: true,
+      accountStatus: "ACTIVE",
+      secondFactorMethod: "EMAIL",
+      totpFactor: null
+    }
+  };
+  const rateLimits = new Map<string, Record<string, unknown>>();
+  let identityLookups = 0;
+  let sessionsCreated = 0;
+  const transaction = {
+    $queryRaw: async (query: TemplateStringsArray) =>
+      query.join("").includes('FROM "User"') ? [{ id: userId }] : [],
+    user: { update: async () => ({}) },
+    deviceChallenge: {
+      findUnique: async () => challenge,
+      updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+        Object.assign(challenge, data);
+        return { count: 1 };
+      }
+    },
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => rateLimits.get(where.identifierHash) ?? null,
+      create: async ({ data }: { data: Record<string, unknown> & { identifierHash: string } }) => {
+        rateLimits.set(data.identifierHash, data);
+        return data;
+      },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: Record<string, unknown> }) => {
+        const next = { ...rateLimits.get(where.identifierHash), ...data };
+        rateLimits.set(where.identifierHash, next);
+        return next;
+      }
+    },
+    trustedDevice: {
+      upsert: async () => ({}),
+      updateMany: async () => ({ count: 1 })
+    },
+    federatedIdentity: {
+      findUnique: async () => { identityLookups += 1; return null; }
+    },
+    session: {
+      create: async () => { sessionsCreated += 1; return { id: "unexpected-federated-session" }; }
+    },
+    auditLog: { create: async () => ({ id: "audit-login" }) }
+  };
+  prisma.$transaction = (async (operation: unknown) => {
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  try {
+    await assert.rejects(
+      verifyLoginEmailCode(ceremonyId, "123456", deviceToken, now, "USER"),
+      SecurityMutationError
+    );
+    assert.equal(identityLookups, 1, "session issuance must recheck the active Google identity");
+    assert.equal(sessionsCreated, 0, "a ceremony cannot create a session after unlink commits");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
+});
+
 function hashAttempt(kind: string, value: string): string {
   return createHash("sha256").update(`Virki Google OIDC ${kind} v1\0`, "utf8").update(value, "utf8").digest("hex");
+}
+
+async function withGoogleUnlinkTransactions<T>(mainTransaction: Record<string, unknown>, operation: () => Promise<T>): Promise<T> {
+  const originalTransaction = prisma.$transaction;
+  let transactionCount = 0;
+  let rateLimit: { attempts: number; windowStartedAt: Date; blockedUntil: Date | null; expiresAt: Date } | null = null;
+  const rateLimitTransaction = {
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async () => rateLimit,
+      create: async ({ data }: { data: typeof rateLimit & Record<string, unknown> }) => {
+        rateLimit = data as NonNullable<typeof rateLimit>;
+        return rateLimit;
+      },
+      update: async ({ data }: { data: Partial<NonNullable<typeof rateLimit>> }) => {
+        rateLimit = { ...rateLimit!, ...data };
+        return rateLimit;
+      }
+    }
+  };
+  prisma.$transaction = (async (transactionOperation: unknown) => {
+    const suppliedDeviceChallenge = mainTransaction.deviceChallenge;
+    const deviceChallenge = typeof suppliedDeviceChallenge === "object" && suppliedDeviceChallenge !== null
+      ? suppliedDeviceChallenge as Record<string, unknown>
+      : {};
+    const transaction = transactionCount++ % 2 === 0 ? rateLimitTransaction : {
+      ...mainTransaction,
+      deviceChallenge: { updateMany: async () => ({ count: 0 }), ...deviceChallenge }
+    };
+    if (typeof transactionOperation !== "function") throw new Error("Expected callback transaction");
+    return transactionOperation(transaction);
+  }) as typeof originalTransaction;
+  try {
+    return await operation();
+  } finally {
+    prisma.$transaction = originalTransaction;
+  }
 }

@@ -106,3 +106,10 @@ test("Google federation keeps account data Hub-only and lets issuer cleanup insp
   assert.doesNotMatch(migration, /GRANT SELECT ON TABLE public\."GoogleOidcAttempt" TO virki_issuer/u);
   assert.doesNotMatch(migration, /GRANT SELECT[^;]+"FederatedIdentity"[^;]+virki_issuer/u);
 });
+
+test("Google identity unlink grants only the Hub and runtime DELETE access it requires", () => {
+  const migration = readFileSync(new URL("../packages/database/prisma/migrations/20261223110000_google_identity_unlink_privilege/migration.sql", import.meta.url), "utf8");
+  assert.match(migration, /GRANT DELETE ON TABLE public\."FederatedIdentity" TO virki_hub, virki_runtime/u);
+  assert.doesNotMatch(migration, /GRANT [^;]*UPDATE[^;]*FederatedIdentity/u);
+  assert.doesNotMatch(migration, /FederatedIdentity[^;]+virki_issuer/u);
+});
