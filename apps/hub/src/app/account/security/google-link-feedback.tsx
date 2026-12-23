@@ -2,7 +2,7 @@ import React from "react";
 
 export function AccountSecurityFeedback({ status, error }: { status?: string; error?: string }) {
   if (error === "google-link") {
-    return <p className="form-error" role="alert">Nao foi possivel vincular essa conta Google. Confirme sua sessao com MFA ou passkey recente e tente novamente.</p>;
+    return <p className="form-error" role="alert">Não foi possível vincular essa conta Google. Confirme sua sessão com MFA ou passkey recente e tente novamente.</p>;
   }
   if (status === "google-linked") {
     return <p className="form-success" role="status">Conta Google vinculada. O segundo fator Virki continua obrigatório no login.</p>;

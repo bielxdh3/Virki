@@ -15,7 +15,7 @@ test("Google account linking copy distinguishes fresh linking proof from the sig
 test("Google link failure announces only its specific accessible message", { timeout: 20_000 }, () => {
   const html = renderToStaticMarkup(React.createElement(AccountSecurityFeedback, { error: "google-link" }));
   assert.equal((html.match(/role="alert"/gu) ?? []).length, 1);
-  assert.match(html, /Nao foi possivel vincular essa conta Google/u);
+  assert.match(html, /Não foi possível vincular essa conta Google\. Confirme sua sessão/u);
   assert.doesNotMatch(html, /Confira o c\u00f3digo/u);
 });
 
