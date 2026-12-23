@@ -53,8 +53,8 @@ test("Google login errors distinguish provider availability from account-link fa
     assert.match(unavailable, /name="email"/u);
 
     const loginFailure = await renderError("google-login");
-    assert.match(loginFailure, /Nao foi possivel entrar com Google/u);
-    assert.match(loginFailure, /Verifique se a conta esta vinculada/u);
+    assert.match(loginFailure, /Não foi possível entrar com Google/u);
+    assert.match(loginFailure, /Verifique se a conta está vinculada/u);
   } finally {
     if (previousReact) Object.defineProperty(globals, "React", previousReact);
     else Reflect.deleteProperty(globals, "React");

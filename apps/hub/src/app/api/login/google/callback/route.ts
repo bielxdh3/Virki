@@ -12,7 +12,14 @@ import {
   consumeGoogleOidcAttempt,
   findGoogleFederatedLoginUserId
 } from "@virki/auth/google-federation";
-import { createAuditRequestMetadata, hashAuditIdentifier, writeAuditLog, writeAuditLogRequired } from "@virki/auth";
+import {
+  createAuditRequestMetadata,
+  getSessionByToken,
+  hashAuditIdentifier,
+  SESSION_COOKIE_NAME,
+  writeAuditLog,
+  writeAuditLogRequired
+} from "@virki/auth";
 import { startLoginCeremony, DEVICE_COOKIE_NAME } from "@virki/auth/security";
 import { createLoginResponseAfterRequiredAudit } from "../../../../../lib/login-audit";
 import { getSurface, getSurfaceBaseUrl } from "../../../../../lib/surface";
@@ -53,6 +60,10 @@ export async function GET(request: Request) {
     const identity = await verifyGoogleIdToken(idToken, credentials.clientId, material.nonce, metadata);
 
     if (attempt.intent === "LINK") {
+      // The attempt cookie alone can be planted by a sibling subdomain; the __Host- session cookie cannot.
+      const sessionToken = readCookie(request.headers.get("cookie"), SESSION_COOKIE_NAME);
+      const session = sessionToken ? await getSessionByToken(sessionToken) : null;
+      if (!session || session.id !== attempt.sessionId) throw new Error("link-session-mismatch");
       await completeGoogleIdentityLink({ attemptId: attempt.id, issuer: identity.issuer, subject: identity.subject });
       redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
       redirectUrl.searchParams.set("status", "google-linked");

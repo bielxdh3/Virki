@@ -3,8 +3,11 @@ import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
+import { SESSION_COOKIE_NAME } from "@virki/auth";
 import { DEVICE_COOKIE_NAME, hashDeviceToken } from "@virki/auth/security";
 import { GET } from "./route";
+
+const googleKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
 after(async () => {
   await prisma.$disconnect();
@@ -203,7 +206,7 @@ test("successive Google logins reuse the browser device identity and still requi
   const providerRequests: string[] = [];
   let accountLookups = 0;
   let federatedIdentityLookups = 0;
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const { privateKey, publicKey } = googleKeys;
   const publicJwk = publicKey.export({ format: "jwk" });
   const clientId = "virki-google-test-client";
   const signIdToken = (nonce: string) => {
@@ -386,6 +389,117 @@ test("Google callback with invalid browser state fails before reading provider t
     }
   }
 });
+
+for (const scenario of [
+  { name: "links when the initiating Virki session returns", cookieSession: "link-session", tokenStatus: 200, linked: true },
+  { name: "rejects a planted link attempt in another Virki session", cookieSession: "victim-session", tokenStatus: 200, linked: false },
+  { name: "rejects a link attempt without a Virki session", cookieSession: null, tokenStatus: 200, linked: false },
+  { name: "fails closed when Google's token endpoint fails", cookieSession: "link-session", tokenStatus: 503, linked: false }
+]) {
+  test(`Google account link callback ${scenario.name}`, { timeout: 20_000 }, async () => {
+    const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET"] as const;
+    const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    const originalFetch = globalThis.fetch;
+    const originalTransaction = prisma.$transaction;
+    const originalAuditCreate = prisma.auditLog.create;
+    const originalSessionFind = prisma.session.findUnique;
+    const material = createGoogleOidcAttemptMaterial();
+    const now = new Date();
+    const clientId = "virki-google-test-client";
+    const user = { id: "link-user", role: "USER", isActive: true, accountStatus: "ACTIVE" };
+    const session = (id: string) => ({
+      id, userId: user.id, createdAt: now, expiresAt: new Date(now.getTime() + 60_000),
+      revokedAt: null, authenticationMethods: ["pwd", "otp", "mfa"], user
+    });
+    const attempt = {
+      id: "google-link-attempt",
+      stateHash: hashAttempt("state", material.state),
+      nonceHash: hashAttempt("nonce", material.nonce),
+      codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+      intent: "LINK", userId: user.id, sessionId: "link-session", returnTo: "/account/security", reauth: false,
+      expiresAt: new Date(now.getTime() + 60_000), consumedAt: null as Date | null, createdAt: now
+    };
+    const links: unknown[] = [];
+    const transaction = {
+      googleOidcAttempt: {
+        findUnique: async () => ({ ...attempt }),
+        updateMany: async ({ data }: { data: { consumedAt: Date } }) => {
+          attempt.consumedAt = data.consumedAt;
+          return { count: 1 };
+        }
+      },
+      $queryRaw: async () => [{ id: "locked" }],
+      session: { findUnique: async () => session("link-session") },
+      federatedIdentity: { create: async ({ data }: { data: unknown }) => { links.push(data); return {}; } },
+      auditLog: { create: async () => ({ id: "link-audit" }) }
+    };
+    prisma.$transaction = (async (operation: unknown) =>
+      (operation as (value: never) => Promise<unknown>)(transaction as never)) as typeof originalTransaction;
+    prisma.auditLog.create = (async () => ({ id: "link-audit" })) as unknown as typeof originalAuditCreate;
+    prisma.session.findUnique = (async () => scenario.cookieSession ? session(scenario.cookieSession) : null) as unknown as typeof originalSessionFind;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/.well-known/openid-configuration") return fakeGoogleDiscovery();
+      if (url.href === "https://oauth2.googleapis.com/token") {
+        return Response.json({ id_token: signGoogleIdToken(clientId, material.nonce) }, { status: scenario.tokenStatus });
+      }
+      return Response.json({ keys: [{ ...googleKeys.publicKey.export({ format: "jwk" }), kid: "virki-google-test-key", alg: "RS256", use: "sig" }] });
+    }) as typeof globalThis.fetch;
+    try {
+      Object.assign(process.env, {
+        NODE_ENV: "development",
+        VIRKI_PORTAL_URL: "https://portal.example.test",
+        VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+        VIRKI_HUB_HOSTNAME: "hub.example.test",
+        VIRKI_GOOGLE_OIDC_CLIENT_ID: clientId,
+        VIRKI_GOOGLE_OIDC_CLIENT_SECRET: "test-only-secret"
+      });
+      const cookie = [`${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}`,
+        ...(scenario.cookieSession ? [`${SESSION_COOKIE_NAME}=session-token`] : [])].join("; ");
+      const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&code=link-code`, {
+        headers: { host: "portal.example.test", cookie }
+      }));
+      const location = new URL(response.headers.get("location")!);
+      assert.equal(location.pathname, "/account/security");
+      assert.equal(location.searchParams.get("status"), scenario.linked ? "google-linked" : null);
+      assert.equal(location.searchParams.get("error"), scenario.linked ? null : "google-link");
+      assert.equal(links.length, scenario.linked ? 1 : 0);
+    } finally {
+      prisma.$transaction = originalTransaction;
+      prisma.auditLog.create = originalAuditCreate;
+      prisma.session.findUnique = originalSessionFind;
+      globalThis.fetch = originalFetch;
+      for (const key of keys) {
+        if (before[key] === undefined) delete process.env[key];
+        else Reflect.set(process.env, key, before[key]);
+      }
+    }
+  });
+}
+
+function fakeGoogleDiscovery(): Response {
+  return Response.json({
+    issuer: "https://accounts.google.com",
+    authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+    token_endpoint: "https://oauth2.googleapis.com/token",
+    jwks_uri: "https://www.googleapis.com/oauth2/v3/certs",
+    response_types_supported: ["code"],
+    subject_types_supported: ["public"],
+    scopes_supported: ["openid"],
+    code_challenge_methods_supported: ["S256"],
+    id_token_signing_alg_values_supported: ["RS256"],
+    token_endpoint_auth_methods_supported: ["client_secret_post"]
+  }, { headers: { "cache-control": "max-age=1" } });
+}
+
+function signGoogleIdToken(clientId: string, nonce: string): string {
+  const issuedAt = Math.floor(Date.now() / 1_000);
+  const signingInput = [
+    { alg: "RS256", kid: "virki-google-test-key", typ: "JWT" },
+    { iss: "https://accounts.google.com", aud: clientId, exp: issuedAt + 300, iat: issuedAt, sub: "stable-google-subject", nonce }
+  ].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")).join(".");
+  return `${signingInput}.${createSign("RSA-SHA256").update(signingInput).sign(googleKeys.privateKey).toString("base64url")}`;
+}
 
 function hashAttempt(kind: string, value: string): string {
   return createHash("sha256").update(`Virki Google OIDC ${kind} v1\0`, "utf8").update(value, "utf8").digest("hex");

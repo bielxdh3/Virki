@@ -512,7 +512,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       }
       expect(`${restrictedLocation.pathname}${restrictedLocation.search}`).toBe("/account/security?adminEnrollment=1");
       await expect(recoveryPage).toHaveURL(`${hubUrl}/account/security?adminEnrollment=1`);
-      await expect(recoveryPage.getByRole("status")).toContainText("O painel permanece bloqueado");
+      await expect(recoveryPage.getByRole("status").filter({ hasText: "O painel permanece bloqueado" })).toBeVisible();
       await expect(recoveryPage.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
       await expect(recoveryPage.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
     } else {

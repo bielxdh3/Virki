@@ -1045,3 +1045,13 @@ test("isolated tooling stage redirects the entire compound command, never loses 
   assert.doesNotMatch(script, /\$shellCommand = \$CommandText \+ ' > \/tmp\/'/u,
     "a failing first command must not leave the log absent");
 });
+
+// Next's dev indicator is also role=status, so a page-wide status locator is a strict-mode race.
+test("browser specs narrow page-wide status locators by text", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const directory = new URL("../../e2e/", import.meta.url);
+  for (const name of await readdir(directory)) {
+    const source = await readFile(new URL(name, directory), "utf8");
+    assert.doesNotMatch(source, /[pP]age\.getByRole\(["']status["']\)(?!\.filter\()/u, name);
+  }
+});

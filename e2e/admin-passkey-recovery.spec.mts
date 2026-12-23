@@ -621,7 +621,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
     await target.page.getByRole("button", { name: "Concluir recuperação" }).click();
     await expect(target.page).toHaveURL(enrollmentUrl);
     expect((await bootstrapDocument).status(), "bootstrap must load the restricted enrollment document over HTTP 200").toBe(200);
-    await expect(target.page.getByRole("status")).toContainText("O painel permanece bloqueado");
+    await expect(target.page.getByRole("status").filter({ hasText: "O painel permanece bloqueado" })).toBeVisible();
     await expect(target.page.getByRole("heading", { level: 1, name: /Proteja o acesso administrativo/u })).toBeVisible();
     await expect(target.page.getByRole("heading", { level: 1, name: "Contas", exact: true })).toHaveCount(0);
     const deniedAdminDocument = await target.page.goto(`${hub}/admin/accounts`);
