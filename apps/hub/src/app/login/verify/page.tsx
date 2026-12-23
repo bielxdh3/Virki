@@ -1,5 +1,5 @@
 import { createCsrfToken, CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
-import { DEVICE_COOKIE_NAME, getLoginBackupOption, getLoginChallengeFactor } from "@virki/auth/security";
+import { DEVICE_COOKIE_NAME, getLoginBackupOption, getLoginChallengeFactor, getLoginCeremonyDeviceCookieName } from "@virki/auth/security";
 import { cookies } from "next/headers";
 import { headers } from "next/headers";
 import { forbidden, redirect } from "next/navigation";
@@ -30,7 +30,11 @@ export default async function LoginVerificationPage({ searchParams }: { searchPa
   if (!ceremony) redirect(loginHref);
   const csrfToken = createCsrfToken({ scope: "login-verification" });
   const factorSelectionCsrf = createCsrfToken({ scope: "login-factor-selection" });
-  const deviceToken = (await cookies()).get(DEVICE_COOKIE_NAME)?.value ?? "";
+  const cookieStore = await cookies();
+  const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony);
+  const deviceToken = (challengeDeviceCookieName ? cookieStore.get(challengeDeviceCookieName)?.value : undefined)
+    ?? cookieStore.get(DEVICE_COOKIE_NAME)?.value
+    ?? "";
   const requiredRole = surface === "hub" ? "ADMIN" : surface === "portal" ? "USER" : undefined;
   const serverFactor = await getLoginChallengeFactor(ceremony, deviceToken, requiredRole);
   const factor = displayedLoginFactor(serverFactor, requestedFactor);

@@ -30,8 +30,9 @@ import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-
 import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import { configuredSurfaceHostname } from "./surface-hostnames";
 import { GOOGLE_OIDC_ISSUER } from "./google-federation";
+import { DEVICE_COOKIE_NAME } from "./constants";
 
-export { DEVICE_COOKIE_NAME } from "./constants";
+export { DEVICE_COOKIE_NAME };
 export { hashRecoveryRequestKey };
 export const SECURITY_CEREMONY_TTL_MS = 10 * 60 * 1000;
 export const DEVICE_TRUST_TTL_MS = 180 * 24 * 60 * 60 * 1000;
@@ -199,6 +200,12 @@ export function canApproveAccountRecovery(actor: { id: string; role: string }, t
 
 export function generateDeviceToken(): string {
   return randomBytes(32).toString("base64url");
+}
+
+export function getLoginCeremonyDeviceCookieName(ceremonyId: string): string | null {
+  if (!isCeremonyId(ceremonyId)) return null;
+  const ceremonyHash = createHash("sha256").update(ceremonyId, "ascii").digest("hex");
+  return `${DEVICE_COOKIE_NAME}_challenge_${ceremonyHash}`;
 }
 
 export function hashDeviceToken(deviceToken: string): string {

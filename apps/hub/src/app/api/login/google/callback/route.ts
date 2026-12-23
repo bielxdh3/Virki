@@ -21,7 +21,7 @@ import {
   writeAuditLog,
   writeAuditLogRequired
 } from "@virki/auth";
-import { startLoginCeremony, DEVICE_COOKIE_NAME } from "@virki/auth/security";
+import { startLoginCeremony, DEVICE_COOKIE_NAME, getLoginCeremonyDeviceCookieName, SECURITY_CEREMONY_TTL_MS } from "@virki/auth/security";
 import { createLoginResponseAfterRequiredAudit } from "../../../../../lib/login-audit";
 import { getSurface, getSurfaceBaseUrl } from "../../../../../lib/surface";
 
@@ -94,6 +94,8 @@ export async function GET(request: Request) {
       "federated"
     );
     if (ceremony.kind !== "CEREMONY") throw new Error("fresh-factor-required");
+    const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony.ceremonyId);
+    if (!challengeDeviceCookieName) throw new Error("invalid-login-ceremony");
 
     const auditMetadata = createAuditRequestMetadata(request.headers, "portal-google-login");
     const verifyUrl = new URL("/login/verify", baseUrl);
@@ -112,12 +114,12 @@ export async function GET(request: Request) {
       }),
       () => {
         const pending = noStoreRedirect(verifyUrl);
-        pending.cookies.set(DEVICE_COOKIE_NAME, ceremony.deviceToken, {
+        pending.cookies.set(challengeDeviceCookieName, ceremony.deviceToken, {
           httpOnly: true,
           sameSite: "lax",
           secure: process.env.NODE_ENV === "production",
           path: "/",
-          maxAge: 180 * 24 * 60 * 60
+          maxAge: Math.ceil(SECURITY_CEREMONY_TTL_MS / 1_000)
         });
         return pending;
       },

@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { CSRF_FORM_FIELD_NAME, createCsrfToken } from "@virki/auth/csrf";
 import { getSessionByToken, SESSION_COOKIE_NAME } from "@virki/auth";
-import { createTotpSecret, DEVICE_COOKIE_NAME, generateRecoveryCode, hashDeviceToken, hashRecoveryCode, hashRecoveryRequestKey, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
+import { createTotpSecret, DEVICE_COOKIE_NAME, generateRecoveryCode, getLoginCeremonyDeviceCookieName, hashDeviceToken, hashRecoveryCode, hashRecoveryRequestKey, LOGIN_EMAIL_CEREMONY_ACCOUNT_LIMIT, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT, startLoginCeremony, type LoginCeremonyStart } from "@virki/auth/security";
 import { createTestUser, integrationOptions, queuedEmails } from "../../../../../../../packages/auth/src/integration-fixtures";
 import { POST } from "./route";
 import { POST as loginPost } from "../route";
@@ -258,6 +258,8 @@ test("USER TOTP verification returns to the pending OIDC interaction after requi
     const ceremony = await startTotpRecoveryChallenge(user.id, deviceToken, now);
     const returnTo = "/interaction/abcdefgh?virki_auth_request=synthetic-marker";
     const formData = new FormData();
+    const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony.ceremonyId);
+    assert.ok(challengeDeviceCookieName);
     formData.set(CSRF_FORM_FIELD_NAME, createCsrfToken({ scope: "login-verification" }));
     formData.set("ceremony", ceremony.ceremonyId);
     formData.set("factor", "totp");
@@ -269,7 +271,7 @@ test("USER TOTP verification returns to the pending OIDC interaction after requi
       headers: {
         host: "portal.biel.dev.br",
         origin: "https://portal.biel.dev.br",
-        cookie: `${DEVICE_COOKIE_NAME}=${deviceToken}`
+        cookie: `${challengeDeviceCookieName}=${deviceToken}`
       },
       body: formData
     }));
@@ -278,6 +280,10 @@ test("USER TOTP verification returns to the pending OIDC interaction after requi
     assert.equal(response.headers.get("location"), `https://portal.biel.dev.br${returnTo}`);
     const sessionToken = response.cookies.get(SESSION_COOKIE_NAME)?.value;
     assert.ok(sessionToken, "the portal session is issued only after TOTP verification");
+    assert.equal(response.cookies.get(DEVICE_COOKIE_NAME)?.value, deviceToken,
+      "successful proof promotes the ceremony-bound token to the shared device cookie");
+    assert.equal(response.cookies.get(challengeDeviceCookieName)?.value, "",
+      "successful proof clears its short-lived ceremony-bound device cookie");
     const session = await getSessionByToken(sessionToken);
     assert.equal(session?.user.id, user.id);
     assert.ok(session?.authenticationMethods.includes("mfa"));

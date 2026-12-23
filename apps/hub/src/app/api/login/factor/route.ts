@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { CSRF_FORM_FIELD_NAME, validateCsrfToken } from "@virki/auth/csrf";
-import { DEVICE_COOKIE_NAME, selectLoginBackupFactor } from "@virki/auth/security";
+import { DEVICE_COOKIE_NAME, getLoginCeremonyDeviceCookieName, selectLoginBackupFactor } from "@virki/auth/security";
 import { isCloudflareAccessAllowed, validateHubCloudflareAccess } from "../../../../lib/cloudflare-access";
 import { getSurface, getSurfaceBaseUrl, hasSameOrigin, safeReturnTo } from "../../../../lib/surface";
 import { readBoundedFormData } from "../../../../lib/request-form";
@@ -24,11 +24,13 @@ export async function POST(request: Request) {
     await recordSecurityDenial(request.headers, "login-factor-csrf", "csrf");
     return new NextResponse("Forbidden", { status: 403 });
   }
-  const deviceToken = readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME);
+  const ceremony = read(form, "ceremony");
+  const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony);
+  const challengeDeviceToken = challengeDeviceCookieName ? readCookie(request.headers.get("cookie"), challengeDeviceCookieName) : undefined;
+  const deviceToken = challengeDeviceToken ?? readCookie(request.headers.get("cookie"), DEVICE_COOKIE_NAME);
   if (!deviceToken) return new NextResponse("Forbidden", { status: 403 });
   const baseUrl = getSurfaceBaseUrl(request.headers, request.url);
   if (!baseUrl) return new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } });
-  const ceremony = read(form, "ceremony");
   const destination = new URL("/login/verify", baseUrl);
   destination.searchParams.set("ceremony", ceremony);
   const returnTo = safeReturnTo(read(form, "returnTo"), surface);
