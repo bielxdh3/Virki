@@ -268,3 +268,9 @@ test("both npm commands are bounded and real audit is required in the CLI", () =
   assert.match(source, /timeout:\s*PRODUCTION_NPM_TIMEOUT_MS/u);
   assert.match(source, /const PRODUCTION_NPM_TIMEOUT_MS = 45_000/u);
 });
+
+test("locks koa outside GHSA-hmmp-q352-cg4j (Host header validation bypass)", () => {
+  const lock = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+  const [major, minor, patch] = lock.packages["node_modules/koa"].version.split(".").map(Number);
+  assert.ok(major > 3 || (major === 3 && (minor > 3 || (minor === 3 && patch >= 1))), "koa must be >= 3.3.1");
+});
