@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
-import { AccountSecurityFeedback } from "./google-link-feedback";
+import { AccountSecurityFeedback, GoogleIdentityUnlinkControl } from "./google-link-feedback";
 
 test("Google account linking copy distinguishes fresh linking proof from the sign-in factor", () => {
   const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
@@ -24,4 +24,21 @@ test("Google link success announces only its specific accessible message", { tim
   assert.equal((html.match(/role="status"/gu) ?? []).length, 1);
   assert.match(html, /Conta Google vinculada/u);
   assert.doesNotMatch(html, /Altera\u00e7\u00e3o conclu\u00edda/u);
+});
+
+test("Google unlink asks for explicit confirmation in an accessible form", () => {
+  const html = renderToStaticMarkup(React.createElement(GoogleIdentityUnlinkControl, { csrf: "session-csrf" }));
+  assert.ok(html.includes('action="/api/account/security/google/unlink" method="post"'));
+  assert.match(html, /name="csrfToken" value="session-csrf"/u);
+  assert.match(html, /type="checkbox"[^>]*required=""/u);
+  assert.match(html, /name="confirmed" value="yes"/u);
+  assert.match(html, /Confirmo que quero desvincular esta conta Google/u);
+  assert.match(html, /Desvincular conta Google/u);
+});
+
+test("Google unlink success names the sessions that were revoked", () => {
+  const html = renderToStaticMarkup(React.createElement(AccountSecurityFeedback, { status: "google-unlinked" }));
+  assert.match(html, /Conta Google desvinculada/u);
+  assert.match(html, /Outras sess\u00f5es iniciadas com Google foram encerradas/u);
+  assert.match(html, /esta sess\u00e3o continua ativa/u);
 });

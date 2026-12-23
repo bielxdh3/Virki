@@ -36,6 +36,8 @@ Virki requests only the `openid` scope, uses Authorization Code with PKCE S256, 
 
 A relying project may add `idp_hint=google` to its authorization request to ask the portal to use Google for an unauthenticated USER. The hint only starts Google sign-in when Google is configured; an unknown hint, disabled Google login, or Google error leaves the ordinary portal login available. The Google identity must already be linked, Virki still requires the registered second factor, and the project grant is still checked when the OIDC interaction resumes. The hint does not change authorization or assurance requirements.
 
+Unlink a Google identity from the same USER account security page. Virki requires the same recent MFA or passkey proof as linking and blocks the change unless a password or active USER passkey remains available for future sign-in. Unlinking works even when Google OAuth credentials have been removed from the host. It cancels pending link attempts and Google login verification ceremonies, revokes other active sessions authenticated with Google, and keeps the freshly verified session performing the unlink active.
+
 ## Consent and session behavior
 
 Virki authenticates the user on the portal host. A valid portal session is required at interaction completion. The project access grant is checked server-side at authorization, not inferred from a browser link or client claim. Virki does not receive or enforce project-internal roles.

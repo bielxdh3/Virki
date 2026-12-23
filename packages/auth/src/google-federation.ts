@@ -206,6 +206,14 @@ export async function completeGoogleIdentityLink(input: {
         FOR UPDATE
       `;
       if (userLock.length !== 1) throw new GoogleFederationError();
+      const attemptLock = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "GoogleOidcAttempt"
+        WHERE "id" = ${attempt.id} AND "userId" = ${attempt.userId} AND "sessionId" = ${attempt.sessionId}
+          AND "intent" = 'LINK'::"GoogleOidcAttemptIntent" AND "consumedAt" IS NOT NULL
+          AND "expiresAt" > (${now} AT TIME ZONE 'UTC')
+        FOR UPDATE
+      `;
+      if (attemptLock.length !== 1) throw new GoogleFederationError();
       const sessionLock = await transaction.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "Session" WHERE "id" = ${attempt.sessionId} AND "userId" = ${attempt.userId}
           AND "revokedAt" IS NULL AND "expiresAt" > (${now} AT TIME ZONE 'UTC')
@@ -247,6 +255,91 @@ export async function getGoogleIdentityLinkedAt(userId: string): Promise<Date | 
     select: { createdAt: true }
   });
   return identity?.createdAt ?? null;
+}
+
+export async function unlinkGoogleIdentity(input: {
+  userId: string;
+  sessionId: string;
+  passkeyRpId?: string | null;
+  now?: Date;
+}): Promise<void> {
+  const now = input.now ?? new Date();
+  try {
+    const rateLimit = await prisma.$transaction((transaction) =>
+      consumeRateLimitAttemptInTransaction(transaction, `google-account-unlink:${input.userId}`, now)
+    );
+    if (!rateLimit.allowed) throw new GoogleFederationError();
+
+    // Read statements after the User lock must see a federated session that completed while unlink waited.
+    await prisma.$transaction(async (transaction) => {
+      const userLock = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "User" WHERE "id" = ${input.userId}
+          AND "role" = 'USER'::"UserRole" AND "isActive" = TRUE
+          AND "accountStatus" = 'ACTIVE'::"AccountStatus"
+        FOR UPDATE
+      `;
+      if (userLock.length !== 1) throw new GoogleFederationError();
+      const sessionLock = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "Session" WHERE "id" = ${input.sessionId} AND "userId" = ${input.userId}
+          AND "revokedAt" IS NULL AND "expiresAt" > (${now} AT TIME ZONE 'UTC')
+        FOR UPDATE
+      `;
+      if (sessionLock.length !== 1) throw new GoogleFederationError();
+
+      const session = await transaction.session.findUnique({
+        where: { id: input.sessionId },
+        select: {
+          id: true, userId: true, createdAt: true, expiresAt: true, revokedAt: true, authenticationMethods: true,
+          user: { select: { role: true, isActive: true, accountStatus: true, passwordHash: true } }
+        }
+      });
+      if (!session || session.userId !== input.userId || !isGoogleLoginAccountEligible(session.user) ||
+        session.revokedAt || session.expiresAt <= now || !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, now)) {
+        throw new GoogleFederationError();
+      }
+      const passkeys = input.passkeyRpId
+        ? await transaction.passkeyCredential.count({ where: { userId: input.userId, rpID: input.passkeyRpId, revokedAt: null } })
+        : 0;
+      if (!session.user.passwordHash && passkeys === 0) throw new GoogleFederationError();
+
+      const identity = await transaction.federatedIdentity.deleteMany({
+        where: { userId: input.userId, issuer: GOOGLE_OIDC_ISSUER }
+      });
+      if (identity.count !== 1) throw new GoogleFederationError();
+      const attempts = await transaction.googleOidcAttempt.deleteMany({ where: { userId: input.userId, intent: "LINK" } });
+      // Revoking the challenge row makes an in-flight Serializable verifier fail closed after unlink commits.
+      await transaction.deviceChallenge.updateMany({
+        where: {
+          userId: input.userId,
+          primaryAuthenticationMethod: "federated",
+          status: { in: ["PENDING", "VERIFIED"] },
+          consumedAt: null
+        },
+        data: { status: "REVOKED" }
+      });
+      const sessions = await transaction.session.updateMany({
+        where: {
+          userId: input.userId,
+          id: { not: input.sessionId },
+          authenticationMethods: { has: "federated" },
+          revokedAt: null,
+          expiresAt: { gt: now }
+        },
+        data: { revokedAt: now }
+      });
+      await writeAuditLogInTransaction(transaction, {
+        eventType: "ACCOUNT_STATE_CHANGED",
+        result: "SUCCESS",
+        actorUserId: input.userId,
+        actorRole: "USER",
+        resource: "identity.federated",
+        message: "Google sign-in identity unlinked.",
+        metadata: { source: "google-account-unlink", deletedCount: attempts.count, revokedCount: sessions.count }
+      });
+    }, { isolationLevel: "ReadCommitted" });
+  } catch {
+    throw new GoogleFederationError();
+  }
 }
 
 function hashAttemptMaterial(kind: string, value: string): string {

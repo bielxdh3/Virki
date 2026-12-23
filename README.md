@@ -14,7 +14,7 @@ Virki is a centralized identity, authentication, and access gateway for external
 ## Features
 
 - **Identity** — invitation-based onboarding, account management, and recovery.
-- **Authentication** — passwords, email verification codes, TOTP, USER passkeys, and revocable trusted browsers.
+- **Authentication** — passwords, email verification codes, TOTP, USER passkeys, revocable trusted browsers, and optional Google sign-in for self-hosted installations ([setup](docs/sso-integration.md#google-federated-login-for-user-accounts)).
 - **Administration** — account management, project grants, security controls, mandatory ADMIN MFA, and scoped privilege elevation.
 - **Single sign-on** — OpenID Connect Authorization Code flow with PKCE S256 and explicit project access grants.
 - **Audit** — structured, sanitized security events and administrative investigation.
