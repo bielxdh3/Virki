@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial } from "./google-oidc";
+import { hashDeviceToken, hashEmailAddress, hashSecurityCode, SecurityMutationError, verifyLoginEmailCode } from "./security";
 
 let federation: typeof import("./google-federation") | undefined;
 try {
@@ -377,6 +378,7 @@ test("Google identity unlink removes pending links, revokes other federated sess
   const now = new Date("2026-12-18T19:00:00.000Z");
   let linked = true;
   let pendingAttemptFilter: unknown;
+  let federatedCeremonyFilter: unknown;
   let sessionRevocationFilter: unknown;
   let auditData: unknown;
   let auditEvents = 0;
@@ -400,6 +402,9 @@ test("Google identity unlink removes pending links, revokes other federated sess
     googleOidcAttempt: {
       deleteMany: async ({ where }: { where: unknown }) => { pendingAttemptFilter = where; return { count: 3 }; }
     },
+    deviceChallenge: {
+      updateMany: async ({ where }: { where: unknown }) => { federatedCeremonyFilter = where; return { count: 2 }; }
+    },
     auditLog: { create: async ({ data }: { data: unknown }) => { auditEvents += 1; auditData = data; return { id: "audit-1" }; } }
   }, async () => {
     for (const key of envKeys) delete process.env[key];
@@ -415,6 +420,10 @@ test("Google identity unlink removes pending links, revokes other federated sess
   });
   assert.equal(linked, false);
   assert.deepEqual(pendingAttemptFilter, { userId: "user-current", intent: "LINK" });
+  assert.deepEqual(federatedCeremonyFilter, {
+    userId: "user-current", primaryAuthenticationMethod: "federated",
+    status: { in: ["PENDING", "VERIFIED"] }, consumedAt: null
+  });
   assert.deepEqual(sessionRevocationFilter, {
     userId: "user-current", id: { not: "session-current" }, authenticationMethods: { has: "federated" }, revokedAt: null,
     expiresAt: { gt: now }
@@ -482,6 +491,93 @@ test("Google identity unlink rate-limits repeated requests per account", async (
   assert.equal(accountAndSessionQueries, 10, "the sixth request must be rejected before the account/session transaction");
 });
 
+test("federated second-factor verification rejects a ceremony after its Google identity is unlinked", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = "test";
+  const now = new Date("2026-12-23T12:00:00.000Z");
+  const ceremonyId = "google-unlink-ceremony-abcdefghijkl";
+  const deviceToken = createGoogleOidcAttemptMaterial().state;
+  const userId = "google-unlink-user";
+  const email = "google-unlink@example.invalid";
+  const challenge = {
+    id: "google-unlink-challenge",
+    userId,
+    deviceIdHash: hashDeviceToken(deviceToken),
+    emailAddressHash: hashEmailAddress(email),
+    codeHash: hashSecurityCode("123456"),
+    requiresTotp: false,
+    factorChoice: "EMAIL",
+    primaryAuthenticationMethod: "federated",
+    status: "PENDING",
+    expiresAt: new Date(now.getTime() + 60_000),
+    consumedAt: null,
+    user: {
+      email,
+      emailNormalized: email,
+      role: "USER",
+      isActive: true,
+      accountStatus: "ACTIVE",
+      secondFactorMethod: "EMAIL",
+      totpFactor: null
+    }
+  };
+  const rateLimits = new Map<string, Record<string, unknown>>();
+  let identityLookups = 0;
+  let sessionsCreated = 0;
+  const transaction = {
+    $queryRaw: async (query: TemplateStringsArray) =>
+      query.join("").includes('FROM "User"') ? [{ id: userId }] : [],
+    user: { update: async () => ({}) },
+    deviceChallenge: {
+      findUnique: async () => challenge,
+      updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+        Object.assign(challenge, data);
+        return { count: 1 };
+      }
+    },
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => rateLimits.get(where.identifierHash) ?? null,
+      create: async ({ data }: { data: Record<string, unknown> & { identifierHash: string } }) => {
+        rateLimits.set(data.identifierHash, data);
+        return data;
+      },
+      update: async ({ where, data }: { where: { identifierHash: string }; data: Record<string, unknown> }) => {
+        const next = { ...rateLimits.get(where.identifierHash), ...data };
+        rateLimits.set(where.identifierHash, next);
+        return next;
+      }
+    },
+    trustedDevice: {
+      upsert: async () => ({}),
+      updateMany: async () => ({ count: 1 })
+    },
+    federatedIdentity: {
+      findUnique: async () => { identityLookups += 1; return null; }
+    },
+    session: {
+      create: async () => { sessionsCreated += 1; return { id: "unexpected-federated-session" }; }
+    },
+    auditLog: { create: async () => ({ id: "audit-login" }) }
+  };
+  prisma.$transaction = (async (operation: unknown) => {
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  try {
+    await assert.rejects(
+      verifyLoginEmailCode(ceremonyId, "123456", deviceToken, now, "USER"),
+      SecurityMutationError
+    );
+    assert.equal(identityLookups, 1, "session issuance must recheck the active Google identity");
+    assert.equal(sessionsCreated, 0, "a ceremony cannot create a session after unlink commits");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
+});
+
 function hashAttempt(kind: string, value: string): string {
   return createHash("sha256").update(`Virki Google OIDC ${kind} v1\0`, "utf8").update(value, "utf8").digest("hex");
 }
@@ -505,7 +601,14 @@ async function withGoogleUnlinkTransactions<T>(mainTransaction: Record<string, u
     }
   };
   prisma.$transaction = (async (transactionOperation: unknown) => {
-    const transaction = transactionCount++ % 2 === 0 ? rateLimitTransaction : mainTransaction;
+    const suppliedDeviceChallenge = mainTransaction.deviceChallenge;
+    const deviceChallenge = typeof suppliedDeviceChallenge === "object" && suppliedDeviceChallenge !== null
+      ? suppliedDeviceChallenge as Record<string, unknown>
+      : {};
+    const transaction = transactionCount++ % 2 === 0 ? rateLimitTransaction : {
+      ...mainTransaction,
+      deviceChallenge: { updateMany: async () => ({ count: 0 }), ...deviceChallenge }
+    };
     if (typeof transactionOperation !== "function") throw new Error("Expected callback transaction");
     return transactionOperation(transaction);
   }) as typeof originalTransaction;

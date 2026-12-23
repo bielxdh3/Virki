@@ -270,6 +270,7 @@ export async function unlinkGoogleIdentity(input: {
     );
     if (!rateLimit.allowed) throw new GoogleFederationError();
 
+    // Read statements after the User lock must see a federated session that completed while unlink waited.
     await prisma.$transaction(async (transaction) => {
       const userLock = await transaction.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "User" WHERE "id" = ${input.userId}
@@ -306,6 +307,16 @@ export async function unlinkGoogleIdentity(input: {
       });
       if (identity.count !== 1) throw new GoogleFederationError();
       const attempts = await transaction.googleOidcAttempt.deleteMany({ where: { userId: input.userId, intent: "LINK" } });
+      // Revoking the challenge row makes an in-flight Serializable verifier fail closed after unlink commits.
+      await transaction.deviceChallenge.updateMany({
+        where: {
+          userId: input.userId,
+          primaryAuthenticationMethod: "federated",
+          status: { in: ["PENDING", "VERIFIED"] },
+          consumedAt: null
+        },
+        data: { status: "REVOKED" }
+      });
       const sessions = await transaction.session.updateMany({
         where: {
           userId: input.userId,
@@ -325,7 +336,7 @@ export async function unlinkGoogleIdentity(input: {
         message: "Google sign-in identity unlinked.",
         metadata: { source: "google-account-unlink", deletedCount: attempts.count, revokedCount: sessions.count }
       });
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "ReadCommitted" });
   } catch {
     throw new GoogleFederationError();
   }
