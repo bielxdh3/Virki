@@ -37,8 +37,8 @@ test("PostgreSQL bootstrap allowlist accepts every table introduced by committed
 
 test("Google federation retains Hub-only identities and issuer expiry-only cleanup access", () => {
   const bootstrap = readFileSync(path.join(root, "infra/postgres-init/10-virki-database-roles.sh"), "utf8");
-  assert.match(bootstrap, /REVOKE UPDATE, DELETE ON TABLE public\."FederatedIdentity" FROM virki_hub/u);
-  assert.match(bootstrap, /GRANT SELECT, INSERT ON TABLE public\."FederatedIdentity" TO virki_hub/u);
+  assert.match(bootstrap, /REVOKE UPDATE ON TABLE public\."FederatedIdentity" FROM virki_hub/u);
+  assert.match(bootstrap, /GRANT SELECT, INSERT, DELETE ON TABLE public\."FederatedIdentity" TO virki_hub/u);
   for (const role of ["virki_hub", "virki_issuer"]) {
     const grantAt = bootstrap.indexOf(`EXECUTE format('GRANT DELETE ON TABLE public.%I TO ${role}'`);
     const loopAt = bootstrap.lastIndexOf("FOREACH table_name IN ARRAY ARRAY[", grantAt);
