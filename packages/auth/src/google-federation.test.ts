@@ -142,6 +142,177 @@ test("Google login lookup uses issuer plus subject only and never falls back to 
   }
 });
 
+test("verified Google self-signup creates a USER and grants only the active OIDC connection", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must be bound to an active opted-in OIDC connection");
+    return;
+  }
+
+  const now = new Date("2026-12-23T19:00:00.000Z");
+  await withGoogleSignupScenario({}, async (observed) => {
+    const userId = await resolve({
+      issuer: "https://accounts.google.com",
+      subject: "new-google-subject",
+      email: "New.Google.User@example.test",
+      emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10",
+      now
+    });
+
+    assert.equal(userId, "new-google-user");
+    assert.equal(observed.userCreates.length, 1);
+    assert.deepEqual(observed.userCreates[0], {
+      email: "new.google.user@example.test",
+      emailNormalized: "new.google.user@example.test",
+      displayName: null,
+      passwordHash: null,
+      role: "USER",
+      isActive: true,
+      accountStatus: "ACTIVE",
+      emailVerifiedAt: now,
+      secondFactorMethod: "EMAIL"
+    });
+    assert.deepEqual(observed.identityCreates, [{
+      userId: "new-google-user",
+      issuer: "https://accounts.google.com",
+      subjectHash: federation!.hashGoogleSubject("https://accounts.google.com", "new-google-subject")
+    }]);
+    assert.deepEqual(observed.grantCreates, [{ userId: "new-google-user", connectionId: "connection-project-a", grantedByUserId: null }]);
+    assert.deepEqual(observed.auditCreates.map((entry) => entry.eventType), ["ACCOUNT_CREATED", "PROJECT_ACCESS_GRANTED"]);
+    assert.doesNotMatch(JSON.stringify(observed.auditCreates), /new\.google\.user@example\.test|new-google-subject/u,
+      "the registration audit must not store the raw email or Google subject");
+  });
+});
+
+test("Google self-registration rejects unverified email and never links an existing account by email", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must require a verified email without linking an existing account by email");
+    return;
+  }
+
+  for (const scenario of [
+    { label: "unverified address", input: { email: "new@example.test", emailVerified: false }, emailAccount: null },
+    { label: "existing Virki account", input: { email: "existing@example.test", emailVerified: true }, emailAccount: { id: "existing-user" } }
+  ]) {
+    await withGoogleSignupScenario({ emailAccount: scenario.emailAccount }, async (observed) => {
+      await assert.rejects(resolve({
+        issuer: "https://accounts.google.com",
+        subject: `google-${scenario.label}`,
+        ...scenario.input,
+        returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+        trustedClientAddress: "198.51.100.10"
+      }), /Google sign-in could not be completed/u, scenario.label);
+      assert.equal(observed.userCreates.length, 0, `${scenario.label} cannot create a Virki account`);
+      assert.equal(observed.identityCreates.length, 0, `${scenario.label} cannot create a federated link`);
+      assert.equal(observed.grantCreates.length, 0, `${scenario.label} cannot receive project access`);
+    });
+  }
+});
+
+test("an existing linked USER without a grant receives this connection only, while a revoked grant stays revoked", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must grant an opted-in connection to an existing linked USER without reviving revoked access");
+    return;
+  }
+
+  const linkedIdentity = { userId: "linked-user", user: { role: "USER", isActive: true, accountStatus: "ACTIVE" } };
+  await withGoogleSignupScenario({ identity: linkedIdentity }, async (observed) => {
+    const userId = await resolve({
+      issuer: "https://accounts.google.com", subject: "linked-google-subject", emailVerified: false,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    });
+    assert.equal(userId, "linked-user");
+    assert.deepEqual(observed.grantCreates, [{ userId: "linked-user", connectionId: "connection-project-a", grantedByUserId: null }]);
+    assert.equal(observed.userCreates.length, 0);
+    assert.deepEqual(observed.auditCreates.map((entry) => entry.eventType), ["PROJECT_ACCESS_GRANTED"]);
+  });
+
+  await withGoogleSignupScenario({ identity: linkedIdentity, existingGrant: { revokedAt: new Date("2026-12-22T12:00:00.000Z") } }, async (observed) => {
+    await assert.rejects(resolve({
+      issuer: "https://accounts.google.com", subject: "linked-google-subject", email: "linked@example.test", emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    }), /Google sign-in could not be completed/u);
+    assert.equal(observed.grantCreates.length, 0);
+    assert.equal(observed.grantUpdates, 0, "self-signup must never clear a grant revocation");
+    assert.equal(observed.auditCreates.length, 0);
+  });
+});
+
+test("suspended linked accounts cannot be revived through an opted-in connection", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must fail closed for suspended linked accounts");
+    return;
+  }
+
+  await withGoogleSignupScenario({
+    identity: { userId: "suspended-user", user: { role: "USER", isActive: false, accountStatus: "INACTIVE" } },
+    accountActive: false
+  }, async (observed) => {
+    await assert.rejects(resolve({
+      issuer: "https://accounts.google.com", subject: "suspended-google-subject", email: "suspended@example.test", emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    }), /Google sign-in could not be completed/u);
+    assert.equal(observed.userCreates.length, 0);
+    assert.equal(observed.grantCreates.length, 0);
+  });
+});
+
+test("a disabled or mismatched OIDC signup context keeps the current linked-login behavior", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must require a matching opted-in OIDC interaction");
+    return;
+  }
+
+  const linkedIdentity = { userId: "linked-user", user: { role: "USER", isActive: true, accountStatus: "ACTIVE" } };
+  await withGoogleSignupScenario({ connectionAllowed: false, identity: linkedIdentity }, async (observed) => {
+    assert.equal(await resolve({
+      issuer: "https://accounts.google.com", subject: "linked-google-subject", email: "linked@example.test", emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    }), "linked-user");
+    assert.equal(observed.grantCreates.length, 0);
+  });
+
+  await withGoogleSignupScenario({ interactionExists: false }, async (observed) => {
+    assert.equal(await resolve({
+      issuer: "https://accounts.google.com", subject: "unlinked-google-subject", email: "new@example.test", emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    }), null);
+    assert.equal(observed.userCreates.length, 0, "a caller cannot self-register against a forged or expired interaction");
+  });
+});
+
+test("Google self-registration is rate-limited before account, identity, grant, or audit writes", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must have a separate bounded source rate limit");
+    return;
+  }
+
+  await withGoogleSignupScenario({ rateLimitAttempts: 5 }, async (observed) => {
+    await assert.rejects(resolve({
+      issuer: "https://accounts.google.com", subject: "rate-limited-google-subject", email: "rate-limited@example.test", emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+    trustedClientAddress: "198.51.100.10",
+    now: new Date("2026-12-23T19:00:00.000Z")
+    }), /Google sign-in could not be completed/u);
+    assert.equal(observed.userCreates.length, 0);
+    assert.equal(observed.identityCreates.length, 0);
+    assert.equal(observed.grantCreates.length, 0);
+    assert.equal(observed.auditCreates.length, 0);
+  });
+});
+
 test("Google identity linking rejects a session owned by another account", async () => {
   const complete = federation?.completeGoogleIdentityLink;
   if (!complete) {
@@ -616,5 +787,118 @@ async function withGoogleUnlinkTransactions<T>(mainTransaction: Record<string, u
     return await operation();
   } finally {
     prisma.$transaction = originalTransaction;
+  }
+}
+
+type GoogleSignupScenario = {
+  interactionExists?: boolean;
+  connectionAllowed?: boolean;
+  identity?: { userId: string; user: { role: string; isActive: boolean; accountStatus: string } } | null;
+  accountActive?: boolean;
+  emailAccount?: { id: string } | null;
+  existingGrant?: { revokedAt: Date | null } | null;
+  rateLimitAttempts?: number;
+};
+
+type GoogleSignupObserved = {
+  userCreates: Array<Record<string, unknown>>;
+  identityCreates: Array<Record<string, unknown>>;
+  grantCreates: Array<Record<string, unknown>>;
+  grantUpdates: number;
+  auditCreates: Array<Record<string, unknown>>;
+  interactionLookups: unknown[];
+};
+
+async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, operation: (observed: GoogleSignupObserved) => Promise<T>): Promise<T> {
+  const originalTransaction = prisma.$transaction;
+  const originalIdentityFind = prisma.federatedIdentity.findUnique;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const now = new Date("2026-12-23T19:00:00.000Z");
+  const identity = scenario.identity ?? null;
+  const observed: GoogleSignupObserved = {
+    userCreates: [],
+    identityCreates: [],
+    grantCreates: [],
+    grantUpdates: 0,
+    auditCreates: [],
+    interactionLookups: []
+  };
+  const transaction = {
+    $queryRaw: async (parts: TemplateStringsArray) => {
+      const query = parts.join("");
+      if (query.includes('FROM "ProjectConnection"')) {
+        return scenario.connectionAllowed === false ? [] : [{ id: "connection-project-a" }];
+      }
+      if (query.includes('FROM "User"')) {
+        return scenario.accountActive === false ? [] : [{ id: identity?.userId ?? "new-google-user" }];
+      }
+      return [];
+    },
+    oidcArtifact: {
+      findFirst: async (input: unknown) => {
+        observed.interactionLookups.push(input);
+        return scenario.interactionExists === false ? null : { id: "active-oidc-interaction" };
+      }
+    },
+    projectConnection: {
+      findUnique: async () => scenario.connectionAllowed === false
+        ? null
+        : { id: "connection-project-a", clientId: "client-project-a", enabled: true, allowGoogleSignup: true }
+    },
+    federatedIdentity: {
+      findUnique: async () => identity,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.identityCreates.push(data);
+        return data;
+      }
+    },
+    user: {
+      findFirst: async () => scenario.emailAccount ?? null,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.userCreates.push(data);
+        return { id: "new-google-user" };
+      }
+    },
+    userProjectGrant: {
+      findUnique: async () => scenario.existingGrant ?? null,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.grantCreates.push(data);
+        return data;
+      },
+      update: async () => {
+        observed.grantUpdates += 1;
+        return {};
+      }
+    },
+    loginRateLimit: {
+      findUnique: async () => scenario.rateLimitAttempts === undefined ? null : {
+        attempts: scenario.rateLimitAttempts,
+        windowStartedAt: now,
+        blockedUntil: new Date(now.getTime() + 60_000)
+      },
+      create: async ({ data }: { data: Record<string, unknown> }) => data,
+      update: async ({ data }: { data: Record<string, unknown> }) => data
+    },
+    auditLog: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.auditCreates.push(data);
+        return { id: `google-signup-audit-${observed.auditCreates.length}` };
+      }
+    }
+  };
+
+  process.env.NODE_ENV = "test";
+  prisma.federatedIdentity.findUnique = (async () => identity) as unknown as typeof originalIdentityFind;
+  prisma.$transaction = (async (operation: unknown) => {
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  try {
+    return await operation(observed);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.federatedIdentity.findUnique = originalIdentityFind;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
   }
 }

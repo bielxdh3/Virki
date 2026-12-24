@@ -49,6 +49,7 @@ test("connection configuration revision binds each editable field and the connec
     origin: "https://project.example.invalid",
     launchUrl: "https://project.example.invalid/start",
     redirectUris: ["https://project.example.invalid/auth/callback"],
+    allowGoogleSignup: false,
   };
   const revision = projectConnectionConfigurationRevision(connection);
   assert.equal(projectConnectionConfigurationRevision({ ...connection }), revision);
@@ -60,6 +61,7 @@ test("connection configuration revision binds each editable field and the connec
     { origin: "https://other.example.invalid" },
     { launchUrl: null },
     { redirectUris: ["https://project.example.invalid/changed"] },
+    { allowGoogleSignup: true },
   ]) {
     assert.notEqual(projectConnectionConfigurationRevision({ ...connection, ...change }), revision);
   }
@@ -77,8 +79,22 @@ test("connection input accepts canonical origins and exact HTTPS redirect URIs",
     slug: "project-alpha",
     origin: "https://project.example.invalid",
     launchUrl: null,
-    redirectUris: ["https://project.example.invalid/auth/callback"]
+    redirectUris: ["https://project.example.invalid/auth/callback"],
+    allowGoogleSignup: false
   });
+});
+
+test("Google self-signup stays off by default and changes only when the connection setting is enabled", () => {
+  const input = {
+    name: "Project Alpha",
+    slug: "project-alpha",
+    origin: "https://project.example.invalid",
+    launchUrl: "",
+    redirectUris: "https://project.example.invalid/auth/callback"
+  };
+
+  assert.equal(validateProjectConnectionInput(input).allowGoogleSignup, false);
+  assert.equal(validateProjectConnectionInput({ ...input, allowGoogleSignup: true }).allowGoogleSignup, true);
 });
 
 test("connection launch URL remains on its canonical HTTPS origin", () => {
@@ -117,6 +133,7 @@ test("connection creation and edit forms match the server slug contract", () => 
     origin: "https://project.example.invalid",
     launchUrl: null,
     redirectUris: ["https://project.example.invalid/callback"],
+    allowGoogleSignup: false,
     configurationRevision: "revision-1",
   };
   const forms = [
@@ -159,6 +176,38 @@ test("connection creation and edit forms match the server slug contract", () => 
   assert.match(forms[1], new RegExp(`value="${longSlug}"`, "u"), "editing retains the existing long slug in the form");
 });
 
+test("Google self-signup controls are unchecked by default, reflect the saved state, and explain their scope in Portuguese and English", () => {
+  const createHtml = renderForm(React.createElement(ConnectionForm, { csrf: "test-csrf" }));
+  const disabledEditHtml = renderForm(React.createElement(ConnectionEditForm, {
+    csrf: "test-csrf",
+    csrfFieldName: "csrfToken",
+    connection: {
+      id: "connection-disabled", name: "Alpha", slug: "alpha", origin: "https://project.example.invalid",
+      launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], allowGoogleSignup: false,
+      configurationRevision: "revision-disabled"
+    },
+  }));
+  const enabledEditHtml = renderForm(React.createElement(ConnectionEditForm, {
+    csrf: "test-csrf",
+    csrfFieldName: "csrfToken",
+    connection: {
+      id: "connection-enabled", name: "Beta", slug: "beta", origin: "https://project.example.invalid",
+      launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], allowGoogleSignup: true,
+      configurationRevision: "revision-enabled"
+    },
+  }));
+
+  for (const html of [createHtml, disabledEditHtml, enabledEditHtml]) {
+    assert.match(html, /lang="pt-BR"/u);
+    assert.match(html, /lang="en"/u);
+    assert.match(html, /Contas existentes não são vinculadas só pelo e-mail/u);
+    assert.match(html, /never linked by email alone/u);
+  }
+  assert.doesNotMatch(namedInput(createHtml, "allowGoogleSignup"), /\bchecked/u, "new connections must start with self-signup disabled");
+  assert.doesNotMatch(namedInput(disabledEditHtml, "allowGoogleSignup"), /\bchecked/u, "a disabled saved setting must stay unchecked");
+  assert.match(namedInput(enabledEditHtml, "allowGoogleSignup"), /\bchecked/u, "an enabled saved setting must be visible to the administrator");
+});
+
 test("new connection names reject C0, DEL, and C1 control characters before trimming", () => {
   const input = { name: "Alpha", slug: "alpha", origin: "https://project.example.invalid", redirectUris: "https://project.example.invalid/callback" };
   for (const name of ["Alpha\tProject", "Alpha\nProject", "Alpha\n", "Alpha\u007fProject", "Alpha\u0085Project", "Alpha\u009fProject"]) {
@@ -180,12 +229,12 @@ test("new-name fields reject control characters while unchanged legacy edit name
   const cleanEditHtml = renderForm(React.createElement(ConnectionEditForm, {
     csrf: "test-csrf",
     csrfFieldName: "csrfToken",
-    connection: { id: "connection-clean", name: "Alpha", slug: "alpha", origin: "https://project.example.invalid", launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], configurationRevision: "revision-clean" },
+    connection: { id: "connection-clean", name: "Alpha", slug: "alpha", origin: "https://project.example.invalid", launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], allowGoogleSignup: false, configurationRevision: "revision-clean" },
   }));
   const legacyEditHtml = renderForm(React.createElement(ConnectionEditForm, {
     csrf: "test-csrf",
     csrfFieldName: "csrfToken",
-    connection: { id: "connection-legacy", name: "Legacy\nProject", slug: "legacy-project", origin: "https://project.example.invalid", launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], configurationRevision: "revision-legacy" },
+    connection: { id: "connection-legacy", name: "Legacy\nProject", slug: "legacy-project", origin: "https://project.example.invalid", launchUrl: null, redirectUris: ["https://project.example.invalid/callback"], allowGoogleSignup: false, configurationRevision: "revision-legacy" },
   }));
 
   for (const html of [createHtml, cleanEditHtml]) {

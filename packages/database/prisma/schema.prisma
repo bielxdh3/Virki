@@ -232,6 +232,7 @@ model ProjectConnection {
   origin               String
   launchUrl            String?
   enabled              Boolean            @default(true)
+  allowGoogleSignup    Boolean            @default(false)
   clientId             String             @unique
   clientSecretCiphertext String
   redirectUris         Json

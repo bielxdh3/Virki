@@ -603,6 +603,8 @@ test("actual issuer preserves the Google hint and interaction return through a T
   const interactionReturnTo = new URL(returnTo, origin);
   assert.match(interactionReturnTo.pathname, /^\/interaction\/[A-Za-z0-9_-]{8,160}$/u);
   assert.ok(interactionReturnTo.searchParams.get("virki_auth_request"), "the authenticated interaction marker must survive the login redirect");
+  assert.equal(interactionReturnTo.searchParams.get("oidc_client_id"), fixture.clientId,
+    "Google self-registration must be bound to the exact registered project client");
 
   const unsupportedHint = await browser().follow(authorization(fixture.clientId, { idp_hint: "microsoft" }));
   assert.equal(unsupportedHint.pathname, "/login");

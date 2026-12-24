@@ -15,6 +15,20 @@ test("project authorization requires an active account, client, and grant", () =
   assert.equal(requiresProjectAccessInteraction("account", undefined, true), false);
 });
 
+test("Google signup return context preserves the exact interaction and registered client", async () => {
+  const policy = await import("./authorization-policy") as unknown as {
+    createOidcInteractionReturnTo?: (uid: string, marker: string | undefined, clientId: string) => string;
+  };
+  assert.equal(typeof policy.createOidcInteractionReturnTo, "function",
+    "the issuer must bind the OIDC client to the portal's Google return path");
+  const returnTo = policy.createOidcInteractionReturnTo!("interaction-123456", "signed-marker", "client-project-a");
+  const url = new URL(returnTo, "https://portal.example.test");
+  assert.equal(url.origin, "https://portal.example.test");
+  assert.equal(url.pathname, "/interaction/interaction-123456");
+  assert.equal(url.searchParams.get("virki_auth_request"), "signed-marker");
+  assert.equal(url.searchParams.get("oidc_client_id"), "client-project-a");
+});
+
 test("OIDC authorizes only current active USER grants on enabled connections", () => {
   assert.equal(isCurrentActiveUserProjectGrant(activeUserGrant), true);
   assert.equal(requiresProjectAccessInteraction("user", "client", isCurrentActiveUserProjectGrant(activeUserGrant)), false);

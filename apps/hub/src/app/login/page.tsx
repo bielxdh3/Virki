@@ -48,7 +48,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
             <PasswordField id="login-password" name="password" autoComplete="current-password" maxLength={256} required />
           </div>
           {params?.error && params.error !== "google-login" && params.error !== "google-unavailable" ? <p className="form-error" role="alert">E-mail ou senha inválidos.</p> : null}
-          {params?.error === "google-login" ? <p className="form-error" role="alert">Não foi possível entrar com Google. Verifique se a conta está vinculada e tente novamente.</p> : null}
+          {params?.error === "google-login" ? <p className="form-error" role="alert"><span lang="pt-BR">Não foi possível entrar com Google. Se já tem uma conta Virki, entre com ela e vincule o Google em Segurança. Novas contas só são aceitas em projetos com cadastro Google ativado.</span> <span lang="en">Google sign-in could not be completed. If you already have a Virki account, sign in and link Google under Security. New accounts are accepted only by projects with Google signup enabled.</span></p> : null}
           {params?.error === "google-unavailable" ? <p className="form-error" role="alert">O login com Google está indisponível. Você ainda pode entrar com e-mail e senha, seguindo as verificações de segurança da sua conta.</p> : null}
           <button className="button-primary" type="submit">Entrar</button>
         </form>

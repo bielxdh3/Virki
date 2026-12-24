@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useSensitiveFormAction } from "../../../lib/use-sensitive-form-action";
 import { createProjectConnectionAction, type ConnectionActionState } from "../actions";
 
@@ -9,6 +9,7 @@ const initialState: ConnectionActionState = { status: "idle" };
 
 export function ConnectionForm({ csrf }: { csrf: string }) {
   const [state, action, pending] = useSensitiveFormAction(createProjectConnectionAction, initialState);
+  const googleSignupHelpId = useId();
   const [copied, setCopied] = useState(false);
   useEffect(() => { setCopied(false); }, [state.secret]);
   return <form action={action} className="form-stack">
@@ -20,6 +21,8 @@ export function ConnectionForm({ csrf }: { csrf: string }) {
     <label>URL de entrada (opcional)<input name="launchUrl" type="url" placeholder="https://project.example.invalid/login" /></label>
     <label>Redirect URIs exatas<textarea name="redirectUris" required placeholder="https://project.example.invalid/oidc/callback" /></label>
     <p className="muted">A URL de entrada precisa ficar na origem cadastrada. As Redirect URIs usam uma URI exata por linha; apenas HTTPS, sem curingas.</p>
+    <label><input type="checkbox" name="allowGoogleSignup" value="true" aria-describedby={googleSignupHelpId} /> <span lang="pt-BR">Permitir que usuários criem uma conta com Google para este projeto</span> / <span lang="en">Let users create a Virki account with Google for this project</span></label>
+    <p id={googleSignupHelpId} className="muted"><span lang="pt-BR">Desligado por padrão. Ao ativar, exige e-mail Google verificado e concede acesso apenas a esta conexão. Contas existentes não são vinculadas só pelo e-mail; contas suspensas e acessos revogados não são reativados.</span> <span lang="en">Off by default. When enabled, it requires a verified Google email and grants access only to this connection. Existing accounts are never linked by email alone; suspended accounts and revoked access are not reactivated.</span></p>
     {state.status === "error" && <p className="form-error" role="alert">A conexão não foi criada. Revise os campos e a elevação de segurança.</p>}
     {state.secret && <section className="surface form-success" aria-live="polite" data-sensitive-one-time-value="true"><h2>Credenciais exibidas uma vez</h2><p>Guarde-as no cofre de segredos do projeto agora. Esta tela não as recupera depois.</p><p><strong>Client ID</strong><br /><code>{state.clientId}</code></p><p><strong>Client secret</strong><br /><code>{state.secret}</code></p><button type="button" onClick={async () => { await navigator.clipboard.writeText(`${state.clientId}\n${state.secret}`); setCopied(true); }}>{copied ? "Copiado" : "Copiar credenciais"}</button></section>}
     <button className="button-primary" type="submit" disabled={pending}>{pending ? "Criando…" : "Registrar conexão"}</button>

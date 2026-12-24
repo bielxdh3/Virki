@@ -11,7 +11,7 @@ import {
 import {
   completeGoogleIdentityLink,
   consumeGoogleOidcAttempt,
-  findGoogleFederatedLoginUserId
+  resolveGoogleFederatedLoginUserId
 } from "@virki/auth/google-federation";
 import {
   createAuditRequestMetadata,
@@ -78,7 +78,15 @@ export async function GET(request: Request) {
       return clearAttemptCookie(noStoreRedirect(redirectUrl), attemptCookieName);
     }
 
-    const userId = await findGoogleFederatedLoginUserId(identity.issuer, identity.subject);
+    const userId = await resolveGoogleFederatedLoginUserId({
+      issuer: identity.issuer,
+      subject: identity.subject,
+      email: identity.email,
+      emailVerified: identity.emailVerified,
+      returnTo: attempt.returnTo,
+      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim(),
+      now: new Date()
+    });
     if (!userId) throw new Error("identity-not-linked");
     const ceremony = await startLoginCeremony(
       userId,

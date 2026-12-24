@@ -33,6 +33,7 @@ export type ConnectionEditDraft = {
   origin: string;
   launchUrl: string;
   redirectUris: string;
+  allowGoogleSignup: boolean;
   expectedRevision: string;
 };
 
@@ -48,6 +49,7 @@ export type ConnectionEditActionState =
         origin: string;
         launchUrl: string | null;
         redirectUris: string[];
+        allowGoogleSignup: boolean;
         configurationRevision: string;
       };
     };
@@ -169,7 +171,8 @@ export async function createProjectConnectionAction(_state: ConnectionActionStat
       slug: readFormString(formData, "slug"),
       origin: readFormString(formData, "origin"),
       launchUrl,
-      redirectUris: readFormString(formData, "redirectUris")
+      redirectUris: readFormString(formData, "redirectUris"),
+      allowGoogleSignup: formData.get("allowGoogleSignup") === "true"
     });
     const clientId = `biel_${randomBytes(18).toString("base64url")}`;
     const secret = randomBytes(48).toString("base64url");
@@ -186,7 +189,7 @@ export async function createProjectConnectionAction(_state: ConnectionActionStat
         },
         select: { id: true }
       });
-      await writeAuditLogInTransaction(transaction, { eventType: "PROJECT_CONNECTION_CREATED", result: "SUCCESS", actorUserId: actor.user.id, actorRole: "ADMIN", sessionRef: hashAuditSessionReference(actor.id), resource: "project.connection", message: "External OIDC connection created.", metadata: { connectionRef: hashOidcIdentifier(created.id), clientRef: hashOidcIdentifier(clientId) } });
+      await writeAuditLogInTransaction(transaction, { eventType: "PROJECT_CONNECTION_CREATED", result: "SUCCESS", actorUserId: actor.user.id, actorRole: "ADMIN", sessionRef: hashAuditSessionReference(actor.id), resource: "project.connection", message: "External OIDC connection created.", metadata: { connectionRef: hashOidcIdentifier(created.id), clientRef: hashOidcIdentifier(clientId), allowGoogleSignup: connection.allowGoogleSignup } });
       await assertSecurityElevationCurrentAfterWrite(transaction, actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE");
     }, { isolationLevel: "Serializable" });
     revalidatePath("/admin/connections");
@@ -208,6 +211,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
     origin: readFormRawString(formData, "origin"),
     launchUrl: readActionDraftString(formData, "launchUrl"),
     redirectUris: readFormRawString(formData, "redirectUris"),
+    allowGoogleSignup: formData.get("allowGoogleSignup") === "true",
     expectedRevision: readFormRawString(formData, "expectedRevision")
   };
   let actor: Awaited<ReturnType<typeof requireAdminMutation>>;
@@ -227,7 +231,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
       await requireSecurityElevationInTransaction(transaction, actor.user.id, actor.id, "PROJECT_CONNECTION_MANAGE", now);
       const existing = await transaction.projectConnection.findUnique({
         where: { id: connectionId },
-        select: { id: true, clientId: true, name: true, slug: true, origin: true, launchUrl: true, redirectUris: true }
+        select: { id: true, clientId: true, name: true, slug: true, origin: true, launchUrl: true, redirectUris: true, allowGoogleSignup: true }
       });
       if (!existing) throw new Error("Connection was not found.");
       const latestRedirectUris = (Array.isArray(existing.redirectUris) ? existing.redirectUris : []).filter((uri): uri is string => typeof uri === "string");
@@ -243,10 +247,12 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
         slug: draft.slug,
         origin: draft.origin,
         launchUrl,
-        redirectUris: draft.redirectUris
+        redirectUris: draft.redirectUris,
+        allowGoogleSignup: draft.allowGoogleSignup
       }, { existingName: existing.name, preserveExistingName: !cleanLegacyName });
       const redirectUrisChanged = JSON.stringify(existing.redirectUris) !== JSON.stringify(connection.redirectUris);
       const originChanged = existing.origin !== connection.origin;
+      const allowGoogleSignupChanged = existing.allowGoogleSignup !== connection.allowGoogleSignup;
       const oidcSettingsChanged = originChanged || redirectUrisChanged;
       await transaction.projectConnection.update({ where: { id: connectionId }, data: connection });
       if (oidcSettingsChanged) {
@@ -264,6 +270,8 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
           connectionRef: hashOidcIdentifier(existing.id),
           originChanged,
           redirectUrisChanged,
+          allowGoogleSignupChanged,
+          allowGoogleSignup: connection.allowGoogleSignup,
           launchUrlConfigured: Boolean(connection.launchUrl)
         }
       });
@@ -272,6 +280,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
         saved: true as const,
         name: connection.name,
         slug: connection.slug,
+        allowGoogleSignup: connection.allowGoogleSignup,
         configurationRevision: projectConnectionConfigurationRevision({ id: existing.id, ...connection })
       };
     }, { isolationLevel: "Serializable" });
@@ -285,6 +294,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
           origin: result.latest.origin,
           launchUrl: result.latest.launchUrl,
           redirectUris: result.latest.redirectUris,
+          allowGoogleSignup: result.latest.allowGoogleSignup,
           configurationRevision: result.latest.configurationRevision
         }
       };
@@ -297,6 +307,7 @@ export async function updateProjectConnectionAction(_state: ConnectionEditAction
         ...draft,
         name: result.name,
         slug: result.slug,
+        allowGoogleSignup: result.allowGoogleSignup,
         expectedRevision: result.configurationRevision
       }
     };

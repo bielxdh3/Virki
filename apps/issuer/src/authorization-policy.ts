@@ -93,6 +93,16 @@ export function isOidcInteractionPathBound(routeUid: string, activeInteractionUi
   return routeUid === activeInteractionUid;
 }
 
+export function createOidcInteractionReturnTo(uid: string, marker: string | undefined, clientId: string): string {
+  if (!/^[A-Za-z0-9_-]{8,160}$/u.test(uid) || !/^[\x21-\x7e]{1,256}$/u.test(clientId)) {
+    throw new Error("Invalid OIDC interaction return context.");
+  }
+  const returnTo = new URL(`/interaction/${uid}`, "https://portal.invalid");
+  if (marker) returnTo.searchParams.set("virki_auth_request", marker);
+  returnTo.searchParams.set("oidc_client_id", clientId);
+  return `${returnTo.pathname}${returnTo.search}`;
+}
+
 export function isOidcGrantBoundToInteraction(
   grant: { accountId?: string; clientId?: string } | null | undefined,
   accountId: string,
