@@ -7,7 +7,7 @@ const AUTH_REQUEST_MARKER_TTL_MS = 15 * 60 * 1_000;
 export const OIDC_SUPPORTED_ACR_VALUES = [PASSWORD_ACR, MULTI_FACTOR_ACR] as const;
 export const OIDC_PROVIDER_CLAIMS = {
   amr: null,
-  openid: ["sub"],
+  openid: ["sub", "virki_idp"],
   profile: ["name"],
   email: ["email", "email_verified"]
 };
@@ -62,6 +62,10 @@ export function requiresProjectAccessInteraction(
 
 export function isOidcAccountEligible(account: { role: string; isActive: boolean; accountStatus: string } | null | undefined): boolean {
   return Boolean(account && account.role === "USER" && account.isActive && account.accountStatus === "ACTIVE");
+}
+
+export function getVirkiIdpClaim(use: string, authenticationMethods: readonly string[]): { virki_idp?: "google" } {
+  return use === "id_token" && authenticationMethods.includes("google") ? { virki_idp: "google" } : {};
 }
 
 export type ProjectGrantAuthorizationState = {

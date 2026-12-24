@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { connect as connectTcp, createServer } from "node:net";
 import { after, before, test } from "node:test";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { createRateLimitIdentifierHash } from "../../../packages/auth/src/rate-limit-config";
 import { createSession, getSessionByToken, SESSION_COOKIE_NAME } from "@virki/auth";
 import { grantProjectAccess, revokeProjectAccess } from "@virki/auth/administration";
@@ -621,10 +622,50 @@ test("actual issuer preserves the Google hint and interaction return through a T
   const token = await exchange(fixture.clientId, code);
   assert.equal(token.status, 200);
   assert.ok(token.body.id_token);
-  const claims = JSON.parse(Buffer.from(token.body.id_token.split(".")[1], "base64url").toString("utf8")) as { acr?: string; amr?: string[]; nonce?: string };
+  const claims = JSON.parse(Buffer.from(token.body.id_token.split(".")[1], "base64url").toString("utf8")) as { acr?: string; amr?: string[]; nonce?: string; virki_idp?: string };
   assert.equal(claims.nonce, nonce);
   assert.equal(claims.acr, "urn:virki:loa:2");
   assert.ok(claims.amr?.includes("mfa"));
+  assert.equal(claims.virki_idp, undefined, "idp_hint cannot label a password-authenticated central session as Google");
+});
+
+test("actual issuer signs virki_idp only for Google-authenticated sessions and keeps it out of UserInfo", integrationOptions, async () => {
+  const fixture = await seed();
+  const metadataResponse = await fetch(`${origin}/.well-known/openid-configuration`);
+  assert.equal(metadataResponse.status, 200);
+  const metadata = await metadataResponse.json() as { issuer: string; jwks_uri: string };
+  const jwksResponse = await fetch(metadata.jwks_uri);
+  assert.equal(jwksResponse.status, 200);
+  const keySet = createLocalJWKSet(await jwksResponse.json() as Parameters<typeof createLocalJWKSet>[0]);
+  const cases = [
+    { label: "Google-authenticated session", methods: ["federated", "google", "otp", "mfa"], idpHint: undefined, expected: "google" },
+    { label: "password session with a Google hint", methods: ["pwd"], idpHint: "google", expected: undefined },
+    { label: "federated session without Google provenance", methods: ["federated", "otp", "mfa"], idpHint: undefined, expected: undefined }
+  ];
+
+  for (const scenario of cases) {
+    const session = await createSession(fixture.userId);
+    const centralSession = await getSessionByToken(session.token);
+    assert.ok(centralSession);
+    await prisma.session.update({ where: { id: centralSession.id }, data: { authenticationMethods: scenario.methods } });
+    const client = browser();
+    client.setSession(session.token);
+    const callback = await client.follow(authorization(fixture.clientId, scenario.idpHint ? { idp_hint: scenario.idpHint } : {}));
+    const code = callback.searchParams.get("code");
+    assert.ok(code, `${scenario.label} completes its registered project authorization`);
+
+    const token = await exchange(fixture.clientId, code);
+    assert.equal(token.status, 200);
+    assert.ok(token.body.id_token);
+    const { payload } = await jwtVerify(token.body.id_token, keySet, { issuer: metadata.issuer, audience: fixture.clientId });
+    assert.equal(payload.virki_idp, scenario.expected, scenario.label);
+
+    assert.ok(token.body.access_token);
+    const userInfoResponse = await fetch(`${origin}/me`, { headers: { authorization: `Bearer ${token.body.access_token}` } });
+    assert.equal(userInfoResponse.status, 200);
+    const userInfo = await userInfoResponse.json() as { virki_idp?: string };
+    assert.equal(userInfo.virki_idp, undefined, "the provider marker is confined to the signed ID token");
+  }
 });
 
 test("actual issuer rejects missing or duplicated state and nonce before creating an Interaction", integrationOptions, async () => {

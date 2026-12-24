@@ -84,8 +84,7 @@ export async function GET(request: Request) {
       email: identity.email,
       emailVerified: identity.emailVerified,
       returnTo: attempt.returnTo,
-      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim(),
-      now: new Date()
+      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim()
     });
     if (!userId) throw new Error("identity-not-linked");
     const ceremony = await startLoginCeremony(

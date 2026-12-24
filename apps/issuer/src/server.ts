@@ -14,7 +14,7 @@ import { readIssuer, readSigningJwks } from "./issuer-config";
 import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthPrevalidationRateLimits, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { createPairwiseIdentifier, reencryptPairwiseSubjectMappings, type PairwiseSubjectDatabase } from "./pairwise-subject";
-import { createOidcAuthRequestMarker, createOidcInteractionReturnTo, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
+import { createOidcAuthRequestMarker, createOidcInteractionReturnTo, getOidcAuthenticationContext, getVirkiIdpClaim, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
 const issuer = readIssuer(process.env);
 const signingJwks = readSigningJwks(process.env.VIRKI_OIDC_SIGNING_JWKS);
@@ -137,16 +137,17 @@ const provider = new Provider(issuer, {
       return `/interaction/${interaction.uid}?virki_auth_request=${encodeURIComponent(marker)}`;
     }
   },
-  findAccount: async (_context, id): Promise<Account | undefined> => {
+  findAccount: async (context, id): Promise<Account | undefined> => {
     const user = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true, displayName: true, emailVerifiedAt: true, role: true, isActive: true, accountStatus: true } });
     if (!user || !isOidcAccountEligible(user)) return undefined;
     return {
       accountId: user.id,
-      async claims() {
+      async claims(use) {
         return {
           sub: user.id,
           email: user.email,
           email_verified: Boolean(user.emailVerifiedAt),
+          ...getVirkiIdpClaim(use, context.oidc.authorizationCode?.amr ?? []),
           ...(user.displayName ? { name: user.displayName } : {})
         };
       }

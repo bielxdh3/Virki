@@ -29,6 +29,24 @@ test("Google signup return context preserves the exact interaction and registere
   assert.equal(url.searchParams.get("oidc_client_id"), "client-project-a");
 });
 
+test("virki_idp is limited to signed ID tokens from a Google-authenticated session", async () => {
+  const policy = await import("./authorization-policy") as unknown as {
+    getVirkiIdpClaim?: (use: string, authenticationMethods: readonly string[]) => Record<string, string>;
+  };
+  assert.equal(typeof policy.getVirkiIdpClaim, "function",
+    "the issuer must derive provider identity from persisted session methods");
+
+  const cases = [
+    { label: "Google-authenticated ID token", use: "id_token", methods: ["federated", "google", "otp", "mfa"], expected: { virki_idp: "google" } },
+    { label: "password session with a Google idp_hint", use: "id_token", methods: ["pwd"], expected: {} },
+    { label: "federated session without Google provenance", use: "id_token", methods: ["federated"], expected: {} },
+    { label: "Google-authenticated UserInfo", use: "userinfo", methods: ["federated", "google", "otp", "mfa"], expected: {} }
+  ];
+  for (const scenario of cases) {
+    assert.deepEqual(policy.getVirkiIdpClaim!(scenario.use, scenario.methods), scenario.expected, scenario.label);
+  }
+});
+
 test("OIDC authorizes only current active USER grants on enabled connections", () => {
   assert.equal(isCurrentActiveUserProjectGrant(activeUserGrant), true);
   assert.equal(requiresProjectAccessInteraction("user", "client", isCurrentActiveUserProjectGrant(activeUserGrant)), false);

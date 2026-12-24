@@ -297,6 +297,55 @@ test("a failed account transaction does not refund a persisted Google signup att
   });
 });
 
+test("expired Google signup interactions are rejected before writes after reservation and on retry", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google self-registration must recheck interaction expiry at each write attempt");
+    return;
+  }
+
+  const beforeExpiry = new Date("2026-12-23T19:00:00.000Z");
+  const expiresAt = new Date(beforeExpiry.getTime() + 1_000);
+  const afterExpiry = new Date(expiresAt.getTime() + 1);
+  const scenarios = [
+    {
+      label: "between quota reservation and the first write",
+      clockValues: [beforeExpiry, beforeExpiry, afterExpiry]
+    },
+    {
+      label: "before a serializable retry",
+      clockValues: [beforeExpiry, beforeExpiry, beforeExpiry, afterExpiry],
+      conflictFirstWriteTransaction: true
+    }
+  ];
+
+  for (const scenario of scenarios) {
+    let clockIndex = 0;
+    await withGoogleSignupScenario({
+      interactionExpiresAt: expiresAt,
+      conflictFirstWriteTransaction: scenario.conflictFirstWriteTransaction
+    }, async (observed) => {
+      const userId = await resolve({
+        issuer: "https://accounts.google.com",
+        subject: `expired-interaction-${scenario.label.replace(/ /gu, "-")}`,
+        email: "expired-interaction@example.test",
+        emailVerified: true,
+        returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+        trustedClientAddress: "198.51.100.10",
+        now: beforeExpiry,
+        clock: () => scenario.clockValues[Math.min(clockIndex++, scenario.clockValues.length - 1)]
+      });
+
+      assert.equal(userId, null, scenario.label);
+      assert.equal(observed.rateLimitAttempts, 1, "the already committed quota reservation is retained");
+      assert.equal(observed.userCreates.length, 0, "an expired interaction cannot create a USER");
+      assert.equal(observed.identityCreates.length, 0, "an expired interaction cannot create a Google identity link");
+      assert.equal(observed.grantCreates.length, 0, "an expired interaction cannot grant project access");
+      assert.equal(observed.auditCreates.length, 0, "an expired interaction cannot record account or access success");
+    });
+  }
+});
+
 test("an existing Google-linked user with an active grant does not spend signup attempts", async () => {
   const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
   if (!resolve) {
@@ -951,7 +1000,9 @@ async function withGoogleUnlinkTransactions<T>(mainTransaction: Record<string, u
 
 type GoogleSignupScenario = {
   interactionExists?: boolean;
+  interactionExpiresAt?: Date;
   connectionAllowed?: boolean;
+  conflictFirstWriteTransaction?: boolean;
   identity?: { userId: string; user: { role: string; isActive: boolean; accountStatus: string } } | null;
   accountActive?: boolean;
   emailAccount?: { id: string } | null;
@@ -976,6 +1027,7 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
   const originalIdentityFind = prisma.federatedIdentity.findUnique;
   const originalNodeEnv = process.env.NODE_ENV;
   const now = new Date("2026-12-23T19:00:00.000Z");
+  const interactionExpiresAt = scenario.interactionExpiresAt ?? new Date(Date.now() + 60_000);
   const identity = scenario.identity ?? null;
   let rateLimitAttempts = scenario.rateLimitAttempts ?? 0;
   let hasRateLimitEntry = scenario.rateLimitAttempts !== undefined;
@@ -1001,9 +1053,15 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
       return [];
     },
     oidcArtifact: {
-      findFirst: async (input: unknown) => {
+      findFirst: async (input: { where: { expiresAt: { gt: Date } } }) => {
         observed.interactionLookups.push(input);
-        return scenario.interactionExists === false ? null : { id: "active-oidc-interaction" };
+        const lookupNumber = observed.interactionLookups.length;
+        if (scenario.conflictFirstWriteTransaction && lookupNumber === 2) {
+          throw Object.assign(new Error("simulated serializable conflict"), { code: "P2034" });
+        }
+        return scenario.interactionExists === false || interactionExpiresAt <= input.where.expiresAt.gt
+          ? null
+          : { id: "active-oidc-interaction" };
       }
     },
     projectConnection: {

@@ -194,6 +194,7 @@ export type ResolveGoogleFederatedLoginUserIdInput = {
   returnTo: string;
   trustedClientAddress?: string;
   now?: Date;
+  clock?: () => Date;
 };
 
 export async function resolveGoogleFederatedLoginUserId(
@@ -203,7 +204,7 @@ export async function resolveGoogleFederatedLoginUserId(
   if (!context) return findGoogleFederatedLoginUserId(input.issuer, input.subject);
 
   const subjectHash = hashGoogleSubject(input.issuer, input.subject);
-  const now = input.now ?? new Date();
+  const clock = input.clock ?? (() => input.now ?? new Date());
 
   try {
     const reserveSignupAttempt = await prisma.$transaction(async (transaction) => {
@@ -214,12 +215,13 @@ export async function resolveGoogleFederatedLoginUserId(
       `;
       if (connections.length !== 1) return false;
 
+      const authorizationNow = clock();
       const activeInteraction = await transaction.oidcArtifact.findFirst({
         where: {
           model: "Interaction",
           uidHash: hashOidcIdentifier(context.uid),
           clientIdHash: hashOidcIdentifier(context.clientId),
-          expiresAt: { gt: now },
+          expiresAt: { gt: authorizationNow },
           consumedAt: null
         },
         select: { id: true }
@@ -254,7 +256,7 @@ export async function resolveGoogleFederatedLoginUserId(
       return grant === null;
     }, { isolationLevel: "ReadCommitted" });
 
-    if (reserveSignupAttempt) await reserveGoogleSelfRegistrationRateLimit(input.trustedClientAddress, now);
+    if (reserveSignupAttempt) await reserveGoogleSelfRegistrationRateLimit(input.trustedClientAddress, clock());
   } catch {
     throw new GoogleFederationError();
   }
@@ -270,12 +272,13 @@ export async function resolveGoogleFederatedLoginUserId(
         `;
         if (connections.length !== 1) return findGoogleFederatedLoginUserIdInTransaction(transaction, subjectHash);
 
+        const authorizationNow = clock();
         const activeInteraction = await transaction.oidcArtifact.findFirst({
           where: {
             model: "Interaction",
             uidHash: hashOidcIdentifier(context.uid),
             clientIdHash: hashOidcIdentifier(context.clientId),
-            expiresAt: { gt: now },
+            expiresAt: { gt: authorizationNow },
             consumedAt: null
           },
           select: { id: true }
@@ -342,7 +345,7 @@ export async function resolveGoogleFederatedLoginUserId(
             role: "USER",
             isActive: true,
             accountStatus: "ACTIVE",
-            emailVerifiedAt: now,
+            emailVerifiedAt: authorizationNow,
             secondFactorMethod: "EMAIL"
           },
           select: { id: true }
