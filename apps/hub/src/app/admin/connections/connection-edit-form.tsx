@@ -109,7 +109,9 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
             <div><dt>Origem</dt><dd><code>{state.latest.origin}</code></dd></div>
             <div><dt>URL de entrada</dt><dd><code>{state.latest.launchUrl ?? "Não configurada"}</code></dd></div>
             <div><dt>Redirect URIs</dt><dd><ul>{state.latest.redirectUris.map((uri) => <li key={uri}><code>{uri}</code></li>)}</ul></dd></div>
-            <div><dt><span lang="pt-BR">Cadastro Google</span> / <span lang="en">Google signup</span></dt><dd>{state.latest.allowGoogleSignup ? "Ativado / Enabled" : "Desativado / Disabled"}</dd></div>
+            <div><dt><span lang="pt-BR">Cadastro Google</span> / <span lang="en">Google signup</span></dt><dd>{state.latest.allowGoogleSignup
+              ? <><span lang="pt-BR">Ativado</span> / <span lang="en">Enabled</span></>
+              : <><span lang="pt-BR">Desativado</span> / <span lang="en">Disabled</span></>}</dd></div>
           </dl>
           {canReapplyDraft && <button ref={reapplyButtonRef} type="button" onClick={() => { setDraft((current) => ({ ...current, expectedRevision: state.latest.configurationRevision })); setFocusSaveAfterReapply(true); }}>Reaplicar meu rascunho sobre esta versão</button>}
         </section>

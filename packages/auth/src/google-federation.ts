@@ -204,6 +204,61 @@ export async function resolveGoogleFederatedLoginUserId(
 
   const subjectHash = hashGoogleSubject(input.issuer, input.subject);
   const now = input.now ?? new Date();
+
+  try {
+    const reserveSignupAttempt = await prisma.$transaction(async (transaction) => {
+      const connections = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "ProjectConnection"
+        WHERE "clientId" = ${context.clientId} AND "enabled" = TRUE AND "allowGoogleSignup" = TRUE
+        FOR UPDATE
+      `;
+      if (connections.length !== 1) return false;
+
+      const activeInteraction = await transaction.oidcArtifact.findFirst({
+        where: {
+          model: "Interaction",
+          uidHash: hashOidcIdentifier(context.uid),
+          clientIdHash: hashOidcIdentifier(context.clientId),
+          expiresAt: { gt: now },
+          consumedAt: null
+        },
+        select: { id: true }
+      });
+      if (!activeInteraction) return false;
+
+      const identity = await transaction.federatedIdentity.findUnique({
+        where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+        select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+      });
+      if (!identity) return true;
+      if (!isGoogleLoginAccountEligible(identity.user)) return false;
+
+      const userLock = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "User" WHERE "id" = ${identity.userId}
+          AND "role" = 'USER'::"UserRole" AND "isActive" = TRUE
+          AND "accountStatus" = 'ACTIVE'::"AccountStatus"
+        FOR UPDATE
+      `;
+      if (userLock.length !== 1) return false;
+
+      const currentIdentity = await transaction.federatedIdentity.findUnique({
+        where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+        select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+      });
+      if (!currentIdentity || currentIdentity.userId !== identity.userId || !isGoogleLoginAccountEligible(currentIdentity.user)) return false;
+
+      const grant = await transaction.userProjectGrant.findUnique({
+        where: { userId_connectionId: { userId: identity.userId, connectionId: connections[0].id } },
+        select: { revokedAt: true }
+      });
+      return grant === null;
+    }, { isolationLevel: "ReadCommitted" });
+
+    if (reserveSignupAttempt) await reserveGoogleSelfRegistrationRateLimit(input.trustedClientAddress, now);
+  } catch {
+    throw new GoogleFederationError();
+  }
+
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       return await prisma.$transaction(async (transaction) => {
@@ -258,7 +313,6 @@ export async function resolveGoogleFederatedLoginUserId(
             return identity.userId;
           }
 
-          await reserveGoogleSelfRegistrationRateLimit(transaction, input.trustedClientAddress, now);
           await transaction.userProjectGrant.create({
             data: { userId: identity.userId, connectionId: connections[0].id, grantedByUserId: null }
           });
@@ -279,7 +333,6 @@ export async function resolveGoogleFederatedLoginUserId(
         });
         if (existingAccount) throw new GoogleFederationError();
 
-        await reserveGoogleSelfRegistrationRateLimit(transaction, input.trustedClientAddress, now);
         const user = await transaction.user.create({
           data: {
             email,
@@ -522,7 +575,6 @@ function readGoogleSignupOidcContext(value: string): { uid: string; clientId: st
 }
 
 async function reserveGoogleSelfRegistrationRateLimit(
-  transaction: Prisma.TransactionClient,
   address: string | undefined,
   now: Date
 ): Promise<void> {
@@ -530,11 +582,14 @@ async function reserveGoogleSelfRegistrationRateLimit(
     if (process.env.NODE_ENV === "production") throw new GoogleFederationError();
     return;
   }
-  const reservation = await consumeRateLimitAttemptInTransaction(
-    transaction,
-    `google-self-registration:${address}`,
-    now,
-    GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT
+  const reservation = await prisma.$transaction((transaction) =>
+    consumeRateLimitAttemptInTransaction(
+      transaction,
+      `google-self-registration:${address}`,
+      now,
+      GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT
+    ),
+    { isolationLevel: "ReadCommitted" }
   );
   if (!reservation.allowed) throw new GoogleFederationError();
 }

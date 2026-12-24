@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
@@ -206,6 +207,16 @@ test("Google self-signup controls are unchecked by default, reflect the saved st
   assert.doesNotMatch(namedInput(createHtml, "allowGoogleSignup"), /\bchecked/u, "new connections must start with self-signup disabled");
   assert.doesNotMatch(namedInput(disabledEditHtml, "allowGoogleSignup"), /\bchecked/u, "a disabled saved setting must stay unchecked");
   assert.match(namedInput(enabledEditHtml, "allowGoogleSignup"), /\bchecked/u, "an enabled saved setting must be visible to the administrator");
+});
+
+test("saved Google signup conflict values mark Portuguese and English separately", () => {
+  const editForm = readFileSync(new URL("../app/admin/connections/connection-edit-form.tsx", import.meta.url), "utf8");
+  const savedStatus = editForm.match(/<dt><span lang="pt-BR">Cadastro Google<\/span> \/ <span lang="en">Google signup<\/span><\/dt><dd>([\s\S]*?)<\/dd>/u)?.[1];
+  assert.ok(savedStatus, "the saved Google signup status stays in the connection conflict summary");
+  assert.match(savedStatus, /<span lang="pt-BR">Ativado<\/span>/u);
+  assert.match(savedStatus, /<span lang="en">Enabled<\/span>/u);
+  assert.match(savedStatus, /<span lang="pt-BR">Desativado<\/span>/u);
+  assert.match(savedStatus, /<span lang="en">Disabled<\/span>/u);
 });
 
 test("new connection names reject C0, DEL, and C1 control characters before trimming", () => {
