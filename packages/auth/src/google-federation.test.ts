@@ -181,6 +181,7 @@ test("verified Google self-signup creates a USER and grants only the active OIDC
     }]);
     assert.deepEqual(observed.grantCreates, [{ userId: "new-google-user", connectionId: "connection-project-a", grantedByUserId: null }]);
     assert.deepEqual(observed.auditCreates.map((entry) => entry.eventType), ["ACCOUNT_CREATED", "PROJECT_ACCESS_GRANTED"]);
+    assert.deepEqual(observed.writeOrder, ["reservation", "user", "identity", "grant", "audit", "audit"]);
     assert.doesNotMatch(JSON.stringify(observed.auditCreates), /new\.google\.user@example\.test|new-google-subject/u,
       "the registration audit must not store the raw email or Google subject");
   });
@@ -437,6 +438,7 @@ test("an existing linked USER without a grant receives this connection only, whi
     assert.equal(observed.userCreates.length, 0);
     assert.deepEqual(observed.auditCreates.map((entry) => entry.eventType), ["PROJECT_ACCESS_GRANTED"]);
     assert.equal(observed.rateLimitAttempts, 1, "granting an unprovisioned connection counts as one signup attempt");
+    assert.deepEqual(observed.writeOrder, ["reservation", "grant", "audit"]);
   });
 
   await withGoogleSignupScenario({ identity: linkedIdentity, existingGrant: { revokedAt: new Date("2026-12-22T12:00:00.000Z") } }, async (observed) => {
@@ -497,6 +499,57 @@ test("a disabled or mismatched OIDC signup context keeps the current linked-logi
       trustedClientAddress: "198.51.100.10"
     }), null);
     assert.equal(observed.userCreates.length, 0, "a caller cannot self-register against a forged or expired interaction");
+  });
+});
+
+test("Google signup does not provision when the connection is enabled after a no-reservation precheck", async () => {
+  const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
+  if (!resolve) {
+    assert.fail("Google signup must not provision without a confirmed quota reservation");
+    return;
+  }
+
+  await withGoogleSignupScenario({ connectionAllowed: false, enableConnectionAfterPrecheck: true }, async (observed) => {
+    const userId = await resolve({
+      issuer: "https://accounts.google.com",
+      subject: "late-enabled-google-subject",
+      email: "late-enabled@example.test",
+      emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10",
+      now: new Date()
+    });
+
+    assert.equal(userId, null);
+    assert.equal(observed.rateLimitChecks, 0);
+    assert.equal(observed.userCreates.length, 0);
+    assert.equal(observed.identityCreates.length, 0);
+    assert.equal(observed.grantCreates.length, 0);
+    assert.equal(observed.auditCreates.length, 0);
+    assert.deepEqual(observed.writeOrder, []);
+  });
+
+  await withGoogleSignupScenario({
+    connectionAllowed: false,
+    enableConnectionAfterPrecheck: true,
+    identity: { userId: "linked-user", user: { role: "USER", isActive: true, accountStatus: "ACTIVE" } }
+  }, async (observed) => {
+    const userId = await resolve({
+      issuer: "https://accounts.google.com",
+      subject: "late-enabled-linked-google-subject",
+      emailVerified: false,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10",
+      now: new Date()
+    });
+
+    assert.equal(userId, "linked-user");
+    assert.equal(observed.rateLimitAttempts, 0);
+    assert.equal(observed.userCreates.length, 0);
+    assert.equal(observed.identityCreates.length, 0);
+    assert.equal(observed.grantCreates.length, 0);
+    assert.equal(observed.auditCreates.length, 0);
+    assert.deepEqual(observed.writeOrder, []);
   });
 });
 
@@ -1002,6 +1055,7 @@ type GoogleSignupScenario = {
   interactionExists?: boolean;
   interactionExpiresAt?: Date;
   connectionAllowed?: boolean;
+  enableConnectionAfterPrecheck?: boolean;
   conflictFirstWriteTransaction?: boolean;
   identity?: { userId: string; user: { role: string; isActive: boolean; accountStatus: string } } | null;
   accountActive?: boolean;
@@ -1020,6 +1074,7 @@ type GoogleSignupObserved = {
   interactionLookups: unknown[];
   rateLimitChecks: number;
   rateLimitAttempts: number;
+  writeOrder: string[];
 };
 
 async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, operation: (observed: GoogleSignupObserved) => Promise<T>): Promise<T> {
@@ -1029,6 +1084,8 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
   const now = new Date("2026-12-23T19:00:00.000Z");
   const interactionExpiresAt = scenario.interactionExpiresAt ?? new Date(Date.now() + 60_000);
   const identity = scenario.identity ?? null;
+  let connectionAllowed = scenario.connectionAllowed !== false;
+  let transactionCount = 0;
   let rateLimitAttempts = scenario.rateLimitAttempts ?? 0;
   let hasRateLimitEntry = scenario.rateLimitAttempts !== undefined;
   const observed: GoogleSignupObserved = {
@@ -1039,13 +1096,14 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
     auditCreates: [],
     interactionLookups: [],
     rateLimitChecks: 0,
-    rateLimitAttempts
+    rateLimitAttempts,
+    writeOrder: []
   };
   const transaction = {
     $queryRaw: async (parts: TemplateStringsArray) => {
       const query = parts.join("");
       if (query.includes('FROM "ProjectConnection"')) {
-        return scenario.connectionAllowed === false ? [] : [{ id: "connection-project-a" }];
+        return connectionAllowed ? [{ id: "connection-project-a" }] : [];
       }
       if (query.includes('FROM "User"')) {
         return scenario.accountActive === false ? [] : [{ id: identity?.userId ?? "new-google-user" }];
@@ -1065,13 +1123,14 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
       }
     },
     projectConnection: {
-      findUnique: async () => scenario.connectionAllowed === false
+      findUnique: async () => !connectionAllowed
         ? null
         : { id: "connection-project-a", clientId: "client-project-a", enabled: true, allowGoogleSignup: true }
     },
     federatedIdentity: {
       findUnique: async () => identity,
       create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.writeOrder.push("identity");
         observed.identityCreates.push(data);
         return data;
       }
@@ -1080,6 +1139,7 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
       findFirst: async () => scenario.emailAccount ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
         if (scenario.failUserCreate) throw new Error("simulated account transaction failure");
+        observed.writeOrder.push("user");
         observed.userCreates.push(data);
         return { id: "new-google-user" };
       }
@@ -1087,6 +1147,7 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
     userProjectGrant: {
       findUnique: async () => scenario.existingGrant ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.writeOrder.push("grant");
         observed.grantCreates.push(data);
         return data;
       },
@@ -1109,16 +1170,19 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
         hasRateLimitEntry = true;
         rateLimitAttempts = data.attempts as number;
         observed.rateLimitAttempts = rateLimitAttempts;
+        observed.writeOrder.push("reservation");
         return data;
       },
       update: async ({ data }: { data: Record<string, unknown> }) => {
         rateLimitAttempts = data.attempts as number;
         observed.rateLimitAttempts = rateLimitAttempts;
+        observed.writeOrder.push("reservation");
         return data;
       }
     },
     auditLog: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
+        observed.writeOrder.push("audit");
         observed.auditCreates.push(data);
         return { id: `google-signup-audit-${observed.auditCreates.length}` };
       }
@@ -1129,10 +1193,13 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
   prisma.federatedIdentity.findUnique = (async () => identity) as unknown as typeof originalIdentityFind;
   prisma.$transaction = (async (operation: unknown) => {
     if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    const firstTransaction = transactionCount++ === 0;
     const previousAttempts = rateLimitAttempts;
     const previousEntry = hasRateLimitEntry;
     try {
-      return await operation(transaction);
+      const result = await operation(transaction);
+      if (firstTransaction && scenario.enableConnectionAfterPrecheck) connectionAllowed = true;
+      return result;
     } catch (error) {
       rateLimitAttempts = previousAttempts;
       hasRateLimitEntry = previousEntry;

@@ -205,9 +205,10 @@ export async function resolveGoogleFederatedLoginUserId(
 
   const subjectHash = hashGoogleSubject(input.issuer, input.subject);
   const clock = input.clock ?? (() => input.now ?? new Date());
+  let reserveSignupAttempt = false;
 
   try {
-    const reserveSignupAttempt = await prisma.$transaction(async (transaction) => {
+    reserveSignupAttempt = await prisma.$transaction(async (transaction) => {
       const connections = await transaction.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "ProjectConnection"
         WHERE "clientId" = ${context.clientId} AND "enabled" = TRUE AND "allowGoogleSignup" = TRUE
@@ -316,6 +317,7 @@ export async function resolveGoogleFederatedLoginUserId(
             return identity.userId;
           }
 
+          if (!reserveSignupAttempt) return identity.userId;
           await transaction.userProjectGrant.create({
             data: { userId: identity.userId, connectionId: connections[0].id, grantedByUserId: null }
           });
@@ -323,6 +325,7 @@ export async function resolveGoogleFederatedLoginUserId(
           return identity.userId;
         }
 
+        if (!reserveSignupAttempt) return null;
         const email = input.email?.trim().toLowerCase();
         if (!input.emailVerified || !email || !isSingleMailboxAddress(email)) throw new GoogleFederationError();
         const existingAccount = await transaction.user.findFirst({
