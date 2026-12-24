@@ -184,6 +184,14 @@ const hubEnv = {
   VIRKI_E2E_OIDC_PRIVATE_CONFIG_FILE: oidcPrivateConfigPath,
   VIRKI_E2E_TLS_KEY_PATH: tlsKeyPath,
   VIRKI_E2E_TLS_CERTIFICATE_PATH: tlsCertificatePath,
+  // Development Hub only: Google is answered by the in-process fake with per-run throwaway credentials.
+  ...(!productionHubMode && !nativeHubGate
+    ? {
+      VIRKI_E2E_FAKE_GOOGLE: "required",
+      VIRKI_GOOGLE_OIDC_CLIENT_ID: `virki-e2e-${randomUUID()}`,
+      VIRKI_GOOGLE_OIDC_CLIENT_SECRET: randomBytes(32).toString("base64url")
+    }
+    : {}),
   ...(process.env.VIRKI_E2E_PASSKEYS === "true" && !productionHubMode
     ? { VIRKI_PASSKEYS_ENABLED: "true", VIRKI_PASSKEYS_LOCAL_TESTING: "true" }
     : {}),
@@ -240,7 +248,7 @@ export default defineConfig({
         "--disable-sync",
         "--no-default-browser-check",
         "--disable-extensions",
-        "--host-resolver-rules=MAP portal.localhost 127.0.0.1,MAP hub.localhost 127.0.0.1,MAP access.e2e.invalid 127.0.0.1"
+        "--host-resolver-rules=MAP portal.localhost 127.0.0.1,MAP hub.localhost 127.0.0.1,MAP access.e2e.invalid 127.0.0.1,MAP accounts.google.com ~NOTFOUND"
       ]
     }
   },

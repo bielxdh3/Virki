@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertDisposableCoreTestDatabase } from "../core-test-database-safety.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
@@ -84,6 +84,18 @@ export function buildServiceEnvironment(service, source = process.env, platform 
         VIRKI_EMAIL_SMTP_USER: "browser-only@e2e.invalid",
         VIRKI_EMAIL_SMTP_PASSWORD: randomBytes(32).toString("hex"),
         VIRKI_EMAIL_FROM: "browser-only@e2e.invalid"
+      });
+    }
+    // Ambient Google credentials are never forwarded: only the disposable fake provider may set them.
+    if (source.VIRKI_E2E_FAKE_GOOGLE !== undefined) {
+      if (source.VIRKI_E2E_FAKE_GOOGLE !== "required" || result.NODE_ENV === "production") {
+        throw new Error("Fake Google provider E2E requires a development Hub.");
+      }
+      Object.assign(result, {
+        VIRKI_E2E_FAKE_GOOGLE: "required",
+        VIRKI_GOOGLE_OIDC_CLIENT_ID: source.VIRKI_GOOGLE_OIDC_CLIENT_ID,
+        VIRKI_GOOGLE_OIDC_CLIENT_SECRET: source.VIRKI_GOOGLE_OIDC_CLIENT_SECRET,
+        NODE_OPTIONS: `--import=${pathToFileURL(join(scriptDirectory, "fake-google-oidc.mjs")).href}`
       });
     }
     // Never forward an ambient privileged-passkey flag to the Hub. A narrowly

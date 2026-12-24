@@ -59,6 +59,27 @@ test("pending Interaction indexes nested client and authenticated session withou
   }
 });
 
+test("Interaction is indexed by its uid, which oidc-provider never stores in the payload", async () => {
+  const previous = process.env.VIRKI_OIDC_ADAPTER_KEY;
+  process.env.VIRKI_OIDC_ADAPTER_KEY = env.VIRKI_OIDC_ADAPTER_KEY;
+  try {
+    let stored: string | null | undefined;
+    const database = {
+      $transaction: async (operation: (transaction: unknown) => Promise<void>) => operation({
+        $queryRaw: async () => [{ id: "connection-id" }],
+        oidcArtifact: { upsert: async (args: { create: { uidHash: string | null } }) => { stored = args.create.uidHash; } }
+      }),
+      projectConnection: {}
+    };
+    // The Hub looks the pending interaction up by uid to authorize Google self-registration.
+    await new PrismaOidcAdapter("Interaction", database as never).upsert("interaction-uid", { params: { client_id: "client" } } as never, 300);
+    assert.equal(stored, hashOidcIdentifier("interaction-uid"));
+  } finally {
+    if (previous === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
+    else process.env.VIRKI_OIDC_ADAPTER_KEY = previous;
+  }
+});
+
 test("pre-login Interaction persistence fails closed for disabled or deleted clients", async () => {
   const previous = process.env.VIRKI_OIDC_ADAPTER_KEY;
   process.env.VIRKI_OIDC_ADAPTER_KEY = env.VIRKI_OIDC_ADAPTER_KEY;
