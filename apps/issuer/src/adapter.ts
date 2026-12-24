@@ -31,7 +31,8 @@ export class PrismaOidcAdapter implements Adapter {
         ? { ...payload, extra: { ...payload.extra, [PAIRWISE_SUBJECT_ACCESS_TOKEN_VERSION]: 1 } }
         : payload)),
       grantHash: grantBoundModels.has(this.model) && payload.grantId ? hashOidcIdentifier(payload.grantId) : null,
-      uidHash: payload.uid ? hashOidcIdentifier(payload.uid) : null,
+      // An Interaction's uid is its id; oidc-provider does not repeat it in the payload.
+      uidHash: this.model === "Interaction" ? hashOidcIdentifier(id) : payload.uid ? hashOidcIdentifier(payload.uid) : null,
       userCodeHash: payload.userCode ? hashOidcIdentifier(payload.userCode) : null,
       clientIdHash: indexedClientId ? hashOidcIdentifier(indexedClientId) : null,
       accountIdHash: indexedAccountId ? hashOidcIdentifier(indexedAccountId) : null,
