@@ -9,6 +9,7 @@ import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
 
 // @ts-expect-error The shared disposable database guard is an untyped JavaScript module.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
+import { tamperFormField } from "../scripts/e2e/tamper-form-field.mts";
 
 const productionHub = process.env.VIRKI_E2E_HUB_MODE === "production";
 const portal = productionHub ? "https://portal.localhost" : "https://portal.localhost:3001";
@@ -171,9 +172,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
 
     const selectionForm = first.page.locator('form[action="/api/login/factor"]');
     await expect(selectionForm.locator('input[name="csrfToken"]')).toHaveValue(/^v2\./u);
-    await selectionForm.locator('input[name="csrfToken"]').evaluate((element) => {
-      (element as HTMLInputElement).value = "forged-backup-selection-csrf";
-    });
+    await tamperFormField(selectionForm.locator('input[name="csrfToken"]'), "forged-backup-selection-csrf");
     const deniedSelection = first.page.waitForResponse((response) => response.url() === `${origin}/api/login/factor` &&
       response.request().method() === "POST");
     await selectionForm.getByRole("button", { name: "Entrar com um código reserva" }).click();
@@ -197,9 +196,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     const verifyForm = first.page.locator('form[action="/api/login/verify"]');
     await expect(verifyForm.locator('input[name="csrfToken"]')).toHaveValue(/^v2\./u);
     await verifyForm.locator('input[name="code"]').fill(owner.codes[0]!);
-    await verifyForm.locator('input[name="csrfToken"]').evaluate((element) => {
-      (element as HTMLInputElement).value = "forged-backup-verification-csrf";
-    });
+    await tamperFormField(verifyForm.locator('input[name="csrfToken"]'), "forged-backup-verification-csrf");
     const deniedVerification = first.page.waitForResponse((response) => response.url() === `${origin}/api/login/verify` &&
       response.request().method() === "POST");
     await verifyForm.getByRole("button", { name: "Continuar" }).click();

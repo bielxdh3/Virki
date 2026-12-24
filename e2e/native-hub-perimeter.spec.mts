@@ -11,6 +11,7 @@ import { selectRecoveryMethod } from "./recovery-methods.mts";
 
 // @ts-expect-error The shared safety helper is JavaScript without a declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
+import { tamperFormField } from "../scripts/e2e/tamper-form-field.mts";
 
 const hubUrl = "https://hub.localhost:3001";
 const portalUrl = "https://portal.localhost:3001";
@@ -198,9 +199,7 @@ test("NATIVE HUB: ADMIN password plus genuine queued MFA grants scoped session, 
       where: { userId: fixture.recoveryReviewer.id }, select: { keyVersion: true, passwordHash: true }
     });
 
-    await credentialForm.locator('input[name="csrfToken"]').evaluate((input) => {
-      (input as HTMLInputElement).value = "invalid-native-hub-csrf";
-    });
+    await tamperFormField(credentialForm.locator('input[name="csrfToken"]'), "invalid-native-hub-csrf");
     const csrfActionResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/admin/security" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
     await credentialForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
