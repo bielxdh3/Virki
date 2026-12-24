@@ -107,8 +107,10 @@ export async function createGoogleOidcAttempt(input: CreateGoogleOidcAttemptInpu
         }
       });
       await reserveGoogleOidcStartRateLimit(transaction, input.trustedClientAddress, now);
+      // Re-read after the row locks: the wait can outlive the session.
+      const checkedAt = input.now ?? new Date();
       if (!session || session.userId !== userId || !isGoogleLoginAccountEligible(session.user) ||
-        session.revokedAt || session.expiresAt <= now || !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, now)) {
+        session.revokedAt || session.expiresAt <= checkedAt || !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, checkedAt)) {
         throw new GoogleFederationError();
       }
       return transaction.googleOidcAttempt.create({
@@ -423,8 +425,10 @@ export async function completeGoogleIdentityLink(input: {
           user: { select: { role: true, isActive: true, accountStatus: true } }
         }
       });
+      // Re-read after the row locks: the wait can outlive the session.
+      const checkedAt = input.now ?? new Date();
       if (!session || session.userId !== attempt.userId || !isGoogleLoginAccountEligible(session.user) ||
-        session.revokedAt || session.expiresAt <= now ||
+        attempt.expiresAt <= checkedAt || session.revokedAt || session.expiresAt <= checkedAt ||
         !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, attempt.createdAt)) {
         throw new GoogleFederationError();
       }
@@ -489,8 +493,10 @@ export async function unlinkGoogleIdentity(input: {
           user: { select: { role: true, isActive: true, accountStatus: true, passwordHash: true } }
         }
       });
+      // Re-read after the row locks: the wait can outlive the session.
+      const checkedAt = input.now ?? new Date();
       if (!session || session.userId !== input.userId || !isGoogleLoginAccountEligible(session.user) ||
-        session.revokedAt || session.expiresAt <= now || !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, now)) {
+        session.revokedAt || session.expiresAt <= checkedAt || !hasRecentGoogleLinkProof(session.createdAt, session.authenticationMethods, checkedAt)) {
         throw new GoogleFederationError();
       }
       const passkeys = input.passkeyRpId
