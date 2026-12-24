@@ -7,7 +7,7 @@ const AUTH_REQUEST_MARKER_TTL_MS = 15 * 60 * 1_000;
 export const OIDC_SUPPORTED_ACR_VALUES = [PASSWORD_ACR, MULTI_FACTOR_ACR] as const;
 export const OIDC_PROVIDER_CLAIMS = {
   amr: null,
-  openid: ["sub"],
+  openid: ["sub", "virki_idp"],
   profile: ["name"],
   email: ["email", "email_verified"]
 };
@@ -64,6 +64,10 @@ export function isOidcAccountEligible(account: { role: string; isActive: boolean
   return Boolean(account && account.role === "USER" && account.isActive && account.accountStatus === "ACTIVE");
 }
 
+export function getVirkiIdpClaim(use: string, authenticationMethods: readonly string[]): { virki_idp?: "google" } {
+  return use === "id_token" && authenticationMethods.includes("google") ? { virki_idp: "google" } : {};
+}
+
 export type ProjectGrantAuthorizationState = {
   revokedAt: Date | null;
   user: {
@@ -91,6 +95,16 @@ export function isCurrentActiveUserProjectGrant(
 
 export function isOidcInteractionPathBound(routeUid: string, activeInteractionUid: string): boolean {
   return routeUid === activeInteractionUid;
+}
+
+export function createOidcInteractionReturnTo(uid: string, marker: string | undefined, clientId: string): string {
+  if (!/^[A-Za-z0-9_-]{8,160}$/u.test(uid) || !/^[\x21-\x7e]{1,256}$/u.test(clientId)) {
+    throw new Error("Invalid OIDC interaction return context.");
+  }
+  const returnTo = new URL(`/interaction/${uid}`, "https://portal.invalid");
+  if (marker) returnTo.searchParams.set("virki_auth_request", marker);
+  returnTo.searchParams.set("oidc_client_id", clientId);
+  return `${returnTo.pathname}${returnTo.search}`;
 }
 
 export function isOidcGrantBoundToInteraction(

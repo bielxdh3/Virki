@@ -132,7 +132,7 @@ export function createGoogleAuthorizationUrl(
   authorizationUrl.searchParams.set("client_id", credentials.clientId);
   authorizationUrl.searchParams.set("redirect_uri", redirectUri.href);
   authorizationUrl.searchParams.set("response_type", "code");
-  authorizationUrl.searchParams.set("scope", "openid");
+  authorizationUrl.searchParams.set("scope", "openid email");
   authorizationUrl.searchParams.set("state", input.state);
   authorizationUrl.searchParams.set("nonce", input.nonce);
   authorizationUrl.searchParams.set("code_challenge", codeChallenge);
@@ -223,7 +223,7 @@ export async function verifyGoogleIdToken(
   expectedNonce: string,
   metadata: GoogleOidcMetadata,
   options: GoogleOidcVerificationOptions = {}
-): Promise<{ issuer: "https://accounts.google.com"; subject: string }> {
+): Promise<{ issuer: "https://accounts.google.com"; subject: string; email?: string; emailVerified: boolean }> {
   if (!idToken || idToken.length > 16_384 || !expectedNonce || !clientId) throw new Error("Google OIDC identity token is invalid.");
   try {
     const { payload } = await jwtVerify(idToken, options.keySet ?? remoteGoogleKeySet(metadata), {
@@ -237,12 +237,21 @@ export async function verifyGoogleIdToken(
     });
     const subject = payload.sub;
     const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    const email = payload.email;
+    const emailVerified = payload.email_verified;
     if (typeof subject !== "string" || !/^[\x21-\x7e]{1,255}$/u.test(subject) ||
       audiences.some((audience) => typeof audience !== "string") ||
       (audiences.length > 1 && payload.azp !== clientId) ||
       (payload.azp !== undefined && payload.azp !== clientId) ||
-      typeof payload.nonce !== "string" || !constantTimeStringEqual(payload.nonce, expectedNonce)) throw new Error();
-    return { issuer: "https://accounts.google.com", subject };
+      typeof payload.nonce !== "string" || !constantTimeStringEqual(payload.nonce, expectedNonce) ||
+      (email !== undefined && (typeof email !== "string" || email.length > 320 || containsAsciiControl(email))) ||
+      (emailVerified !== undefined && typeof emailVerified !== "boolean")) throw new Error();
+    return {
+      issuer: "https://accounts.google.com",
+      subject,
+      ...(typeof email === "string" ? { email } : {}),
+      emailVerified: emailVerified === true
+    };
   } catch {
     throw new Error("Google OIDC identity token is invalid.");
   }

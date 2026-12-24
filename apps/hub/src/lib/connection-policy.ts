@@ -13,6 +13,7 @@ export function projectConnectionConfigurationRevision(connection: {
   origin: string;
   launchUrl: string | null;
   redirectUris: readonly string[];
+  allowGoogleSignup?: boolean;
 }): string {
   const configuration = [
     connection.id,
@@ -21,6 +22,7 @@ export function projectConnectionConfigurationRevision(connection: {
     connection.origin,
     connection.launchUrl,
     connection.redirectUris,
+    connection.allowGoogleSignup === true,
   ];
   return createHash("sha256").update(JSON.stringify(configuration)).digest("base64url");
 }
@@ -31,6 +33,7 @@ export function validateProjectConnectionInput(input: {
   origin: string;
   launchUrl?: string;
   redirectUris: string;
+  allowGoogleSignup?: boolean;
 }, options: { existingName?: string; preserveExistingName?: boolean } = {}) {
   const preservesExistingName = options.preserveExistingName !== false && options.existingName !== undefined
     && (input.name === options.existingName || input.name === options.existingName.replace(/[\r\n]/gu, ""));
@@ -42,7 +45,7 @@ export function validateProjectConnectionInput(input: {
   if (!name || name.length > 80 || !preservesExistingName && /\p{Cc}/u.test(input.name) || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$/u.test(slugInput)) throw new ConnectionInputError();
   const redirectUris = input.redirectUris.split(/\r?\n/u).map((value) => value.trim()).filter(Boolean).map((value) => requireCanonicalHttpsUrl(value, false));
   if (redirectUris.length < 1 || redirectUris.length > 10 || new Set(redirectUris).size !== redirectUris.length) throw new ConnectionInputError();
-  return { name, slug, origin, launchUrl, redirectUris };
+  return { name, slug, origin, launchUrl, redirectUris, allowGoogleSignup: input.allowGoogleSignup === true };
 }
 
 export function validateProjectLaunchUrl(origin: string, value: string): string | null {

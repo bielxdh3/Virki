@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { prisma, type Prisma } from "@virki/database";
 import { consumeRateLimitAttemptInTransaction } from "./index";
-import { writeAuditLogInTransaction } from "./audit";
+import { hashAuditEmail, writeAuditLogInTransaction } from "./audit";
+import { hashOidcIdentifier } from "./oidc-secrets";
 import { isTrustedClientAddress } from "./rate-limit-config";
+import { isSingleMailboxAddress } from "./email-address";
 import type { GoogleOidcAttemptMaterial } from "./google-oidc";
 
 export const GOOGLE_OIDC_ISSUER = "https://accounts.google.com" as const;
 export const GOOGLE_OIDC_ATTEMPT_TTL_MS = 10 * 60 * 1_000;
 export const GOOGLE_ACCOUNT_LINK_FRESH_PROOF_MS = 5 * 60 * 1_000;
+export const GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT = 5;
 
 export class GoogleFederationError extends Error {
   constructor() {
@@ -181,6 +184,199 @@ export async function findGoogleFederatedLoginUserId(issuer: string, subject: st
     select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
   });
   return identity && isGoogleLoginAccountEligible(identity.user) ? identity.userId : null;
+}
+
+export type ResolveGoogleFederatedLoginUserIdInput = {
+  issuer: string;
+  subject: string;
+  email?: string;
+  emailVerified: boolean;
+  returnTo: string;
+  trustedClientAddress?: string;
+  now?: Date;
+  clock?: () => Date;
+};
+
+export async function resolveGoogleFederatedLoginUserId(
+  input: ResolveGoogleFederatedLoginUserIdInput
+): Promise<string | null> {
+  const context = readGoogleSignupOidcContext(input.returnTo);
+  if (!context) return findGoogleFederatedLoginUserId(input.issuer, input.subject);
+
+  const subjectHash = hashGoogleSubject(input.issuer, input.subject);
+  const clock = input.clock ?? (() => input.now ?? new Date());
+  let reserveSignupAttempt = false;
+
+  try {
+    reserveSignupAttempt = await prisma.$transaction(async (transaction) => {
+      const connections = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "ProjectConnection"
+        WHERE "clientId" = ${context.clientId} AND "enabled" = TRUE AND "allowGoogleSignup" = TRUE
+        FOR UPDATE
+      `;
+      if (connections.length !== 1) return false;
+
+      const authorizationNow = clock();
+      const activeInteraction = await transaction.oidcArtifact.findFirst({
+        where: {
+          model: "Interaction",
+          uidHash: hashOidcIdentifier(context.uid),
+          clientIdHash: hashOidcIdentifier(context.clientId),
+          expiresAt: { gt: authorizationNow },
+          consumedAt: null
+        },
+        select: { id: true }
+      });
+      if (!activeInteraction) return false;
+
+      const identity = await transaction.federatedIdentity.findUnique({
+        where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+        select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+      });
+      if (!identity) return true;
+      if (!isGoogleLoginAccountEligible(identity.user)) return false;
+
+      const userLock = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "User" WHERE "id" = ${identity.userId}
+          AND "role" = 'USER'::"UserRole" AND "isActive" = TRUE
+          AND "accountStatus" = 'ACTIVE'::"AccountStatus"
+        FOR UPDATE
+      `;
+      if (userLock.length !== 1) return false;
+
+      const currentIdentity = await transaction.federatedIdentity.findUnique({
+        where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+        select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+      });
+      if (!currentIdentity || currentIdentity.userId !== identity.userId || !isGoogleLoginAccountEligible(currentIdentity.user)) return false;
+
+      const grant = await transaction.userProjectGrant.findUnique({
+        where: { userId_connectionId: { userId: identity.userId, connectionId: connections[0].id } },
+        select: { revokedAt: true }
+      });
+      return grant === null;
+    }, { isolationLevel: "ReadCommitted" });
+
+    if (reserveSignupAttempt) await reserveGoogleSelfRegistrationRateLimit(input.trustedClientAddress, clock());
+  } catch {
+    throw new GoogleFederationError();
+  }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await prisma.$transaction(async (transaction) => {
+        // Match the issuer adapter and admin grant path: serialize on the connection before account or grant rows.
+        const connections = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "ProjectConnection"
+          WHERE "clientId" = ${context.clientId} AND "enabled" = TRUE AND "allowGoogleSignup" = TRUE
+          FOR UPDATE
+        `;
+        if (connections.length !== 1) return findGoogleFederatedLoginUserIdInTransaction(transaction, subjectHash);
+
+        const authorizationNow = clock();
+        const activeInteraction = await transaction.oidcArtifact.findFirst({
+          where: {
+            model: "Interaction",
+            uidHash: hashOidcIdentifier(context.uid),
+            clientIdHash: hashOidcIdentifier(context.clientId),
+            expiresAt: { gt: authorizationNow },
+            consumedAt: null
+          },
+          select: { id: true }
+        });
+        if (!activeInteraction) return findGoogleFederatedLoginUserIdInTransaction(transaction, subjectHash);
+
+        const identity = await transaction.federatedIdentity.findUnique({
+          where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+          select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+        });
+        if (identity) {
+          if (!isGoogleLoginAccountEligible(identity.user)) throw new GoogleFederationError();
+          const userLock = await transaction.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "User" WHERE "id" = ${identity.userId}
+              AND "role" = 'USER'::"UserRole" AND "isActive" = TRUE
+              AND "accountStatus" = 'ACTIVE'::"AccountStatus"
+            FOR UPDATE
+          `;
+          if (userLock.length !== 1) throw new GoogleFederationError();
+
+          // Unlink and completion serialize on User; re-read the identity after the lock so unlink wins cleanly.
+          const currentIdentity = await transaction.federatedIdentity.findUnique({
+            where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+            select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+          });
+          if (!currentIdentity || currentIdentity.userId !== identity.userId || !isGoogleLoginAccountEligible(currentIdentity.user)) {
+            throw new GoogleFederationError();
+          }
+          const grant = await transaction.userProjectGrant.findUnique({
+            where: { userId_connectionId: { userId: identity.userId, connectionId: connections[0].id } },
+            select: { revokedAt: true }
+          });
+          if (grant) {
+            if (grant.revokedAt) throw new GoogleFederationError();
+            return identity.userId;
+          }
+
+          if (!reserveSignupAttempt) return identity.userId;
+          await transaction.userProjectGrant.create({
+            data: { userId: identity.userId, connectionId: connections[0].id, grantedByUserId: null }
+          });
+          await writeGoogleSelfRegistrationGrantAudit(transaction, identity.userId, connections[0].id);
+          return identity.userId;
+        }
+
+        if (!reserveSignupAttempt) return null;
+        const email = input.email?.trim().toLowerCase();
+        if (!input.emailVerified || !email || !isSingleMailboxAddress(email)) throw new GoogleFederationError();
+        const existingAccount = await transaction.user.findFirst({
+          where: {
+            OR: [
+              { emailNormalized: email },
+              { email: { equals: email, mode: "insensitive" } }
+            ]
+          },
+          select: { id: true }
+        });
+        if (existingAccount) throw new GoogleFederationError();
+
+        const user = await transaction.user.create({
+          data: {
+            email,
+            emailNormalized: email,
+            displayName: null,
+            passwordHash: null,
+            role: "USER",
+            isActive: true,
+            accountStatus: "ACTIVE",
+            emailVerifiedAt: authorizationNow,
+            secondFactorMethod: "EMAIL"
+          },
+          select: { id: true }
+        });
+        await transaction.federatedIdentity.create({
+          data: { userId: user.id, issuer: GOOGLE_OIDC_ISSUER, subjectHash }
+        });
+        await transaction.userProjectGrant.create({
+          data: { userId: user.id, connectionId: connections[0].id, grantedByUserId: null }
+        });
+        await writeAuditLogInTransaction(transaction, {
+          eventType: "ACCOUNT_CREATED",
+          result: "SUCCESS",
+          actorUserId: user.id,
+          actorRole: "USER",
+          resource: "account",
+          message: "User account created through Google self-registration.",
+          metadata: { emailRef: hashAuditEmail(email), provider: "google", connectionRef: hashOidcIdentifier(connections[0].id) }
+        });
+        await writeGoogleSelfRegistrationGrantAudit(transaction, user.id, connections[0].id);
+        return user.id;
+      }, { isolationLevel: "Serializable" });
+    } catch (error) {
+      if (attempt === 0 && isGoogleSignupTransactionConflict(error)) continue;
+      throw new GoogleFederationError();
+    }
+  }
+  throw new GoogleFederationError();
 }
 
 export async function completeGoogleIdentityLink(input: {
@@ -357,6 +553,75 @@ async function reserveGoogleOidcStartRateLimit(
   }
   const reservation = await consumeRateLimitAttemptInTransaction(transaction, `google-oidc-start:${address}`, now, 20);
   if (!reservation.allowed) throw new GoogleFederationError();
+}
+
+async function findGoogleFederatedLoginUserIdInTransaction(
+  transaction: Prisma.TransactionClient,
+  subjectHash: string
+): Promise<string | null> {
+  const identity = await transaction.federatedIdentity.findUnique({
+    where: { issuer_subjectHash: { issuer: GOOGLE_OIDC_ISSUER, subjectHash } },
+    select: { userId: true, user: { select: { role: true, isActive: true, accountStatus: true } } }
+  });
+  return identity && isGoogleLoginAccountEligible(identity.user) ? identity.userId : null;
+}
+
+function readGoogleSignupOidcContext(value: string): { uid: string; clientId: string } | null {
+  if (!isSafePortalReturnTo(value)) return null;
+  try {
+    const returnTo = new URL(value, "https://portal.invalid");
+    const match = /^\/interaction\/([A-Za-z0-9_-]{8,80})$/u.exec(returnTo.pathname);
+    const clientIds = returnTo.searchParams.getAll("oidc_client_id");
+    const clientId = clientIds[0];
+    if (!match || clientIds.length !== 1 || !clientId || clientId.length > 256 || !/^[\x21-\x7e]+$/u.test(clientId)) return null;
+    return { uid: match[1], clientId };
+  } catch {
+    return null;
+  }
+}
+
+async function reserveGoogleSelfRegistrationRateLimit(
+  address: string | undefined,
+  now: Date
+): Promise<void> {
+  if (!isTrustedClientAddress(address)) {
+    if (process.env.NODE_ENV === "production") throw new GoogleFederationError();
+    return;
+  }
+  const reservation = await prisma.$transaction((transaction) =>
+    consumeRateLimitAttemptInTransaction(
+      transaction,
+      `google-self-registration:${address}`,
+      now,
+      GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT
+    ),
+    { isolationLevel: "ReadCommitted" }
+  );
+  if (!reservation.allowed) throw new GoogleFederationError();
+}
+
+async function writeGoogleSelfRegistrationGrantAudit(
+  transaction: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string
+): Promise<void> {
+  await writeAuditLogInTransaction(transaction, {
+    eventType: "PROJECT_ACCESS_GRANTED",
+    result: "SUCCESS",
+    actorUserId: userId,
+    actorRole: "USER",
+    resource: "project.access",
+    message: "Project access granted through Google self-registration.",
+    metadata: { connectionRef: hashOidcIdentifier(connectionId), source: "google-self-registration" }
+  });
+}
+
+function isGoogleSignupTransactionConflict(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) return false;
+  const prismaError = error as { code?: unknown; meta?: unknown };
+  if (prismaError.code === "P2002" || prismaError.code === "P2034") return true;
+  if (prismaError.code !== "P2010" || typeof prismaError.meta !== "object" || prismaError.meta === null || !("code" in prismaError.meta)) return false;
+  return (prismaError.meta as { code?: unknown }).code === "40001";
 }
 
 function isAttemptMaterial(value: GoogleOidcAttemptMaterial): boolean {
