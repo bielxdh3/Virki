@@ -159,7 +159,7 @@ test("Google authorization uses a stateful code flow with S256 and no offline ac
   assert.equal(url.searchParams.get("client_id"), "test-client-id");
   assert.equal(url.searchParams.get("redirect_uri"), "https://portal.example.com/api/login/google/callback");
   assert.equal(url.searchParams.get("response_type"), "code");
-  assert.equal(url.searchParams.get("scope"), "openid");
+  assert.equal(url.searchParams.get("scope"), "openid email");
   assert.equal(url.searchParams.get("state"), "s".repeat(43));
   assert.equal(url.searchParams.get("nonce"), "n".repeat(43));
   assert.equal(url.searchParams.get("code_challenge_method"), "S256");
@@ -256,12 +256,16 @@ test("Google ID-token verification checks signature, issuer, audience, expiry, n
     audience?: string | string[];
     subject?: string;
     nonce?: string;
+    email?: string | null;
+    emailVerified?: boolean | null | string;
     issuedAt?: number;
     expiresAt?: number;
     authorizedParty?: string;
   } = {}, key = privateKey, kid = "google-test-key") => {
     const payload: Record<string, unknown> = {
       nonce: claims.nonce ?? "n".repeat(43),
+      ...(claims.email === null ? {} : { email: claims.email ?? "google-user@example.test" }),
+      ...(claims.emailVerified === null ? {} : { email_verified: claims.emailVerified ?? true }),
       ...(claims.authorizedParty ? { azp: claims.authorizedParty } : {})
     };
     const token = new SignJWT(payload).setProtectedHeader({ alg: "RS256", kid });
@@ -277,8 +281,23 @@ test("Google ID-token verification checks signature, issuer, audience, expiry, n
   const valid = await issue();
   assert.deepEqual(await verify(valid, "test-client-id", "n".repeat(43), metadata, { now, keySet }), {
     issuer: "https://accounts.google.com",
-    subject: "1234567890"
+    subject: "1234567890",
+    email: "google-user@example.test",
+    emailVerified: true
   });
+  assert.deepEqual(await verify(await issue({ emailVerified: false }), "test-client-id", "n".repeat(43), metadata, { now, keySet }), {
+    issuer: "https://accounts.google.com",
+    subject: "1234567890",
+    email: "google-user@example.test",
+    emailVerified: false
+  }, "unverified Google email may identify an already linked subject but cannot establish a new account email");
+  assert.deepEqual(await verify(await issue({ email: null, emailVerified: null }), "test-client-id", "n".repeat(43), metadata, { now, keySet }), {
+    issuer: "https://accounts.google.com",
+    subject: "1234567890",
+    emailVerified: false
+  }, "legacy linked-subject login remains possible when Google omits email claims");
+  await assert.rejects(verify(await issue({ emailVerified: "true" }), "test-client-id", "n".repeat(43), metadata, { now, keySet }), /identity token is invalid/u,
+    "malformed claim types must not be trusted as a verified email");
   await assert.rejects(verify(await issue({ issuer: "https://attacker.invalid" }), "test-client-id", "n".repeat(43), metadata, { now, keySet }));
   await assert.rejects(verify(await issue({ audience: "other-client" }), "test-client-id", "n".repeat(43), metadata, { now, keySet }));
   await assert.rejects(verify(await issue({ nonce: "x".repeat(43) }), "test-client-id", "n".repeat(43), metadata, { now, keySet }));
@@ -287,7 +306,9 @@ test("Google ID-token verification checks signature, issuer, audience, expiry, n
   await assert.rejects(verify(await issue({ audience: ["test-client-id", "other-client"] }), "test-client-id", "n".repeat(43), metadata, { now, keySet }));
   assert.deepEqual(await verify(await issue({ audience: ["test-client-id", "other-client"], authorizedParty: "test-client-id" }), "test-client-id", "n".repeat(43), metadata, { now, keySet }), {
     issuer: "https://accounts.google.com",
-    subject: "1234567890"
+    subject: "1234567890",
+    email: "google-user@example.test",
+    emailVerified: true
   });
   await assert.rejects(verify(await issue({ authorizedParty: "other-client" }), "test-client-id", "n".repeat(43), metadata, { now, keySet }));
   await assert.rejects(verify(await issue({}, privateKey, "unknown-key"), "test-client-id", "n".repeat(43), metadata, { now, keySet }));

@@ -292,7 +292,7 @@ test("Google primary login persists its method and waits for the USER email seco
   assert.equal(verified.requiresTotp, false);
   assert.ok(verified.session);
   const session = await prisma.session.findUniqueOrThrow({ where: { id: verified.session!.id } });
-  assert.deepEqual(session.authenticationMethods, ["federated", "otp", "mfa"]);
+  assert.deepEqual(session.authenticationMethods, ["federated", "google", "otp", "mfa"]);
 });
 
 test("Google primary login still completes a registered USER TOTP factor", integrationOptions, async () => {
@@ -310,7 +310,7 @@ test("Google primary login still completes a registered USER TOTP factor", integ
   });
   assert.deepEqual(persisted, { primaryAuthenticationMethod: "federated", status: "VERIFIED", factorChoice: "TOTP" });
   const session = await verifyLoginTotpCode(ceremony.ceremonyId, totpAt(secret, now), ceremony.deviceToken, now, "USER");
-  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: session.id } })).authenticationMethods, ["federated", "google", "otp", "mfa"]);
 });
 
 test("overlapping federated logins on one trusted device keep independent TOTP ceremonies through proof", integrationOptions, async () => {
@@ -350,8 +350,8 @@ test("overlapping federated logins on one trusted device keep independent TOTP c
   assert.equal(await getLoginChallengeFactor(second.ceremonyId, deviceToken, "USER"), "totp",
     "completing the first interaction must not revoke the other challenge");
   const secondSession = await verifyLoginTotpCode(second.ceremonyId, secondCode, deviceToken, secondProofAt, "USER");
-  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: firstSession.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
-  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: secondSession.id } })).authenticationMethods, ["federated", "otp", "mfa"]);
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: firstSession.id } })).authenticationMethods, ["federated", "google", "otp", "mfa"]);
+  assert.deepEqual((await prisma.session.findUniqueOrThrow({ where: { id: secondSession.id } })).authenticationMethods, ["federated", "google", "otp", "mfa"]);
 });
 
 test("HTTP REGISTERED login preserves a password-only session for a remembered USER TOTP browser", integrationOptions, async () => {

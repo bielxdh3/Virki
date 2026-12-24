@@ -1391,7 +1391,7 @@ async function consumeChallengeAndCreateSession(transaction: Prisma.TransactionC
   if (consumed.count !== 1) throw new SecurityMutationError();
   if (rememberDevice) await establishRememberedLoginGrant(transaction, userId, deviceIdHash, now);
   const verifiedMethods = challenge.primaryAuthenticationMethod === "federated"
-    ? ["federated", ...authenticationMethods.filter((method) => method !== "pwd" && method !== "federated")]
+    ? ["federated", "google", ...authenticationMethods.filter((method) => method !== "pwd" && method !== "federated" && method !== "google")]
     : authenticationMethods;
   return createSessionInTransaction(transaction, userId, now, verifiedMethods, deviceIdHash);
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, hasValidOidcStateAndNonce, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_SUPPORTED_ACR_VALUES, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
@@ -13,6 +14,47 @@ test("project authorization requires an active account, client, and grant", () =
   assert.equal(requiresProjectAccessInteraction("account", "client", false), true, "missing, revoked, and disabled access is denied");
   assert.equal(requiresProjectAccessInteraction(undefined, "client", true), false);
   assert.equal(requiresProjectAccessInteraction("account", undefined, true), false);
+});
+
+test("Google signup return context preserves the exact interaction and registered client", async () => {
+  const policy = await import("./authorization-policy") as unknown as {
+    createOidcInteractionReturnTo?: (uid: string, marker: string | undefined, clientId: string) => string;
+  };
+  assert.equal(typeof policy.createOidcInteractionReturnTo, "function",
+    "the issuer must bind the OIDC client to the portal's Google return path");
+  const returnTo = policy.createOidcInteractionReturnTo!("interaction-123456", "signed-marker", "client-project-a");
+  const url = new URL(returnTo, "https://portal.example.test");
+  assert.equal(url.origin, "https://portal.example.test");
+  assert.equal(url.pathname, "/interaction/interaction-123456");
+  assert.equal(url.searchParams.get("virki_auth_request"), "signed-marker");
+  assert.equal(url.searchParams.get("oidc_client_id"), "client-project-a");
+});
+
+test("virki_idp is limited to signed ID tokens from a Google-authenticated session", async () => {
+  const policy = await import("./authorization-policy") as unknown as {
+    getVirkiIdpClaim?: (use: string, authenticationMethods: readonly string[]) => Record<string, string>;
+  };
+  assert.equal(typeof policy.getVirkiIdpClaim, "function",
+    "the issuer must derive provider identity from persisted session methods");
+
+  const cases = [
+    { label: "Google-authenticated ID token", use: "id_token", methods: ["federated", "google", "otp", "mfa"], expected: { virki_idp: "google" } },
+    { label: "password session with a Google idp_hint", use: "id_token", methods: ["pwd"], expected: {} },
+    { label: "federated session without Google provenance", use: "id_token", methods: ["federated"], expected: {} },
+    { label: "Google-authenticated UserInfo", use: "userinfo", methods: ["federated", "google", "otp", "mfa"], expected: {} }
+  ];
+  for (const scenario of cases) {
+    assert.deepEqual(policy.getVirkiIdpClaim!(scenario.use, scenario.methods), scenario.expected, scenario.label);
+  }
+});
+
+test("SSO integration guide documents the additive Google issuer claims without changing ADMIN login", () => {
+  const guide = readFileSync(new URL("../../../docs/sso-integration.md", import.meta.url), "utf8");
+  assert.match(guide, /This does not change ADMIN login\./u);
+  assert.match(guide, /signed ID Token includes `virki_idp: "google"` only when its persisted session has `google` in `amr`/u);
+  assert.match(guide, /the claim is absent for persisted sessions without `google` in `amr`/u);
+  assert.match(guide, /Newly completed Google sessions report `google` in their `amr` claim/u);
+  assert.doesNotMatch(guide, /does not change ADMIN login or the Virki issuer's project OIDC contract/u);
 });
 
 test("OIDC authorizes only current active USER grants on enabled connections", () => {
