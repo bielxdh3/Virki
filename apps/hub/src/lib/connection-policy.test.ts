@@ -201,6 +201,12 @@ test("Google self-signup controls are unchecked by default, reflect the saved st
   for (const html of [createHtml, disabledEditHtml, enabledEditHtml]) {
     assert.match(html, /lang="pt-BR"/u);
     assert.match(html, /lang="en"/u);
+    assert.match(html, /Para criar uma conta nova, o e-mail do Google precisa estar verificado/u);
+    assert.match(html, /Essa conta recebe acesso apenas a esta conexão/u);
+    assert.match(html, /Um USER ativo que já tem o Google vinculado pode receber acesso a esta conexão mesmo quando a resposta do Google não inclui a verificação do e-mail/u);
+    assert.match(html, /Google email verification is required to create a new account/u);
+    assert.match(html, /That account receives access only to this connection/u);
+    assert.match(html, /An active USER already linked to Google can receive access to this connection even when the Google response does not include email verification/u);
     assert.match(html, /Contas existentes não são vinculadas só pelo e-mail/u);
     assert.match(html, /never linked by email alone/u);
   }
