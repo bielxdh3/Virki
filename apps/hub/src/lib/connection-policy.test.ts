@@ -209,6 +209,13 @@ test("Google self-signup controls are unchecked by default, reflect the saved st
     assert.match(html, /An active USER already linked to Google can receive access to this connection even when the Google response does not include email verification/u);
     assert.match(html, /Contas existentes não são vinculadas só pelo e-mail/u);
     assert.match(html, /never linked by email alone/u);
+    const signupField = namedInput(html, "allowGoogleSignup");
+    assert.match(signupField, /aria-describedby="[^"]+"/u, "the signup control keeps its connected helper text");
+    const checkboxPosition = html.indexOf(signupField);
+    const labelStart = html.lastIndexOf("<label", checkboxPosition);
+    const labelEnd = html.indexOf("</label>", checkboxPosition) + "</label>".length;
+    assert.match(html.slice(labelStart, labelEnd), /<input\b[^>]*\bname="allowGoogleSignup"[^>]*>\s*<span><span lang="pt-BR">[^<]+<\/span> \/ <span lang="en">[^<]+<\/span><\/span><\/label>/u,
+      "the checkbox and both language labels stay together as one grid item");
   }
   assert.doesNotMatch(namedInput(createHtml, "allowGoogleSignup"), /\bchecked/u, "new connections must start with self-signup disabled");
   assert.doesNotMatch(namedInput(disabledEditHtml, "allowGoogleSignup"), /\bchecked/u, "a disabled saved setting must stay unchecked");

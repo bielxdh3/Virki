@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, hasValidOidcStateAndNonce, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_SUPPORTED_ACR_VALUES, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
@@ -45,6 +46,15 @@ test("virki_idp is limited to signed ID tokens from a Google-authenticated sessi
   for (const scenario of cases) {
     assert.deepEqual(policy.getVirkiIdpClaim!(scenario.use, scenario.methods), scenario.expected, scenario.label);
   }
+});
+
+test("SSO integration guide documents the additive Google issuer claims without changing ADMIN login", () => {
+  const guide = readFileSync(new URL("../../../docs/sso-integration.md", import.meta.url), "utf8");
+  assert.match(guide, /This does not change ADMIN login\./u);
+  assert.match(guide, /signed ID Token includes `virki_idp: "google"` only when its persisted session has `google` in `amr`/u);
+  assert.match(guide, /the claim is absent for persisted sessions without `google` in `amr`/u);
+  assert.match(guide, /Newly completed Google sessions report `google` in their `amr` claim/u);
+  assert.doesNotMatch(guide, /does not change ADMIN login or the Virki issuer's project OIDC contract/u);
 });
 
 test("OIDC authorizes only current active USER grants on enabled connections", () => {
