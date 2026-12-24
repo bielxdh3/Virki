@@ -48,8 +48,7 @@ export async function POST(request: Request) {
       userId: session.user.id,
       sessionId: session.id,
       returnTo,
-      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim(),
-      now: new Date()
+      trustedClientAddress: request.headers.get("cf-connecting-ip")?.trim()
     });
     const redirectUri = new URL("/api/login/google/callback", baseUrl).href;
     const authorization = createGoogleAuthorizationUrl(credentials, metadata, { ...material, redirectUri });
