@@ -330,11 +330,12 @@ export async function resolveGoogleFederatedLoginUserId(
         if (!reserveSignupAttempt) return null;
         const email = input.email?.trim().toLowerCase();
         if (!input.emailVerified || !email || !isSingleMailboxAddress(email)) throw new GoogleFederationError();
+        // Prisma turns an insensitive `equals` into ILIKE and does not escape its wildcards.
         const existingAccount = await transaction.user.findFirst({
           where: {
             OR: [
               { emailNormalized: email },
-              { email: { equals: email, mode: "insensitive" } }
+              { email: { equals: email.replace(/[\\%_]/gu, "\\$&"), mode: "insensitive" } }
             ]
           },
           select: { id: true }

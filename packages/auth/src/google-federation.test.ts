@@ -347,6 +347,39 @@ test("expired Google signup interactions are rejected before writes after reserv
   }
 });
 
+test("Google signup compares the e-mail literally, not as an ILIKE pattern", async () => {
+  await withGoogleSignupScenario({ storedEmail: "johnXdoe@example.test" }, async (observed) => {
+    const userId = await federation!.resolveGoogleFederatedLoginUserId({
+      issuer: "https://accounts.google.com",
+      subject: "underscore-google-subject",
+      email: "john_doe@example.test",
+      emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    });
+    assert.equal(userId, "new-google-user", "another person's address must not count as this one");
+    assert.equal(observed.userCreates.length, 1);
+  });
+
+  await withGoogleSignupScenario({ storedEmail: "John_Doe@example.test" }, async (observed) => {
+    await assert.rejects(federation!.resolveGoogleFederatedLoginUserId({
+      issuer: "https://accounts.google.com",
+      subject: "case-collision-google-subject",
+      email: "john_doe@example.test",
+      emailVerified: true,
+      returnTo: "/interaction/interaction-123456?oidc_client_id=client-project-a",
+      trustedClientAddress: "198.51.100.10"
+    }), /Google sign-in could not be completed/u);
+    assert.equal(observed.userCreates.length, 0, "the same address in another case still collides");
+  });
+});
+
+function matchesIlike(value: string, pattern: string): boolean {
+  const source = pattern.replace(/\\(.)|([%_])|([.*+?^${}()|[\]\\])/gu, (_match, escaped, wildcard, special) =>
+    wildcard ? (wildcard === "%" ? ".*" : ".") : special ? `\\${special}` : /[.*+?^${}()|[\]\\]/u.test(escaped) ? `\\${escaped}` : escaped);
+  return new RegExp(`^${source}$`, "iu").test(value);
+}
+
 test("an existing Google-linked user with an active grant does not spend signup attempts", async () => {
   const resolve = (federation as unknown as { resolveGoogleFederatedLoginUserId?: (input: Record<string, unknown>) => Promise<string | null> } | undefined)?.resolveGoogleFederatedLoginUserId;
   if (!resolve) {
@@ -1052,6 +1085,7 @@ async function withGoogleUnlinkTransactions<T>(mainTransaction: Record<string, u
 }
 
 type GoogleSignupScenario = {
+  storedEmail?: string;
   interactionExists?: boolean;
   interactionExpiresAt?: Date;
   connectionAllowed?: boolean;
@@ -1136,7 +1170,10 @@ async function withGoogleSignupScenario<T>(scenario: GoogleSignupScenario, opera
       }
     },
     user: {
-      findFirst: async () => scenario.emailAccount ?? null,
+      findFirst: async (input: { where: { OR: [unknown, { email: { equals: string } }] } }) => scenario.storedEmail
+        // Prisma sends an insensitive `equals` to PostgreSQL as ILIKE without escaping it.
+        ? matchesIlike(scenario.storedEmail, input.where.OR[1].email.equals) ? { id: "other-account" } : null
+        : scenario.emailAccount ?? null,
       create: async ({ data }: { data: Record<string, unknown> }) => {
         if (scenario.failUserCreate) throw new Error("simulated account transaction failure");
         observed.writeOrder.push("user");
