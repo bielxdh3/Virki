@@ -67,7 +67,7 @@ After clone validation passes, the same committed migration set is applied to pr
 
 Ordinary additive Prisma migrations follow the same order: commit the migration with the matching schema change, allow exact-SHA CI to validate it, restore and apply all committed migrations on the backup clone, then apply those committed migrations on production under maintenance. Existing migration history is retained. Production never uses `prisma db push`, manually rewrites `_prisma_migrations`, removes named volumes, or deletes unrelated Docker resources.
 
-If any step fails after maintenance starts, the script leaves routed application and Tunnel services stopped. It does not silently resume against a partly migrated database. The operator must inspect the preserved backup and migration result, confirm the committed migration status and data invariants, and only then use the guarded maintenance-off action to resume.
+If any step fails after maintenance starts, the script leaves routed application and Tunnel services stopped. It does not silently resume against a partly migrated database. The operator must inspect the preserved backup and migration result and confirm the committed migration status and data invariants. The guarded maintenance-off action resumes only when the migration integrity checkpoint is VERIFIED, or when no live migration began; it refuses a PREPARED checkpoint. For a PREPARED checkpoint, do not remove it, the maintenance marker, or retry the deploy: follow [the recovery rules in operations](operations.md#owner-authorized-recovery-of-a-stopped-deploy-with-a-prepared-checkpoint).
 
 ## Post-deployment checks
 
