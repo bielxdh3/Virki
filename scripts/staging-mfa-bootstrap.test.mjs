@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -309,11 +309,27 @@ test("staging credential creation never deletes an existing file owned by a conc
   }
 });
 
+// Node on Windows reports 0o666 for every writable file, so mode bits cannot
+// prove an owner-only ACL there. The helper must refuse before the secret is
+// written or the database callback starts, and leave nothing behind.
+const modeBitsProveOwnerOnly = process.platform !== "win32";
+
+async function assertRefusedWithoutOwnerOnlyProof(file) {
+  let databaseStarted = false;
+  await assert.rejects(
+    withPrivateMfaCredentialFile(file, "must-never-reach-disk", async () => { databaseStarted = true; }),
+    { message: "Private staging credential permissions were not enforced." }
+  );
+  assert.equal(databaseStarted, false);
+  assert.equal(existsSync(file), false);
+}
+
 test("staging credential remains recoverable if database outcome is ambiguous", async () => {
   const dir = mkdtempSync(join(tmpdir(), "virki-mfa-credential-"));
   const file = join(dir, "test-credential.txt");
   try {
     chmodSync(dir, 0o700);
+    if (!modeBitsProveOwnerOnly) return await assertRefusedWithoutOwnerOnlyProof(file);
     await assert.rejects(withPrivateMfaCredentialFile(file, "retain-if-commit-ack-lost", async () => {
       throw new Error("simulated-post-commit-ack-loss");
     }));
@@ -329,6 +345,7 @@ test("successful credential preparation retains an owner-only file", async () =>
   const file = join(dir, "test-credential.txt");
   try {
     chmodSync(dir, 0o700);
+    if (!modeBitsProveOwnerOnly) return await assertRefusedWithoutOwnerOnlyProof(file);
     await withPrivateMfaCredentialFile(file, "created-only-in-test", async () => {});
     assert.equal(readFileSync(file, "utf8"), "created-only-in-test");
     assert.equal(statSync(file).mode & 0o077, 0);
