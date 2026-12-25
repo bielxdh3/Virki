@@ -13,6 +13,7 @@ import { recoveryChoiceLocator, selectRecoveryMethod, type RecoveryRequestMethod
 // @ts-expect-error This reviewed JS guard has no separate type declaration.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
+import { tamperFormField } from "../scripts/e2e/tamper-form-field.mts";
 
 const productionMode = process.env.VIRKI_E2E_HUB_MODE === "production";
 const portalUrl = productionMode ? "https://portal.localhost" : "https://portal.localhost:3001";
@@ -378,8 +379,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
         const before = await database.accountRecoveryRequest.count({ where: { userId: owner.id } });
         await csrf.page.getByLabel("E-mail da conta", { exact: true }).fill(ownerEmail);
         await selectRecoveryMethod(csrf.page, method);
-        await csrf.page.locator('form input[name="csrfToken"]').first()
-          .evaluate((input) => { (input as HTMLInputElement).value = "invalid-w20-csrf"; });
+        await tamperFormField(csrf.page.locator('form input[name="csrfToken"]').first(), "invalid-w20-csrf");
         const denied = csrf.page.waitForResponse((response) =>
           response.request().method() === "POST" && new URL(response.url()).origin === portalUrl &&
           new URL(response.url()).pathname === "/recover");
@@ -2477,9 +2477,7 @@ test("recovery form rejects a tampered CSRF token without minting capability coo
     const before = await database.accountRecoveryRequest.count({ where: { userId: fixture.user.id } });
     await page.getByLabel("E-mail da conta", { exact: true }).fill(fixture.user.email);
     await selectRecoveryMethod(page, "TOTP_EMAIL");
-    await page.locator('form input[name="csrfToken"]').first().evaluate((input) => {
-      (input as HTMLInputElement).value = "invalid-tampered-csrf";
-    });
+    await tamperFormField(page.locator('form input[name="csrfToken"]').first(), "invalid-tampered-csrf");
     const denied = page.waitForResponse((response) => response.request().method() === "POST" &&
       new URL(response.url()).origin === base && new URL(response.url()).pathname === "/recover");
     await page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();

@@ -13,6 +13,7 @@ import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error The shared safety guard is intentionally a JavaScript module.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
+import { tamperFormField } from "../scripts/e2e/tamper-form-field.mts";
 
 const hub = "https://hub.localhost:3001";
 const dbUrl = process.env.VIRKI_E2E_DATABASE_URL?.trim();
@@ -291,9 +292,7 @@ test("Chromium ADMIN: actual Hub RP passkey enrollment and PASSKEY_ADMIN recover
       "the Hub must never offer recovery codes for ADMIN accounts").toHaveCount(0);
     await target.page.getByLabel("E-mail da conta", { exact: true }).fill(owner.email);
     await selectRecoveryMethod(target.page, "PASSKEY_ADMIN");
-    await target.page.locator('form input[name="csrfToken"]').first().evaluate(input => {
-      (input as HTMLInputElement).value = "invalid-test-only-csrf";
-    });
+    await tamperFormField(target.page.locator('form input[name="csrfToken"]').first(), "invalid-test-only-csrf");
     const csrfDenial = target.page.waitForResponse(response => new URL(response.url()).pathname === "/recover" &&
       response.request().method() === "POST" && Boolean(response.request().headers()["next-action"]));
     await target.page.getByRole("button", { name: "Solicitar recuperação", exact: true }).click();

@@ -12,6 +12,7 @@ import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 // @ts-expect-error This JavaScript safety helper has no declaration file.
 import { assertDisposableCoreTestDatabase } from "../scripts/core-test-database-safety.mjs";
+import { tamperFormField } from "../scripts/e2e/tamper-form-field.mts";
 
 const productionHubMode = process.env.VIRKI_E2E_HUB_MODE === "production";
 const portalUrl = productionHubMode ? "https://portal.localhost" : "https://portal.localhost:3001";
@@ -674,7 +675,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await activeNameInput.fill("Draft preserved after authorization rejection");
     const csrfField = activeEditDetails.locator('input[name="csrfToken"]');
     const validCsrf = await csrfField.inputValue();
-    await csrfField.evaluate((element) => { (element as HTMLInputElement).value = "invalid-e2e-csrf"; });
+    await tamperFormField(csrfField, "invalid-e2e-csrf");
     await saveButton.click();
     await expect(activeEditDetails.getByRole("alert")).toContainText("Não foi possível confirmar sua autorização");
     await expect(activeEditDetails.getByRole("alert")).toContainText("valores enviados foram mantidos");
