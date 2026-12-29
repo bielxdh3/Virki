@@ -4,9 +4,8 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword, hashSessionToken } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
-import { decryptEmailPayload } from "@virki/auth/email";
 import { hashGoogleSubject } from "@virki/auth/google-federation";
-import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
@@ -78,9 +77,14 @@ test("with Google signup disabled for the project, no account is created", async
   const connection = await createConnection(false);
   const identity = newIdentity(`${randomUUID()}.google-off@e2e.invalid`);
   await withPage(browser, async (page, context) => {
+    await interceptProjectCallback(page);
     await startProjectAuthorization(page, connection.clientId);
     await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/\/login\?error=google-login/u);
+    await expect(page).toHaveURL(/https:\/\/rp\.e2e\.invalid\/callback\?/u);
+    const callback = new URL(page.url());
+    expect(callback.searchParams.get("state")).toBeTruthy();
+    expect(callback.searchParams.get("error")).toBe("access_denied");
+    expect(callback.searchParams.get("code")).toBeNull();
     expect(await hasSession(context)).toBe(false);
   });
   expect(await prisma.user.count({ where: { emailNormalized: identity.email } })).toBe(0);
@@ -91,15 +95,15 @@ test("with Google signup enabled for the project, the account is created with ac
   const connection = await createConnection(true);
   const identity = newIdentity(`${randomUUID()}.google-on@e2e.invalid`);
   await withPage(browser, async (page, context) => {
+    await interceptProjectCallback(page);
     await startProjectAuthorization(page, connection.clientId);
     await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
-    const ceremony = new URL(page.url()).searchParams.get("ceremony")!;
-    await page.getByLabel("Código").fill(await readLoginCode(identity.email, ceremony));
-    const verified = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/login/verify");
-    await page.getByRole("button", { name: "Continuar", exact: true }).click();
-    expect((await verified).headers().location).toContain("/interaction/");
-    await expect.poll(() => hasSession(context)).toBe(true);
+    await expect(page).toHaveURL(/https:\/\/rp\.e2e\.invalid\/callback\?/u);
+    const callback = new URL(page.url());
+    expect(callback.searchParams.get("state")).toBeTruthy();
+    expect(callback.searchParams.get("code")).toBeTruthy();
+    expect(callback.searchParams.get("error")).toBeNull();
+    expect(await hasSession(context)).toBe(true);
   });
   const user = await prisma.user.findUniqueOrThrow({
     where: { emailNormalized: identity.email },
@@ -193,6 +197,14 @@ async function startProjectAuthorization(page: Page, clientId: string): Promise<
   await expect(page).toHaveURL(/\/login\?.*returnTo=%2Finteraction/u);
 }
 
+async function interceptProjectCallback(page: Page): Promise<void> {
+  await page.route("https://rp.e2e.invalid/callback**", (route) => route.fulfill({
+    status: 200,
+    contentType: "text/plain",
+    body: "Project callback received."
+  }));
+}
+
 async function withPage(browser: Browser, run: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {
   const context = await browser.newContext();
   try {
@@ -240,12 +252,4 @@ async function createConnection(allowGoogleSignup: boolean): Promise<{ id: strin
     },
     select: { id: true, clientId: true }
   });
-}
-
-async function readLoginCode(email: string, ceremonyId: string): Promise<string> {
-  const message = await prisma.emailOutboxMessage.findFirstOrThrow({
-    where: { idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremonyId)}`, recipientEmail: email },
-    select: { payload: true }
-  });
-  return decryptEmailPayload(message.payload).code!;
 }
