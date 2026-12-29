@@ -81,6 +81,7 @@ test("export uses the bounded safe field allowlist and pseudonymizes actors with
   assert.equal(entry.actorRef, hashAuditIdentifier("actor-123"));
   assert.equal(entry.actorRole, "ADMIN");
   assert.equal(entry.schemaVersion, 1);
+  assert.ok(typeof entry.metadata === "string", "metadata is exported as serialized text");
   assert.match(entry.metadata, /"source":"hub-login"/u);
   assert.match(entry.metadata, /"enabled":false/u);
   assert.doesNotMatch(JSON.stringify(entry), /private@example|synthetic-secret|actor-123|actorEmailHash|actorUserId|"message"/u);
