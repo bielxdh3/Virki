@@ -74,7 +74,7 @@ async function readAdminEmailCode(database: PrismaClient, email: string, request
   return code!;
 }
 
-test("ADMIN credential change keeps a mismatched-password email proof pending and accepts two methods", async ({ browser }) => {
+test("ADMIN proof continuation keeps email verification pending without reusing the password field", async ({ browser }) => {
   test.setTimeout(180_000);
   const context = await browser.newContext();
   const database = await confirmedDatabase();
@@ -163,6 +163,36 @@ test("ADMIN credential change keeps a mismatched-password email proof pending an
     expect(await verifyPassword(admin.passwordHash ?? "", normalPassword)).toBe(true);
     expect(await database.administrativeRecoveryCode.count({ where: { userId: admin.id } })).toBe(0);
     await expect(page.getByText(/Códigos de recuperação/u)).toHaveCount(0);
+    await page.goto(`${hubUrl}/admin/security`);
+    const proofForm = page.locator(".admin-security-task-panel > form");
+    await proofForm.getByRole("button", { name: /Senha de administrador/u }).click();
+    await proofForm.getByRole("button", { name: /Código por e-mail/u }).click();
+    await proofForm.locator('input[name="administrativePassword"]').fill(newAdminPassword);
+    await proofForm.getByRole("button", { name: "Confirmar ação", exact: true }).click();
+
+    const emailCode = proofForm.locator('input[name="emailCode"]');
+    await expect(emailCode).toBeVisible();
+    const emailCodeIsEmpty = await emailCode.evaluate((input) => input instanceof HTMLInputElement && input.value === "");
+    expect(emailCodeIsEmpty).toBe(true);
+    const passwordAppearsInTextInput = await proofForm.locator('input:not([type="hidden"]):not([type="password"]), textarea').evaluateAll(
+      (fields, password) => fields.some((field) =>
+        (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value === password
+      ),
+      newAdminPassword
+    );
+    expect(passwordAppearsInTextInput).toBe(false);
+
+    const emailRequestKey = await proofForm.locator('input[name="requestKey"]').inputValue();
+    const emailRequestKeyHash = hashRecoveryRequestKey(emailRequestKey);
+    await readAdminEmailCode(database, email, emailRequestKey);
+    const emailPendingProof = await database.securityElevation.findUniqueOrThrow({
+      where: { requestKeyHash: emailRequestKeyHash },
+      select: { status: true, scope: true, sessionId: true, credentialKeyVersion: true, protocolVersion: true }
+    });
+    expect(emailPendingProof).toEqual({
+      status: "PENDING", scope: "ACCOUNT_STATE_CHANGE", sessionId: session.id,
+      credentialKeyVersion: 2, protocolVersion: ELEVATION_PROTOCOL_VERSION
+    });
   } finally {
     await context.close();
     await database.$disconnect();
