@@ -15,7 +15,7 @@ test("Google login failure returns a marked OIDC interaction for the issuer to f
   assert.equal(failure.searchParams.get("oidc_client_id"), "project-client");
   assert.equal(failure.searchParams.get("tab"), "one");
   assert.equal(failure.searchParams.get("virki_login_error"), "google");
-}
+});
 
 test("Google login failure leaves unrelated, incomplete, or cross-origin return targets on the Virki login path", () => {
   const failures = [
