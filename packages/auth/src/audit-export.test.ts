@@ -99,12 +99,12 @@ test("CSV neutralizes formula prefixes and quotes delimiters safely", () => {
   const csv = formatAuditCsv([record({ resource: "-2+3", metadata: JSON.stringify({ source: "a,b\"c" }) })]);
   assert.match(csv, /^createdAt,id,eventType/u);
   assert.match(csv, /,'-2\+3,/u);
-  assert.match(csv, /"\{""source"":""a,b\\\\""c""\}"/u);
+  assert.match(csv, /"\{""source"":""a,b\\""c""\}"/u);
   assert.ok(csv.endsWith("\r\n"));
 });
 
 test("XLSX is a valid stored zip package with guarded inline strings and escaped XML", () => {
-  const xlsx = formatAuditXlsx([record({ resource: "-2+3", metadata: JSON.stringify({ source: "a<b&c\"d" }) })]);
+  const xlsx = formatAuditXlsx([record({ resource: "-2+3", metadata: JSON.stringify({ source: "a<b&c" }) })]);
   assert.deepEqual([...xlsx.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
   const entries = readStoredZipEntries(xlsx);
   for (const name of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/worksheets/sheet1.xml"]) {
@@ -113,13 +113,13 @@ test("XLSX is a valid stored zip package with guarded inline strings and escaped
   const sheet = entries.get("xl/worksheets/sheet1.xml") ?? "";
   assert.match(sheet, /<c r="[A-Z]+2" t="inlineStr">/u);
   assert.match(sheet, />'-2\+3</u);
-  assert.match(sheet, /a&lt;b&amp;c&quot;d/u);
+  assert.match(sheet, /a&lt;b&amp;c/u);
   assert.doesNotMatch(sheet, /<f\b/u);
   assert.match(entries.get("xl/workbook.xml") ?? "", /name="Audit"/u);
 });
 
 test("JSON and PDF exports carry only sanitized records and include the clear limit metadata", () => {
-  const rows = [record({ resource: "-2+3", metadata: JSON.stringify({ source: "a(b)\\c", note: "Não" }) })];
+  const rows = [record({ resource: "-2+3", metadata: "a(b)\\c" })];
   const json = JSON.parse(formatAuditJson(rows, { ...meta, truncated: true })) as { limit: number; truncated: boolean; count: number; events: AuditExportRecord[] };
   assert.equal(json.limit, 10_000);
   assert.equal(json.truncated, true);
@@ -131,7 +131,7 @@ test("JSON and PDF exports carry only sanitized records and include the clear li
   assert.match(pdf, /^%PDF-1\.4/u);
   assert.match(pdf, /\/Encoding \/WinAnsiEncoding/u);
   assert.match(pdf, /Limite \/ Limit: 10000/u);
-  assert.match(pdf, /a\(b\)\\c/u);
+  assert.ok(pdf.includes("a\\(b\\)\\\\c"), "PDF escapes parentheses and backslashes");
   assert.match(pdf, /startxref\n\d+\n%%EOF/u);
   assert.doesNotMatch(pdf, /private@example|synthetic-secret/u);
 

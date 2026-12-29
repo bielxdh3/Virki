@@ -11,6 +11,7 @@
     "./constants": "./src/constants.ts",
     "./date-time": "./src/date-time.ts",
     "./audit-query": "./src/audit-query.ts",
+    "./audit-export": "./src/audit-export.ts",
     "./audit": "./src/audit.ts",
     "./csrf": "./src/csrf.ts",
     "./email": "./src/email.ts",
