@@ -652,9 +652,7 @@ test("actual issuer preserves idp_hint=google when prompt=login needs fresh reau
   const fixture = await seed();
   const client = browser();
   client.setSession((await createSession(fixture.userId)).token);
-  const response = await client.request(authorization(fixture.clientId, { prompt: "login", idp_hint: "google" }));
-  assert.equal(response.status, 303);
-  const login = new URL(response.headers.get("location")!, origin);
+  const login = await client.follow(authorization(fixture.clientId, { prompt: "login", idp_hint: "google" }));
   assert.equal(login.pathname, "/login");
   assert.equal(login.searchParams.get("idp_hint"), "google");
   assert.equal(login.searchParams.get("reauth"), "1");
@@ -700,7 +698,14 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
     await prisma.session.update({ where: { id: centralSession.id }, data: { authenticationMethods: scenario.methods } });
     const client = browser();
     client.setSession(session.token);
-    const callback = await client.follow(authorization(fixture.clientId, scenario.idpHint ? { idp_hint: scenario.idpHint } : {}));
+    const callback = await client.follow(authorization(fixture.clientId, {
+      ...(scenario.idpHint ? { idp_hint: scenario.idpHint } : {}),
+      acr_values: "urn:virki:loa:1 urn:virki:loa:2",
+      claims: JSON.stringify({ id_token: {
+        acr: { essential: true, values: ["urn:virki:loa:1", "urn:virki:loa:2"] },
+        amr: { essential: true }
+      } })
+    }));
     const code = callback.searchParams.get("code");
     assert.ok(code, `${scenario.label} completes its registered project authorization`);
 
