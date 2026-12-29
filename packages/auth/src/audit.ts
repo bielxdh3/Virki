@@ -161,7 +161,7 @@ export async function writeAuditLogInTransaction(
 }
 
 const PERSISTED_METADATA_KEYS = new Set([
-  "source", "cloudflareAccessPresent", "userAgentHash", "requestId", "route", "method", "requestRef", "ceremonyRef", "deviceRef", "targetRef", "userRef", "connectionRef", "clientRef", "invitationRef", "emailRef", "verificationFactor", "rememberedBrowser", "enabled", "scope", "error", "revokedCount", "deletedCount", "deletedRateLimitCount", "retentionDays", "redirectUrisChanged", "launchUrlConfigured", "originChanged", "redirectUriCount", "accessJwtRequired", "accessJwtStatus", "accessJwtReason", "nameChanged", "slugChanged", "launchUrlChanged"
+  "source", "cloudflareAccessPresent", "userAgentHash", "requestId", "route", "method", "requestRef", "ceremonyRef", "deviceRef", "targetRef", "userRef", "connectionRef", "clientRef", "invitationRef", "emailRef", "verificationFactor", "rememberedBrowser", "enabled", "scope", "error", "revokedCount", "deletedCount", "deletedRateLimitCount", "retentionDays", "redirectUrisChanged", "launchUrlConfigured", "originChanged", "redirectUriCount", "accessJwtRequired", "accessJwtStatus", "accessJwtReason", "nameChanged", "slugChanged", "launchUrlChanged", "exportFormat", "exportedCount", "truncated"
 ]);
 export function safePersistedAuditMetadata(value: unknown): AuditMetadata | undefined {
   const sanitized = sanitizeAuditMetadata(value as AuditMetadata);
