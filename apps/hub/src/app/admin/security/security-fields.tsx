@@ -75,10 +75,10 @@ export function AdminSecurityProofSelection({
         </button>;
       })}
     </div>
-    {validPair && (emailPending || proofComplete) ? <div className="form-stack admin-security-factor-inputs">
+    {validPair && (emailPending || proofComplete) ? <div key="email-proof" className="form-stack admin-security-factor-inputs">
       {emailPending && selectedMethods.includes("EMAIL") && <label>Código por e-mail<input name="emailCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
       {proofComplete && <p className="muted">Os dois meios foram confirmados.</p>}
-    </div> : validPair ? <div className="form-stack admin-security-factor-inputs">
+    </div> : validPair ? <div key="factor-proof" className="form-stack admin-security-factor-inputs">
       {selectedMethods.includes("ADMIN_PASSWORD") && <label>{setupMode ? "Senha atual da conta" : "Senha de administrador"}<input name="administrativePassword" type="password" autoComplete="current-password" maxLength={256} required /></label>}
       {selectedMethods.includes("TOTP") && <label>Código do app autenticador<input name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
       {selectedMethods.includes("PASSKEY") && <p className="muted">Ao confirmar, o dispositivo pedirá sua chave de acesso.</p>}
