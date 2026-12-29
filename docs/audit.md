@@ -59,7 +59,7 @@ Date intervals require both dates, cover at most 366 inclusive calendar days and
 
 ## Export
 
-The ADMIN audit view offers one `Exportar` / `Export` action with CSV, XLSX, JSON and PDF formats. It exports the current filters across all result pages, ignoring the selected page, with a deterministic order and a hard limit of 10,000 events. The response reports the limit, exported count and whether the result was truncated via `X-Virki-Audit-Export-*` headers; JSON and PDF include the same limit/truncation metadata. The UI shows the limit without an explanatory help paragraph.
+The ADMIN audit view offers one `Exportar` / `Export` action with CSV, XLSX, JSON and PDF formats. It exports the current filters across all result pages, ignoring the selected page, with a deterministic order and a hard limit of 10,000 events. The response reports the limit, exported count and whether the result was truncated via `X-Virki-Audit-Export-*` headers; JSON and PDF include the same limit/truncation metadata, and truncated downloads include `-truncated` in the filename. The UI shows the limit without an explanatory help paragraph.
 
 Only a verified ADMIN session with MFA in the Hub surface passes the export guard: selected perimeter check, same-origin POST, session-bound CSRF token, active ADMIN role and MFA enrollment state. Export is a download endpoint; responses are `no-store` attachments. Every successful export appends one required `AUDIT_LOG_EXPORTED` event attributed to the ADMIN session with format, exported count and truncation flag; audit failure fails the export closed.
 

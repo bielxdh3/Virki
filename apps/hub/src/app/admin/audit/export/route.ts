@@ -1,7 +1,7 @@
 import { cookies, headers } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 import { createAuditRequestMetadata, hashAuditSessionReference, writeAuditLogRequired } from "@virki/auth";
-import { AUDIT_EXPORT_MAX_ROWS, buildAuditExportRecord, parseAuditExportFormat, renderAuditExport } from "@virki/auth/audit-export";
+import { AUDIT_EXPORT_MAX_ROWS, buildAuditExportFilename, buildAuditExportRecord, parseAuditExportFormat, renderAuditExport } from "@virki/auth/audit-export";
 import { AuditFilterError, buildAuditQuery, parseAuditFilters, type AuditSearchParams } from "@virki/auth/audit-query";
 import { SESSION_COOKIE_NAME } from "@virki/auth/constants";
 import { CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
           truncated
         }
       });
-      const filename = `virki-audit-${exportedAt.toISOString().replace(/[-:]/gu, "").replace(/\.\d+Z$/u, "Z")}.${rendered.extension}`;
+      const filename = buildAuditExportFilename(exportedAt, rendered.extension, truncated);
       return new NextResponse(rendered.body, {
         status: 200,
         headers: {

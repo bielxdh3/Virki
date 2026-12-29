@@ -5,6 +5,7 @@ import {
   AUDIT_EXPORT_COLUMNS,
   AUDIT_EXPORT_FORMATS,
   AUDIT_EXPORT_MAX_ROWS,
+  buildAuditExportFilename,
   buildAuditExportRecord,
   formatAuditCsv,
   formatAuditJson,
@@ -90,6 +91,14 @@ test("export uses the bounded safe field allowlist and pseudonymizes actors with
   assert.equal(unsafe.resource, "");
   assert.equal(unsafe.actorRole, "");
   assert.equal(unsafe.route, "");
+});
+
+test("download filenames distinguish capped exports in every format", () => {
+  const date = new Date(exportedAt);
+  assert.equal(buildAuditExportFilename(date, "csv", false), "virki-audit-20261229T120000Z.csv");
+  for (const format of AUDIT_EXPORT_FORMATS) {
+    assert.equal(buildAuditExportFilename(date, format, true), `virki-audit-20261229T120000Z-truncated.${format}`);
+  }
 });
 
 test("CSV neutralizes formula prefixes and quotes delimiters safely", () => {

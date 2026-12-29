@@ -41,7 +41,7 @@ export type AuditExportSourceRow = {
 
 export type AuditExportRecord = Record<AuditExportColumn, string | number>;
 export type AuditExportMeta = { exportedAt: string; limit: number; truncated: boolean };
-export type RenderedAuditExport = { body: string | Uint8Array<ArrayBuffer>; contentType: string; extension: string };
+export type RenderedAuditExport = { body: string | Uint8Array<ArrayBuffer>; contentType: string; extension: AuditExportFormat };
 
 const outcomes = new Set(["SUCCESS", "FAILURE", "DENIED", "INFO"]);
 const safeIdentifier = (value: string | null | undefined): string => value && /^[A-Za-z0-9_.-]{1,100}$/u.test(value) ? value : "";
@@ -51,6 +51,11 @@ const safeRoute = (value: string | null | undefined): string => value && /^\/[a-
 
 export function parseAuditExportFormat(value: string | null | undefined): AuditExportFormat | null {
   return typeof value === "string" && (AUDIT_EXPORT_FORMATS as readonly string[]).includes(value) ? value as AuditExportFormat : null;
+}
+
+export function buildAuditExportFilename(exportedAt: Date, extension: AuditExportFormat, truncated: boolean): string {
+  const timestamp = exportedAt.toISOString().replace(/[-:]/gu, "").replace(/\.\d+Z$/u, "Z");
+  return `virki-audit-${timestamp}${truncated ? "-truncated" : ""}.${extension}`;
 }
 
 export function buildAuditExportRecord(row: AuditExportSourceRow): AuditExportRecord {
