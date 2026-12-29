@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, hasValidOidcStateAndNonce, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_SUPPORTED_ACR_VALUES, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
+import { createOidcAuthRequestMarker, getOidcAuthenticationContext, hasValidOidcAuthorizationQuery, hasValidOidcStateAndNonce, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_SUPPORTED_ACR_VALUES, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresOidcMultiFactorAuthentication, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
 const activeUserGrant = {
   revokedAt: null,
@@ -55,7 +55,7 @@ test("SSO integration guide documents the additive Google issuer claims without 
   assert.match(guide, /signed ID Token includes `virki_idp: "google"` only when its persisted session has `google` in `amr`/u);
   assert.match(guide, /the claim is absent for persisted sessions without `google` in `amr`/u);
   assert.match(guide, /Newly completed Google sessions report `google` in their `amr` claim/u);
-  assert.match(guide, /without an active TOTP or passkey can complete the session with the verified Google identity and proceed directly to the OIDC interaction without an email-code page/u);
+  assert.match(guide, /without active TOTP or passkey can complete Google sign-in without an email-code page when the project accepts `loa:1`/u);
   assert.match(guide, /a failed or unavailable Google flow returns to the registered project callback with an OIDC error/u);
   assert.match(guide, /`amr: \["federated", "google"\]` and `acr: "urn:virki:loa:1"`/u);
   assert.doesNotMatch(guide, /does not change ADMIN login or the Virki issuer's project OIDC contract/u);
@@ -223,6 +223,21 @@ test("essential MFA ACR overrides mixed voluntary values only when its own requi
   assert.equal(requiresOidcAssuranceInteraction({ requestedAcrValues: undefined, currentAcr: "urn:virki:loa:1", authenticationMethods: ["pwd"], essentialAcr: anySupportedAcr }), false);
   assert.equal(requiresOidcAssuranceInteraction({ requestedAcrValues, currentAcr: "urn:virki:loa:1", authenticationMethods: ["pwd"], essentialAcr: unsupported }), true);
   assert.equal(requiresOidcAssuranceInteraction({ requestedAcrValues, currentAcr: "urn:virki:loa:1", authenticationMethods: ["pwd"], essentialAcr: malformed }), true);
+});
+
+test("Google no-factor email bypass is denied for loa:2-only requests and reauthentication", async () => {
+  assert.equal(requiresOidcMultiFactorAuthentication({}), false);
+  assert.equal(requiresOidcMultiFactorAuthentication({ requestedAcrValues: "urn:virki:loa:2" }), true);
+  assert.equal(requiresOidcMultiFactorAuthentication({ requestedAcrValues: "urn:virki:loa:1 urn:virki:loa:2" }), false);
+  assert.equal(requiresOidcMultiFactorAuthentication({
+    essentialAcr: { required: true, valid: true, values: ["urn:virki:loa:2"] }
+  }), true);
+  assert.equal(requiresOidcMultiFactorAuthentication({
+    essentialAcr: { required: true, valid: true, values: ["urn:virki:loa:1", "urn:virki:loa:2"] }
+  }), false);
+  assert.equal(requiresOidcMultiFactorAuthentication({
+    essentialAcr: { required: true, valid: false, values: [] }
+  }), true);
 });
 
 test("OIDC ACR alternatives allow a fresh password session without an MFA redirect loop", () => {

@@ -44,6 +44,32 @@ test("Google account linking requires a recent local MFA or passkey session", ()
   assert.equal(hasProof(new Date(now.getTime() + 1), ["webauthn"], now), false);
 });
 
+test("Google OIDC interaction context markers bind the project hint, assurance, client, and interaction", () => {
+  const create = (federation as unknown as { createGoogleOidcInteractionContextMarker?: (input: Record<string, unknown>, key: string) => string } | undefined)?.createGoogleOidcInteractionContextMarker;
+  const read = (federation as unknown as { readGoogleOidcInteractionContextMarker?: (value: string, uid: string, clientId: string, key: string, nowMs?: number) => unknown } | undefined)?.readGoogleOidcInteractionContextMarker;
+  if (!create || !read) {
+    assert.fail("Google skip-email decisions must use an issuer-signed interaction context");
+    return;
+  }
+
+  const key = "ab".repeat(32);
+  const startedAtMs = Date.parse("2026-12-29T16:00:00.000Z");
+  const input = {
+    uid: "interaction_google_123",
+    clientId: "project-client",
+    startedAtMs,
+    googleIdpHint: true,
+    requiresMfa: false
+  };
+  const marker = create(input, key);
+  assert.deepEqual(read(marker, input.uid, input.clientId, key, startedAtMs + 1_000), input);
+  assert.equal(read(marker, "interaction_other_123", input.clientId, key, startedAtMs + 1_000), null);
+  assert.equal(read(marker, input.uid, "another-project", key, startedAtMs + 1_000), null);
+  assert.equal(read(marker, input.uid, input.clientId, "cd".repeat(32), startedAtMs + 1_000), null);
+  assert.equal(read(`${marker.slice(0, -1)}A`, input.uid, input.clientId, key, startedAtMs + 1_000), null);
+  assert.equal(read(marker, input.uid, input.clientId, key, startedAtMs + 10 * 60_000 + 1), null);
+});
+
 test("only active USER accounts can complete Google federated login", () => {
   const eligible = federation?.isGoogleLoginAccountEligible;
   if (!eligible) {

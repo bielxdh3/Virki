@@ -95,4 +95,20 @@ test("only the portal login links to the configured Hub hostname", async (contex
   redirectedTo = null;
   await assert.rejects(() => LoginPage({ searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo }) }));
   assert.equal(redirectedTo, interactionReturnTo, "an existing portal session must resume the interaction normally");
+
+  redirectedTo = null;
+  await assert.rejects(() => LoginPage({ searchParams: Promise.resolve({ idp_hint: "google", reauth: "1", returnTo: interactionReturnTo }) }));
+  assert.equal(redirectedTo, `/api/login/google/start?returnTo=${encodeURIComponent(interactionReturnTo)}&reauth=1`,
+    "a fresh Google reauthentication request must continue automatically to Google");
+
+  host = "hub.synthetic.invalid";
+  session = null;
+  redirectedTo = null;
+  const hubHintMarkup = renderToStaticMarkup(await LoginPage({
+    searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo })
+  }));
+  assert.match(hubHintMarkup, /name="email"/u);
+  assert.doesNotMatch(hubHintMarkup, /api\/login\/google\/start/u,
+    "a project Google hint must not send the ADMIN login to unavailable Hub Google routes");
+  assert.equal(redirectedTo, null);
 });

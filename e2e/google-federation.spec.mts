@@ -77,11 +77,7 @@ test("with Google signup disabled for the project, no account is created", async
   const connection = await createConnection(false);
   const identity = newIdentity(`${randomUUID()}.google-off@e2e.invalid`);
   await withPage(browser, async (page, context) => {
-    await interceptProjectCallback(page);
-    await startProjectAuthorization(page, connection.clientId);
-    await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/https:\/\/rp\.e2e\.invalid\/callback\?/u);
-    const callback = new URL(page.url());
+    const callback = await startProjectGoogleLogin(page, connection.clientId, identity);
     expect(callback.searchParams.get("state")).toBeTruthy();
     expect(callback.searchParams.get("error")).toBe("access_denied");
     expect(callback.searchParams.get("code")).toBeNull();
@@ -95,11 +91,7 @@ test("with Google signup enabled for the project, the account is created with ac
   const connection = await createConnection(true);
   const identity = newIdentity(`${randomUUID()}.google-on@e2e.invalid`);
   await withPage(browser, async (page, context) => {
-    await interceptProjectCallback(page);
-    await startProjectAuthorization(page, connection.clientId);
-    await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/https:\/\/rp\.e2e\.invalid\/callback\?/u);
-    const callback = new URL(page.url());
+    const callback = await startProjectGoogleLogin(page, connection.clientId, identity);
     expect(callback.searchParams.get("state")).toBeTruthy();
     expect(callback.searchParams.get("code")).toBeTruthy();
     expect(callback.searchParams.get("error")).toBeNull();
@@ -113,6 +105,39 @@ test("with Google signup enabled for the project, the account is created with ac
   expect(user.role).toBe("USER");
   expect(user.projectGrants).toEqual([{ connectionId: connection.id }]);
   expect(user.federatedIdentities).toEqual([{ subjectHash: hashGoogleSubject(issuer, identity.subject) }]);
+});
+
+test("project Google login without idp_hint still requires email for a no-factor USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-no-hint@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await startProjectAuthorization(page, connection.clientId);
+    await continueWithGoogle(page, identity);
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
+});
+
+test("a project loa:2-only acr_values request keeps the email proof for a no-factor Google USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-loa2@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+    await startProjectAuthorization(page, connection.clientId, { idpHint: "google", acrValues: "urn:virki:loa:2" });
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
+});
+
+test("an essential loa:2 claim keeps the email proof for a no-factor Google USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-essential-loa2@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+    await startProjectAuthorization(page, connection.clientId, { idpHint: "google", essentialAcrValue: "urn:virki:loa:2" });
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
 });
 
 test("USER links Google from account security, unlinks it, and can no longer sign in with it", async ({ browser }) => {
@@ -180,10 +205,14 @@ async function signInWithGoogle(page: Page, identity: Identity): Promise<void> {
   await continueWithGoogle(page, identity);
 }
 
-async function startProjectAuthorization(page: Page, clientId: string): Promise<void> {
+async function startProjectAuthorization(page: Page, clientId: string, options: {
+  idpHint?: "google";
+  acrValues?: string;
+  essentialAcrValue?: string;
+} = {}): Promise<void> {
   const discovery = await page.request.get(`${portalUrl}/.well-known/openid-configuration`);
   const url = new URL((await discovery.json() as { authorization_endpoint: string }).authorization_endpoint);
-  url.search = new URLSearchParams({
+  const parameters = new URLSearchParams({
     client_id: clientId,
     redirect_uri: "https://rp.e2e.invalid/callback",
     response_type: "code",
@@ -192,17 +221,38 @@ async function startProjectAuthorization(page: Page, clientId: string): Promise<
     nonce: randomBytes(32).toString("base64url"),
     code_challenge: randomBytes(32).toString("base64url"),
     code_challenge_method: "S256"
-  }).toString();
+  });
+  if (options.idpHint) parameters.set("idp_hint", options.idpHint);
+  if (options.acrValues) parameters.set("acr_values", options.acrValues);
+  if (options.essentialAcrValue) parameters.set("claims", JSON.stringify({ id_token: { acr: { essential: true, value: options.essentialAcrValue } } }));
+  url.search = parameters.toString();
   await page.goto(url.href);
-  await expect(page).toHaveURL(/\/login\?.*returnTo=%2Finteraction/u);
 }
 
-async function interceptProjectCallback(page: Page): Promise<void> {
-  await page.route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, (route) => route.fulfill({
-    status: 200,
-    contentType: "text/plain",
-    body: "Project callback received."
-  }));
+async function startProjectGoogleLogin(page: Page, clientId: string, identity: Identity): Promise<URL> {
+  await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+  const callbackRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
+  });
+  let navigationFailure: unknown;
+  try {
+    await startProjectAuthorization(page, clientId, { idpHint: "google" });
+  } catch (error) {
+    navigationFailure = error;
+  }
+  const request = await callbackRequest;
+  if (navigationFailure && page.url() !== "chrome-error://chromewebdata/" && !isProjectCallbackUrl(page.url())) throw navigationFailure;
+  return new URL(request.url());
+}
+
+function isProjectCallbackUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
+  } catch {
+    return false;
+  }
 }
 
 async function withPage(browser: Browser, run: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {

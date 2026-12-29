@@ -26,7 +26,7 @@ import {
 import { startLoginCeremony, DEVICE_COOKIE_NAME, getLoginCeremonyDeviceCookieName, SECURITY_CEREMONY_TTL_MS } from "@virki/auth/security";
 import { createLoginResponseAfterRequiredAudit } from "../../../../../lib/login-audit";
 import { getSurface, getSurfaceBaseUrl } from "../../../../../lib/surface";
-import { createGoogleLoginFailureUrl, isGoogleProjectInteractionReturnTo } from "../google-login-return-to";
+import { canSkipGoogleEmailProof, createGoogleLoginFailureUrl } from "../google-login-return-to";
 
 export const dynamic = "force-dynamic";
 
@@ -102,7 +102,9 @@ export async function GET(request: Request) {
       undefined,
       () => new Date(),
       "federated",
-      isGoogleProjectInteractionReturnTo(attempt.returnTo, baseUrl) ? "SKIP_IF_NO_FACTOR" : "REQUIRE"
+      canSkipGoogleEmailProof(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY, attempt.reauth)
+        ? "SKIP_IF_NO_FACTOR"
+        : "REQUIRE"
     );
     if (ceremony.kind === "SESSION") {
       const projectFailure = createGoogleLoginFailureUrl(attempt.returnTo, baseUrl);
