@@ -49,7 +49,6 @@ export function AdminSecurityProofSelection({
   selectedMethods,
   availableMethods = ["ADMIN_PASSWORD", "TOTP", "PASSKEY", "EMAIL"],
   emailPending = false,
-  proofComplete = false,
   setupMode = false,
   proofLocked = false,
   hiddenMethods = [],
