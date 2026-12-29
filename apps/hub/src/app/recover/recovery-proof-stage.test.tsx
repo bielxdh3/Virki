@@ -35,29 +35,26 @@ test("EMAIL + TOTP request renders exactly its required proof forms with bound r
   assert.doesNotMatch(html, /aprovação de outro administrador ativo/u);
 });
 
-test("passkey + TOTP request offers both proofs without an email verification dependency", () => {
+test("passkey + TOTP request renders both proofs without fallback helper copy", () => {
   const html = render(["PASSKEY", "TOTP"], []);
   assert.match(html, /Confirmar chave de acesso/u);
   assert.match(html, /Aplicativo autenticador/u);
-  assert.match(html, /confirme primeiro o autenticador e tente a chave de acesso novamente/u,
-    "legacy non-discoverable keys require the selected TOTP proof first");
-  assert.doesNotMatch(html, /confirme primeiro o e-mail|código de reserva/u,
-    "the fallback guidance must name only the other selected proof");
+  assert.doesNotMatch(html, /chave de segurança antiga|confirme primeiro/u);
   assert.doesNotMatch(html, /E-mail cadastrado/u);
 });
 
-test("passkey + email request names email as the non-discoverable key fallback proof", () => {
+test("passkey + email request renders the selected proofs without fallback helper copy", () => {
   const html = render(["PASSKEY", "EMAIL"], []);
-  assert.match(html, /confirme primeiro o e-mail e tente a chave de acesso novamente/u);
-  assert.doesNotMatch(html, /autenticador|código de reserva/u);
+  assert.match(html, /Confirmar chave de acesso/u);
+  assert.match(html, /E-mail cadastrado/u);
+  assert.doesNotMatch(html, /chave de segurança antiga|confirme primeiro/u);
 });
 
-test("passkey + recovery code explains the non-discoverable key fallback", () => {
+test("passkey + recovery code renders the selected proofs without fallback helper copy", () => {
   const html = render(["PASSKEY", "RECOVERY_CODE"], []);
-  assert.match(html, /confirme primeiro o código de reserva e tente a chave de acesso novamente/u);
-  const hint = html.match(/<p class="muted">Se uma chave de segurança antiga[^<]*<\/p>/u)?.[0] ?? "";
-  assert.ok(hint, "the non-discoverable key fallback is visible");
-  assert.doesNotMatch(hint, /confirme primeiro o e-mail|autenticador/u);
+  assert.match(html, /Confirmar chave de acesso/u);
+  assert.match(html, /Código de reserva/u);
+  assert.doesNotMatch(html, /chave de segurança antiga|confirme primeiro/u);
 });
 
 test("EMAIL + RECOVERY_CODE request renders a bounded, accessible reserve-code form", () => {

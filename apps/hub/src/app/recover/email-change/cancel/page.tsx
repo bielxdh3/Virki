@@ -10,10 +10,9 @@ export default async function CancelRecoveryEmailChangePage({ searchParams }: { 
   const csrf = createCsrfToken({ scope: "recovery-email-change-cancel" });
   return <main className="auth-page">
     <section className="auth-panel" aria-labelledby="email-change-cancel-title">
-      <p className="eyebrow">Virki</p>
-      <h1 id="email-change-cancel-title">Revisar troca de e-mail</h1>
+      <h1 id="email-change-cancel-title">Cancelar troca de e-mail</h1>
       {params.complete === "1" ? <p role="status">Se o link ainda era válido, a solicitação foi processada.</p> : <>
-        <p>Se você não solicitou esta troca, cancele durante o prazo de espera. Este link de uso único se aplica somente à troca de recuperação descrita no e-mail.</p>
+        <p>Se você não solicitou a troca, cancele durante o prazo de espera. Este link é de uso único.</p>
         {token ? <form action={cancelRecoveryEmailChangeAction} className="form-stack">
           <input type="hidden" name="csrfToken" value={csrf} />
           <input type="hidden" name="token" value={token} />

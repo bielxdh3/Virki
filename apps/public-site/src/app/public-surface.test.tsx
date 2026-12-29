@@ -28,6 +28,7 @@ test("public landing omits the portal link until an explicit URL is configured",
   assert.equal((markup.match(/<section\b/gu) ?? []).length, 1);
   assert.equal((markup.match(/<a\b/gu) ?? []).length, 0);
   assert.match(markup, /<h1\b[^>]*>Virki<\/h1>/u);
+  assert.doesNotMatch(markup, /Identidade e acesso|projetos privados/u);
   assert.match(markup, /temporariamente indisponível/u);
   assert.match(markup, /Tente novamente mais tarde/u);
 });
@@ -68,8 +69,9 @@ test("production public CSP cannot authorize arbitrary inline styles on the 404 
   assert.ok(policy.split("; ").includes("style-src 'self'"));
   assert.doesNotMatch(policy, /'unsafe-inline'/u);
   const html = renderToStaticMarkup(createElement(PublicNotFoundPage));
-  assert.match(html, /404/u);
+  assert.match(html, /<h1 id="not-found-title">Página não encontrada<\/h1>/u);
   assert.match(html, /Voltar ao início/u);
+  assert.doesNotMatch(html, /Esta página não existe ou não está disponível/u);
   assert.doesNotMatch(html, /\sstyle=/u);
   assert.doesNotMatch(html, /<style\b/u);
 });

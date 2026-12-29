@@ -102,10 +102,8 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
   return (
     <main className="auth-page">
       <section className="auth-panel" aria-labelledby="recover-title">
-        <p className="eyebrow">Virki</p>
         <h1 id="recover-title">{(state?.purpose ?? (confirmRecoverySwitch ? candidate?.purpose : undefined)) === "INVITATION" ? "Ativar sua conta" : expectedRole === "ADMIN" ? "Recuperar acesso administrativo" : "Recuperar conta"}</h1>
         {legacyRequestKey ? <>
-          <p>Este link precisa ser aberto em uma etapa segura antes de continuar.</p>
           <form className="form-stack" action={openRecoveryAction}>
             <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf.open} />
             <input type="hidden" name="requestKey" value={legacyRequestKey} />
@@ -114,7 +112,6 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
         </> : null}
 
         {!legacyRequestKey && !params?.requestId ? <>
-          <p>Se sua conta estiver apta à recuperação, confirme os fatores selecionados para definir uma nova senha.</p>
           {params?.restart === "1" && (requestKey || browserToken)
             ? <p role="status">A recuperação anterior foi preservada. Para iniciar outra solicitação, marque a confirmação de substituição abaixo.</p>
             : null}
@@ -149,7 +146,6 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
           {multiState.newMailboxRequired && !multiState.newMailboxVerified ? <RecoveryNewMailStage
             csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={params.requestId}
             challengeSent={multiState.newMailboxChallengeSent} /> : <>
-            <p role="status">{multiState.newMailboxRequired ? "Novo e-mail confirmado. " : "Confirmações concluídas. "}Defina uma nova senha para finalizar a recuperação.</p>
             <RecoveryCompletionForm csrf={csrf.complete} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={params.requestId}
               expectedRole={expectedRole} purpose="RECOVERY" />
           </>}
@@ -158,12 +154,10 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
           Esta recuperação expirou. <a href="/recover">Solicite uma nova recuperação.</a>
         </p> : null}
         {state?.status === "PENDING" && !state.emailVerified ? <>
-          <p>Informe o código enviado ao endereço cadastrado. Depois, um administrador analisará a solicitação.</p>
           <RecoveryVerificationForm csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} />
         </> : null}
         {state?.status === "PENDING" && state.emailVerified ? <p role="status">E-mail confirmado. Um administrador analisará a solicitação. Após a aprovação, você receberá um novo e-mail com um link para definir a senha; abra esse novo link, pois esta página não será atualizada.</p> : null}
         {state?.status === "APPROVED" ? <>
-          <p role="status">{state.purpose === "INVITATION" ? "Bem-vindo ao Virki! Defina uma senha para ativar sua conta. O convite é válido por 72 horas e pode ser usado uma vez." : "Defina uma nova senha para concluir o acesso à sua conta."}</p>
           <RecoveryCompletionForm csrf={csrf.complete} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} expectedRole={expectedRole} purpose={state.purpose} />
         </> : null}
         {recoveryErrorMessage ? <p className="form-error" role="alert">{recoveryErrorMessage}</p> : null}

@@ -28,8 +28,7 @@ test("only the selected ADMIN security task renders its task-specific fields", a
     { task: "access", required: /name="scope"/u, forbidden: /name="newPassword"|name="requestId"|name="passkeyAction"/u },
     { task: "recovery", required: /name="requestId"/u, forbidden: /name="scope"|name="newPassword"|name="passkeyAction"/u },
     { task: "credential", required: /name="newPassword"/u, forbidden: /name="scope"|name="requestId"|name="passkeyAction"/u },
-    { task: "passkeys", required: /name="passkeyAction"/u, forbidden: /name="scope"|name="newPassword"|name="requestId"/u },
-    { task: "sessions", required: /Sair dos outros aparelhos/u, forbidden: /name="scope"|name="newPassword"|name="requestId"|name="passkeyAction"/u }
+    { task: "passkeys", required: /name="passkeyAction"/u, forbidden: /name="scope"|name="newPassword"|name="requestId"/u }
   ];
 
   for (const item of cases) {
@@ -37,6 +36,9 @@ test("only the selected ADMIN security task renders its task-specific fields", a
     assert.match(markup, item.required, `${item.task} must show its own fields`);
     assert.doesNotMatch(markup, item.forbidden, `${item.task} must not render fields from another task`);
   }
+
+  assert.equal(renderToStaticMarkup(React.createElement(controls.AdminSecurityTaskFields, { task: "sessions" })), "",
+    "the Sair dos outros aparelhos task keeps its title without an explanatory sentence");
 });
 
 test("ADMIN factor inputs stay hidden until exactly two distinct methods are selected", async () => {
@@ -62,6 +64,21 @@ test("pending proof keeps the email code retryable and locks the selected factor
   }));
   assert.match(markup, /name="emailCode"/u);
   assert.match(markup, /aria-pressed="true" disabled=""/u);
+});
+
+test("unconfigured methods link to setup and a disabled passkey method is absent", async () => {
+  const controls = await loadSecurityControls();
+  const unconfigured = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
+    selectedMethods: [], availableMethods: ["ADMIN_PASSWORD", "EMAIL"]
+  }));
+  assert.match(unconfigured, /href="\/account\/security#totp"/u);
+  assert.match(unconfigured, /href="\/admin\/security\?task=passkeys#admin-security-task-panel"/u);
+  assert.match(unconfigured, /Ainda nÃ£o configurado/u);
+
+  const disabled = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
+    selectedMethods: [], hiddenMethods: ["PASSKEY"]
+  }));
+  assert.doesNotMatch(disabled, /Chave de acesso/u);
 });
 
 test("pending proof disables task selectors whose original values are bound to the ceremony", async () => {

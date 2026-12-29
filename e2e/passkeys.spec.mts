@@ -60,6 +60,8 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await context.clearCookies();
       await page.goto(`${url}/login`);
       await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeVisible();
+      await expect(page.locator('input[type="email"]')).toHaveCount(1);
+      await expect(page.locator(".passkey-login p")).toHaveCount(0);
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const sessionCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));
@@ -71,13 +73,11 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       // password-assisted fallback for non-discoverable security keys.
       await context.clearCookies();
       await page.goto(`${url}/login`);
-      // Clear any WebAuthn username autofill, then type to update the controlled React state.
-      const assistedEmail = page.getByLabel("E-mail (opcional, para selecionar uma chave não detectável)");
-      await assistedEmail.fill("");
-      await assistedEmail.pressSequentially(fixture.user.email);
-      const assistedPassword = page.getByLabel("Senha para selecionar a chave cadastrada");
-      await expect(assistedPassword).toBeVisible();
+      const assistedEmail = page.getByLabel("E-mail");
+      await assistedEmail.fill(fixture.user.email);
+      const assistedPassword = page.getByLabel("Senha");
       await assistedPassword.fill(fixture.user.password);
+      await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeEnabled();
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const assistedCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));

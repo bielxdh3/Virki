@@ -15,6 +15,7 @@ test("a reloaded pending TOTP setup offers an explicit password-checked restart"
   testGlobals.React = React;
   try {
     const html = renderToStaticMarkup(React.createElement(TotpControls, { csrf: "test-csrf", active: false, pending: true }));
+    assert.match(html, /id="totp"/u);
     assert.match(html, /A chave pendente não pode ser recuperada após recarregar esta página/u);
     assert.match(html, /name="password"/u);
     assert.match(html, /Reiniciar configuração do autenticador/u);

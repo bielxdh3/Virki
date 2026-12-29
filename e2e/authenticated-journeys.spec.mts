@@ -392,6 +392,10 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
       expect(proofPressedBeforeClick).toBe("false");
       await elevationPasswordProof.click();
       await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+      await testInfo.attach("admin-elevation-proof-selected", {
+        body: await elevationProofCards.screenshot(),
+        contentType: "image/png"
+      });
     } catch (error) {
       const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
       // Keep failure evidence to the proof choices and state values, without form contents or network data.
@@ -733,6 +737,10 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await expect(page).toHaveURL(`${hubUrl}/admin/security`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await assertAdminSkipLink(page);
+    await page.getByRole("link", { name: "Segurança da conta", exact: true }).click();
+    await expect(page).toHaveURL(`${hubUrl}/account/security`);
+    await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Autenticação multifator", exact: true })).toBeVisible();
     await page.getByRole("link", { name: "Auditoria", exact: true }).click();
     await expect(page).toHaveURL(`${hubUrl}/admin/audit`);
     await expect(page.getByRole("heading", { level: 1, name: "Auditoria", exact: true })).toBeVisible();

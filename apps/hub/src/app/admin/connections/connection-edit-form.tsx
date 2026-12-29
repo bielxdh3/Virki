@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useId, useRef, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { updateProjectConnectionAction, type ConnectionEditActionState } from "../actions";
 
 const connectionSlugPattern = String.raw`^\s*[A-Za-z0-9](?:[A-Za-z0-9\-]{0,62}[A-Za-z0-9])?\s*$`;
@@ -19,8 +19,6 @@ type ConnectionEditValues = {
 
 export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: string; csrfFieldName: string; connection: ConnectionEditValues }) {
   const [state, action, pending] = useActionState(updateProjectConnectionAction, initialState);
-  const slugHelpId = useId();
-  const googleSignupHelpId = useId();
   const reapplyButtonRef = useRef<HTMLButtonElement | null>(null);
   const saveButtonRef = useRef<HTMLButtonElement | null>(null);
   const [focusSaveAfterReapply, setFocusSaveAfterReapply] = useState(false);
@@ -68,7 +66,6 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
 
   return <details ref={detailsRef}>
     <summary>Editar configuração</summary>
-    <p className="muted">Alterar origem ou redirect URIs encerra fluxos OIDC pendentes. As concessões dos usuários permanecem.</p>
     <form action={action} className="form-stack">
       <input type="hidden" name={csrfFieldName} value={csrf} />
       <input type="hidden" name="connectionId" value={connection.id} />
@@ -84,17 +81,14 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
             : current.name === connection.name.replace(/\p{Cc}/gu, "") ? connection.name : current.name,
         }));
       }} />Salvar o nome exibido e remover controles legados</label>}
-      <label>Identificador (slug)<input name="slug" required pattern={connectionSlugPattern} aria-describedby={slugHelpId} value={draft.slug} onChange={(event) => setDraft((current) => ({ ...current, slug: event.target.value }))} /></label>
-      <p id={slugHelpId} className="muted">Até 64 letras, números e hífens. Espaços externos são removidos e o valor é salvo em minúsculas.</p>
+      <label>Identificador<input name="slug" required pattern={connectionSlugPattern} value={draft.slug} onChange={(event) => setDraft((current) => ({ ...current, slug: event.target.value }))} /></label>
       <label>Origem HTTPS<input name="origin" type="url" required value={draft.origin} onChange={(event) => setDraft((current) => ({ ...current, origin: event.target.value }))} /></label>
       <label>URL de entrada (opcional)<input name="launchUrl" type="url" value={draft.launchUrl} onChange={(event) => setDraft((current) => ({ ...current, launchUrl: event.target.value }))} /></label>
-      <label>Redirect URIs exatas<textarea name="redirectUris" required value={draft.redirectUris} onChange={(event) => setDraft((current) => ({ ...current, redirectUris: event.target.value }))} /></label>
-      <label><input type="checkbox" name="allowGoogleSignup" value="true" checked={draft.allowGoogleSignup} aria-describedby={googleSignupHelpId} onChange={(event) => {
+      <label>URIs de redirecionamento<textarea name="redirectUris" required value={draft.redirectUris} onChange={(event) => setDraft((current) => ({ ...current, redirectUris: event.target.value }))} /></label>
+      <label><input type="checkbox" name="allowGoogleSignup" value="true" checked={draft.allowGoogleSignup} onChange={(event) => {
         const allowGoogleSignup = event.currentTarget.checked;
         setDraft((current) => ({ ...current, allowGoogleSignup }));
       }} /> <span><span lang="pt-BR">Permitir que usuários criem uma conta com Google para este projeto</span> / <span lang="en">Let users create a Virki account with Google for this project</span></span></label>
-      <p id={googleSignupHelpId} className="muted"><span lang="pt-BR">Para criar uma conta nova, o e-mail do Google precisa estar verificado. Essa conta recebe acesso apenas a esta conexão. Um USER ativo que já tem o Google vinculado pode receber acesso a esta conexão mesmo quando a resposta do Google não inclui a verificação do e-mail. Contas existentes não são vinculadas só pelo e-mail; contas suspensas e acessos revogados não são reativados.</span> <span lang="en">Google email verification is required to create a new account. That account receives access only to this connection. An active USER already linked to Google can receive access to this connection even when the Google response does not include email verification. Existing accounts are never linked by email alone; suspended accounts and revoked access are not reactivated.</span></p>
-      {state.status === "saved" && <p className="form-success" role="status">Configuração salva.</p>}
       {state.status === "invalid" && <p className="form-error" role="alert">Não foi possível salvar. Use uma origem HTTPS canônica, uma URL de entrada na mesma origem e de 1 a 10 redirect URIs HTTPS exatas, únicas e sem fragmentos; confira também o nome e o formato do slug. Os valores enviados foram mantidos.</p>}
       {state.status === "authorization" && <p className="form-error" role="alert">Não foi possível confirmar sua autorização para salvar. Atualize a página e autentique-se novamente. Os valores enviados foram mantidos.</p>}
       {state.status === "elevation-required" && <p className="form-error" role="alert">A elevação de segurança para gerenciar conexões expirou ou não está ativa. Solicite uma nova elevação antes de salvar. Os valores enviados foram mantidos.</p>}

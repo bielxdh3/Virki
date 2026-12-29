@@ -24,6 +24,6 @@ export function AccountCreateFeedback({ error, elevationActive }: { error?: stri
     : null;
   if (error === "elevation-required") return <p className="form-error" role="alert">Libere o acesso em <a href="/admin/security">Segurança</a> antes.</p>;
   if (error === "invalid") return <p className="form-error" role="alert">Revise os dados da conta e tente novamente.</p>;
-  if (error) return <p className="form-error" role="alert">A conta não foi criada. Tente novamente.</p>;
+  if (error === "create" || error === "error") return <p className="form-error" role="alert">A conta não foi criada. Tente novamente.</p>;
   return null;
 }

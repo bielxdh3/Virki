@@ -26,11 +26,12 @@ test("audit investigation renders safe references and collapsed details without 
   }]} />);
   assert.doesNotMatch(html, /private@example|synthetic-secret|<details open/u);
   assert.match(html, /31\/12\/2025, 22:03/u);
-  assert.match(html, /America\/Porto_Velho/u);
+  assert.match(html, /Data inicial \(UTC−4\)/u);
   assert.match(html, /Conta [a-f0-9]{12}/u);
   assert.match(html, /name="q"/u);
   assert.match(html, /Próxima página/u);
   assert.match(html, /Detalhes seguros/u);
+  assert.doesNotMatch(html, /Investigue eventos|Horários em|Tipo, ação, referência|Nunca insira e-mails|Use system|Informe as duas datas|evento\(s\) nesta página|filtro\(s\) ativo\(s\)/u);
 });
 
 test("audit export is one button with a format choice, preserved filters, CSRF and no help paragraph", () => {

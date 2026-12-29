@@ -9,6 +9,7 @@ const navigation = [
   ["/admin/accounts", "Contas"],
   ["/admin/access", "Acessos"],
   ["/admin/security", "Segurança"],
+  ["/account/security", "Segurança da conta"],
   ["/admin/audit", "Auditoria"],
   ["/admin/connections", "Conexões"]
 ] as const;

@@ -10,10 +10,9 @@ export default async function CompleteRecoveryEmailChangePage({ searchParams }: 
   const csrf = createCsrfToken({ scope: "recovery-email-change-complete" });
   return <main className="auth-page">
     <section className="auth-panel" aria-labelledby="email-change-complete-title">
-      <p className="eyebrow">Virki</p>
       <h1 id="email-change-complete-title">Concluir troca de e-mail</h1>
       {params.complete === "1" ? <p role="status">Se o link era válido e o prazo de espera terminou, a solicitação foi concluída.</p> : <>
-        <p>Este link foi enviado ao novo endereço verificado após a recuperação. A troca só pode ser concluída depois do prazo de espera; o endereço anterior pode cancelar durante esse prazo.</p>
+        <p>O endereço anterior pode cancelar a troca durante o prazo de espera.</p>
         {token ? <form action={finalizeRecoveryEmailChangeAction} className="form-stack">
           <input type="hidden" name="csrfToken" value={csrf} />
           <input type="hidden" name="token" value={token} />

@@ -1,18 +1,33 @@
 "use client";
 
 import { startAuthentication } from "@simplewebauthn/browser";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export function PasskeyLogin({ returnTo, role = "USER" }: { returnTo: string; role?: "USER" | "ADMIN" }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [canStart, setCanStart] = useState(true);
+
+  useEffect(() => {
+    const emailInput = document.getElementById("login-email");
+    const passwordInput = document.getElementById("login-password");
+    if (!(emailInput instanceof HTMLInputElement) || !(passwordInput instanceof HTMLInputElement)) return;
+    const update = () => setCanStart(!emailInput.value || Boolean(passwordInput.value));
+    update();
+    emailInput.addEventListener("input", update);
+    passwordInput.addEventListener("input", update);
+    return () => {
+      emailInput.removeEventListener("input", update);
+      passwordInput.removeEventListener("input", update);
+    };
+  }, []);
 
   async function login() {
     setError("");
     setPending(true);
     try {
+      const email = (document.getElementById("login-email") as HTMLInputElement | null)?.value ?? "";
+      const password = (document.getElementById("login-password") as HTMLInputElement | null)?.value ?? "";
       const prefix = role === "ADMIN" ? "admin-" : "";
       const start = await fetch("/api/passkeys", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", cache: "no-store", body: JSON.stringify({ action: `${prefix}login-options`, email, password }) });
       if (!start.ok) throw new Error("request rejected");
@@ -27,12 +42,8 @@ export function PasskeyLogin({ returnTo, role = "USER" }: { returnTo: string; ro
     }
   }
 
-  return <section className="form-stack" aria-label={role === "ADMIN" ? "Entrar no Hub com chave de acesso" : "Entrar com chave de acesso"}>
-    <h2>{role === "ADMIN" ? "Entrar no Hub com chave de acesso" : "Entrar com chave de acesso"}</h2>
-    <p className="muted">{role === "ADMIN" ? "Use a biometria, o PIN ou a chave de segurança do seu dispositivo. A verificação do e-mail da conta continua obrigatória." : "Use a biometria, o PIN ou a chave de segurança do seu dispositivo. Sua senha continua disponível abaixo."}</p>
-    <label>E-mail (opcional, para selecionar uma chave não detectável)<input type="email" autoComplete="username webauthn" value={email} onChange={event => setEmail(event.target.value)} maxLength={320} disabled={pending} /></label>
-    {email && <label>Senha para selecionar a chave cadastrada<input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} maxLength={256} disabled={pending} /></label>}
-    <button className="button-primary" type="button" disabled={pending || Boolean(email && !password)} onClick={login}>{pending ? "Verificando chave de acesso…" : "Entrar com chave de acesso"}</button>
+  return <div className="passkey-login">
+    <button className="button-primary" type="button" disabled={pending || !canStart} onClick={login}>{pending ? "Verificando…" : "Entrar com chave de acesso"}</button>
     {error && <p className="form-error" role="alert">{error}</p>}
-  </section>;
+  </div>;
 }

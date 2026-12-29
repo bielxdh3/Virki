@@ -19,7 +19,7 @@ html, body { min-height: 100%; margin: 0; background: var(--canvas); color: var(
 body { min-height: 100vh; }
 a { color: var(--accent); text-underline-offset: 0.18em; }
 a:hover { text-decoration-thickness: 2px; }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+:focus-visible { outline: 2px solid #d6dfdc; outline-offset: 2px; }
 button, input, select, textarea { font: inherit; }
 button, .button-primary, .button-secondary { min-height: 44px; padding: 0.55rem 0.9rem; border: 1px solid var(--line); border-radius: 0.35rem; cursor: pointer; }
 button { color: var(--text); background: var(--surface-raised); }
@@ -37,6 +37,7 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .admin-nav a, .text-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0.5rem 0.65rem; border-radius: 0.3rem; color: var(--text); text-decoration: none; }
 .admin-nav a:hover, .admin-nav a[aria-current="page"] { background: var(--surface-raised); }
 .admin-main { width: min(100%, 1100px); padding: clamp(1rem, 3vw, 2.5rem); }
+.admin-main[id]:focus { outline: none; box-shadow: inset 0 3px #d6dfdc; }
 .admin-main h1, .auth-panel h1 { margin: 0 0 1.2rem; font-size: clamp(1.5rem, 3vw, 2rem); }
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.5rem; }
 .page-header p, .muted { color: var(--muted); }
@@ -46,13 +47,11 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .admin-security-task-list, .admin-security-task-panel { min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 0.45rem; background: var(--surface); }
 .admin-security-task-buttons { display: grid; gap: 0.55rem; }
 .admin-security-task-button { display: grid; min-height: 64px; gap: 0.2rem; padding: 0.7rem 0.8rem; text-align: left; }
-.admin-security-task-button span { color: var(--muted); font-size: 0.88rem; }
-.admin-security-task-button.is-selected { border-color: var(--accent); background: #1f3a37; }
+.admin-security-task-button.is-selected { border-color: #829093; background: #222a2d; }
+.admin-security-task-button.is-selected:hover { border-color: #829093; }
+.admin-security-task-button:focus-visible { border-color: transparent; outline-offset: 0; }
 .admin-security-task-button:disabled { opacity: 0.65; cursor: wait; }
-.admin-security-status { display: grid; gap: 0.35rem; margin: 1rem 0 0; padding-top: 0.9rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.9rem; }
-.admin-security-status strong { color: var(--text); font-weight: 650; }
 .admin-security-task-panel-heading h2 { margin: 0 0 0.4rem; font-size: 1.25rem; }
-.admin-security-task-panel-heading > p:last-child { margin: 0; color: var(--muted); }
 .admin-security-task-panel > form { max-width: none; }
 .admin-security-task-fields { max-width: none; margin: 1rem 0 0; }
 .admin-security-confirm { display: flex !important; align-items: center; gap: 0.65rem !important; min-height: 44px; }
@@ -61,15 +60,18 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .admin-security-proof h3 { margin: 0 0 0.75rem; font-size: 1rem; }
 .admin-security-proof-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.55rem; }
 .admin-security-proof-card { display: grid; min-height: 64px; gap: 0.2rem; padding: 0.65rem; text-align: left; }
-.admin-security-proof-card span { color: var(--muted); font-size: 0.82rem; }
-.admin-security-proof-card.is-selected { border-color: var(--accent); background: #1f3a37; }
+.admin-security-proof-card.is-selected { border-color: #829093; background: #222a2d; }
+.admin-security-proof-card.is-selected:hover { border-color: #829093; }
+.admin-security-proof-card:focus-visible, .admin-security-proof-link:focus-visible { border-color: transparent; outline-offset: 0; }
+.admin-security-proof-link { display: grid; min-height: 64px; align-content: center; gap: 0.2rem; padding: 0.65rem; border: 1px solid var(--line); border-radius: 0.35rem; color: var(--text); background: var(--surface-raised); text-decoration: none; }
+.admin-security-proof-link span { color: var(--muted); font-size: 0.82rem; }
+.admin-security-proof-link:hover { border-color: var(--line); background: #222a2d; }
 .admin-security-proof-card:disabled { opacity: 0.62; cursor: not-allowed; }
 .admin-security-factor-inputs { max-width: none; margin: 0.9rem 0; }
 .admin-security-submit { width: 100%; }
 .admin-security-active { margin-top: 1.3rem; }
 .admin-security-active h3 { font-size: 1rem; }
 .admin-security-active .list-row { align-items: center; }
-.admin-security-account-link { margin-top: 1.25rem; }
 .row-list { display: grid; }
 .list-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 56px; padding: 0.7rem 0; border-top: 1px solid var(--line); }
 .list-row:first-child { border-top: 0; }
@@ -84,8 +86,7 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .audit-event .row-main { width: 100%; }
 .audit-event pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; }
 .audit-filters summary, .audit-event summary { min-height: 44px; padding-block: 0.7rem; cursor: pointer; }
-.row-main span, .eyebrow { color: var(--muted); font-size: 0.88rem; }
-.eyebrow { margin: 0 0 0.5rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.row-main span { color: var(--muted); font-size: 0.88rem; }
 .form-stack { display: grid; gap: 0.9rem; max-width: 540px; margin: 1rem 0; }
 .form-stack label { display: grid; gap: 0.4rem; color: var(--muted); }
 .form-stack input, .form-stack select, .form-stack textarea { width: 100%; min-height: 44px; padding: 0.6rem; color: var(--text); border: 1px solid var(--control-border); border-radius: 0.3rem; background: #0d1113; }
@@ -123,7 +124,6 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .public-panel { width: min(100%, 620px); padding: clamp(1.5rem, 5vw, 3rem); }
 .public-brand { display: flex; align-items: center; gap: 0.9rem; margin-bottom: 1rem; }
 .public-brand img { width: 52px; height: 52px; flex: 0 0 52px; }
-.public-brand .eyebrow { margin-bottom: 0.35rem; }
 .public-brand h1 { margin: 0; }
 .public-panel h1 { margin: 0 0 0.75rem; font-size: clamp(2rem, 7vw, 3.5rem); }
 .project-list { display: grid; gap: 0.25rem; margin: 1.5rem 0; }

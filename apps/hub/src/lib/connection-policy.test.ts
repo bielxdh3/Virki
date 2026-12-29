@@ -156,8 +156,7 @@ test("connection creation and edit forms match the server slug contract", () => 
 
   for (const html of forms) {
     const contract = slugInputContract(html);
-    assert.match(namedInput(html, "slug"), /aria-describedby="[^"]+"/u, "slug normalization guidance is associated with the field");
-    assert.match(html, /Até 64 letras, números e hífens\. Espaços externos são removidos e o valor é salvo em minúsculas\./u);
+    assert.doesNotMatch(namedInput(html, "slug"), /aria-describedby=/u, "the labeled field has no extra helper paragraph");
     for (const { slug, accepted } of slugs) {
       const acceptedByForm = (contract.maxLength === null || slug.length <= contract.maxLength) && contract.pattern.test(slug);
       const serverSlug = (() => {
@@ -177,7 +176,7 @@ test("connection creation and edit forms match the server slug contract", () => 
   assert.match(forms[1], new RegExp(`value="${longSlug}"`, "u"), "editing retains the existing long slug in the form");
 });
 
-test("Google self-signup controls are unchecked by default, reflect the saved state, and explain their scope in Portuguese and English", () => {
+test("Google self-signup controls keep their bilingual label and saved state", () => {
   const createHtml = renderForm(React.createElement(ConnectionForm, { csrf: "test-csrf" }));
   const disabledEditHtml = renderForm(React.createElement(ConnectionEditForm, {
     csrf: "test-csrf",
@@ -199,18 +198,8 @@ test("Google self-signup controls are unchecked by default, reflect the saved st
   }));
 
   for (const html of [createHtml, disabledEditHtml, enabledEditHtml]) {
-    assert.match(html, /lang="pt-BR"/u);
-    assert.match(html, /lang="en"/u);
-    assert.match(html, /Para criar uma conta nova, o e-mail do Google precisa estar verificado/u);
-    assert.match(html, /Essa conta recebe acesso apenas a esta conexão/u);
-    assert.match(html, /Um USER ativo que já tem o Google vinculado pode receber acesso a esta conexão mesmo quando a resposta do Google não inclui a verificação do e-mail/u);
-    assert.match(html, /Google email verification is required to create a new account/u);
-    assert.match(html, /That account receives access only to this connection/u);
-    assert.match(html, /An active USER already linked to Google can receive access to this connection even when the Google response does not include email verification/u);
-    assert.match(html, /Contas existentes não são vinculadas só pelo e-mail/u);
-    assert.match(html, /never linked by email alone/u);
     const signupField = namedInput(html, "allowGoogleSignup");
-    assert.match(signupField, /aria-describedby="[^"]+"/u, "the signup control keeps its connected helper text");
+    assert.doesNotMatch(signupField, /aria-describedby=/u, "the checkbox has no extra helper paragraph");
     const checkboxPosition = html.indexOf(signupField);
     const labelStart = html.lastIndexOf("<label", checkboxPosition);
     const labelEnd = html.indexOf("</label>", checkboxPosition) + "</label>".length;

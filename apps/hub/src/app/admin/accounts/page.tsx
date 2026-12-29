@@ -6,6 +6,7 @@ import { requireAdminPage } from "../../../lib/admin-page";
 import { createAccountAction } from "../actions";
 import { AccountStateRow } from "./account-state-control";
 import { AccountCreateFeedback } from "./account-create-feedback";
+import { AccountStateFeedback } from "./account-state-feedback";
 
 export const dynamic = "force-dynamic";
 
@@ -19,20 +20,19 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
   ]);
 
   return <main className="admin-main" id="admin-content" tabIndex={-1}>
-    <header className="page-header"><div><p className="eyebrow">Administração</p><h1>Contas</h1><p>Provisione e suspenda contas USER. A suspensão encerra todas as sessões.</p></div></header>
-    {params.status && <p className="form-success" role="status">{params.status === "created" ? "Conta criada. O convite será enviado por e-mail e expira em 72 horas." : "Alteração concluída."}</p>}
+    <header className="page-header"><h1>Contas</h1></header>
     <AccountCreateFeedback error={params.error} elevationActive={accountElevationActive} />
+    <AccountStateFeedback error={params.error} />
     <section className="surface" aria-labelledby="create-account"><h2 id="create-account">Provisionar conta</h2>
       <form action={createAccountAction} className="form-stack">
         <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} />
         <label>Nome<input name="displayName" autoComplete="name" maxLength={80} /></label>
         <label>E-mail<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
-        <p className="muted">A pessoa receberá por e-mail um link de uso único, válido por 72 horas, para definir a própria senha. O administrador nunca conhece a senha.</p>
         <button className="button-primary" type="submit">Criar conta</button>
       </form>
     </section>
     <section className="surface"><h2>Usuários ({users.length}{users.length === 100 ? "+" : ""})</h2>
-      {users.length === 0 ? <p className="muted">Nenhuma conta USER cadastrada.</p> : <div className="row-list">{users.map((user) => <AccountStateRow key={user.id} user={{ ...user, projectGrantCount: user._count.projectGrants }} csrf={csrf} />)}</div>}
+      {users.length > 0 ? <div className="row-list">{users.map((user) => <AccountStateRow key={user.id} user={{ ...user, projectGrantCount: user._count.projectGrants }} csrf={csrf} />)}</div> : null}
     </section>
   </main>;
 }

@@ -2,7 +2,7 @@ import { hashAuditIdentifier, safePersistedAuditMetadata, safeAuditState } from 
 import { AUDIT_EXPORT_MAX_ROWS } from "@virki/auth/audit-export";
 import { AUDIT_CATEGORIES, auditPageHref, type AuditFilters } from "@virki/auth/audit-query";
 import { CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
-import { DISPLAY_TIME_ZONE_LABEL, formatDateTime } from "@virki/auth/date-time";
+import { formatDateTime } from "@virki/auth/date-time";
 import type { Prisma } from "@virki/database";
 
 export const auditSelect = {
@@ -22,22 +22,19 @@ const formatLimit = (value: number, separator: string) => String(value).replace(
 export function AuditView({ filters, rows, hasNext, csrf = "" }: { filters: AuditFilters; rows: AuditRow[]; hasNext: boolean; csrf?: string }) {
   const activeCount = Object.entries(filters).filter(([key, value]) => !["page", "sort"].includes(key) && value !== "").length;
   return <>
-    <header className="page-header"><div><p className="eyebrow">Administração</p><h1>Auditoria</h1><p>Investigue eventos por identificadores seguros. Horários em {DISPLAY_TIME_ZONE_LABEL}.</p></div></header>
+    <header className="page-header"><h1>Auditoria</h1></header>
     <form method="get" action="/admin/audit" className="form-stack audit-filters" aria-label="Filtros da auditoria">
-      <label>Busca por prefixo<input name="q" type="search" defaultValue={filters.q} maxLength={80} pattern={"[A-Za-z0-9_.\\-]+"} aria-describedby="audit-search-help" /></label>
-      <p className="muted" id="audit-search-help">Tipo, ação, referência da conta, recurso ou ID do evento. Use letras, números, ponto, hífen e sublinhado. Nunca insira e-mails ou segredos.</p>
+      <label>Busca por prefixo<input name="q" type="search" defaultValue={filters.q} maxLength={80} pattern={"[A-Za-z0-9_.\\-]+"} /></label>
       <details open={activeCount > (filters.q ? 1 : 0)}><summary>Filtros avançados</summary><div className="audit-filter-grid">
         <label>Tipo de evento<input name="event" defaultValue={filters.event} maxLength={80} pattern="[A-Z0-9_]+" /></label>
         <label>Categoria<select name="category" defaultValue={filters.category}><option value="">Todas</option>{AUDIT_CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label>
         <label>Resultado<select name="result" defaultValue={filters.result}><option value="">Todos</option>{Object.entries(outcomes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         <label>Papel do ator<select name="actorRole" defaultValue={filters.actorRole}><option value="">Todos</option><option value="ADMIN">Administrador (ADMIN)</option><option value="USER">Usuário (USER)</option><option value="SYSTEM">Sistema sem conta identificada (SYSTEM)</option></select></label>
-        <label>Referência do ator<input name="actor" defaultValue={filters.actor} maxLength={64} aria-describedby="audit-actor-help" /></label>
-        <p className="muted" id="audit-actor-help">Use system (sem ator identificado), identified (conta identificada) ou o prefixo hexadecimal da referência (mínimo 8 caracteres).</p>
+        <label>Referência do ator<input name="actor" defaultValue={filters.actor} maxLength={64} /></label>
         <label>Recurso exato<input name="resource" defaultValue={filters.resource} maxLength={80} /></label>
         <label>ID exato do evento<input name="id" defaultValue={filters.id} maxLength={80} /></label>
         <label>Data inicial (UTC−4)<input name="from" type="date" defaultValue={filters.from} min="2000-01-01" max="2100-12-31" /></label>
         <label>Data final (UTC−4)<input name="to" type="date" defaultValue={filters.to} min="2000-01-01" max="2100-12-31" /></label>
-        <p className="muted">Informe as duas datas para limitar a busca a até 366 dias, incluindo a data final.</p>
       </div></details>
       <label>Ordenação<select name="sort" defaultValue={filters.sort}><option value="newest">Mais recentes primeiro</option><option value="oldest">Mais antigos primeiro</option></select></label>
       <div className="form-actions"><button className="button-primary" type="submit">Buscar eventos</button><a className="button-secondary" href="/admin/audit">Limpar filtros</a></div>
@@ -50,7 +47,6 @@ export function AuditView({ filters, rows, hasNext, csrf = "" }: { filters: Audi
       <span className="muted"><span lang="pt-BR">Máx. {formatLimit(AUDIT_EXPORT_MAX_ROWS, ".")} eventos</span> / <span lang="en">Max {formatLimit(AUDIT_EXPORT_MAX_ROWS, ",")} events</span></span>
     </form>
     <section className="surface" aria-labelledby="audit-results"><h2 id="audit-results">Eventos de segurança</h2>
-      <p role="status">{rows.length} evento(s) nesta página · página {filters.page} · {activeCount} filtro(s) ativo(s){hasNext ? " · há mais eventos" : ""}.</p>
       {rows.length === 0 ? <p className="muted">{activeCount ? "Nenhum evento corresponde aos filtros. Ajuste a busca ou limpe os filtros." : "Nenhum evento disponível."}</p> : <div className="row-list">{rows.map((row) => {
         const actorRef = safeRef(row.actorRef) ?? (row.actorUserId ? hashAuditIdentifier(row.actorUserId) : row.actorEmailHash ? hashAuditIdentifier(row.actorEmailHash) : null);
         const eventType = safeIdentifier(row.eventType);

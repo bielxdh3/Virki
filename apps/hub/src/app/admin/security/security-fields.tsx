@@ -20,12 +20,19 @@ export type RecoveryRequest = {
   user: { emailNormalized: string | null; displayName: string | null; role: "ADMIN" | "USER" };
 };
 
-const proofMethods: Array<{ id: ProofMethod; title: string; hint: string }> = [
-  { id: "ADMIN_PASSWORD", title: "Senha de administrador", hint: "Senha separada para o Hub" },
-  { id: "TOTP", title: "App autenticador", hint: "Código atual de seis dígitos" },
-  { id: "PASSKEY", title: "Chave de acesso", hint: "Digital, rosto ou chave física" },
-  { id: "EMAIL", title: "Código por e-mail", hint: "Enviado ao endereço verificado" }
+const proofMethods: Array<{ id: ProofMethod; title: string }> = [
+  { id: "ADMIN_PASSWORD", title: "Senha de administrador" },
+  { id: "TOTP", title: "App autenticador" },
+  { id: "PASSKEY", title: "Chave de acesso" },
+  { id: "EMAIL", title: "Código por e-mail" }
 ];
+
+const proofSetupLinks: Record<ProofMethod, string> = {
+  ADMIN_PASSWORD: "/account/security",
+  TOTP: "/account/security#totp",
+  PASSKEY: "/admin/security?task=passkeys#admin-security-task-panel",
+  EMAIL: "/account/security"
+};
 
 export const scopeLabels: Record<ElevationScope, string> = {
   ACCOUNT_STATE_CHANGE: "Alterar contas",
@@ -45,14 +52,15 @@ export function AdminSecurityProofSelection({
   proofComplete = false,
   setupMode = false,
   proofLocked = false,
+  hiddenMethods = [],
   onToggle
 }: {
   selectedMethods: string[];
   availableMethods?: ProofMethod[];
   emailPending?: boolean;
-  proofComplete?: boolean;
   setupMode?: boolean;
   proofLocked?: boolean;
+  hiddenMethods?: ProofMethod[];
   onToggle?: (method: ProofMethod) => void;
 }) {
   const validPair = isPair(selectedMethods);
@@ -60,37 +68,40 @@ export function AdminSecurityProofSelection({
   return <section className="admin-security-proof" aria-labelledby="admin-security-proof-title">
     <h3 id="admin-security-proof-title">Confirme que é você — escolha 2 meios ({selectedCount} de 2)</h3>
     <div className="admin-security-proof-cards">
-      {proofMethods.map((method) => {
+      {proofMethods.filter((method) => !hiddenMethods.includes(method.id)).map((method) => {
         const selected = selectedMethods.includes(method.id);
         const unavailable = !availableMethods.includes(method.id);
+        if (unavailable) return <a
+          className="admin-security-proof-link"
+          href={proofSetupLinks[method.id]}
+          key={method.id}
+          aria-label={`${method.title}: ainda não configurado; abrir cadastro`}
+        ><strong>{method.title}</strong><span>Ainda não configurado</span></a>;
         return <button
           className={`admin-security-proof-card${selected ? " is-selected" : ""}`}
           type="button"
           key={method.id}
           aria-pressed={selected}
-          disabled={proofLocked || unavailable || (!selected && selectedCount >= 2)}
+          disabled={proofLocked || (!selected && selectedCount >= 2)}
           onClick={() => onToggle?.(method.id)}
         >
-          <strong>{method.title}</strong><span>{unavailable ? "Ainda não configurado" : method.hint}</span>
+          <strong>{method.title}</strong>
         </button>;
       })}
     </div>
-    {validPair && (emailPending || proofComplete) ? <div key="email-proof" className="form-stack admin-security-factor-inputs">
+    {validPair && emailPending ? <div key="email-proof" className="form-stack admin-security-factor-inputs">
       {emailPending && selectedMethods.includes("EMAIL") && <label>Código por e-mail<input name="emailCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
-      {proofComplete && <p className="muted">Os dois meios foram confirmados.</p>}
     </div> : validPair ? <div key="factor-proof" className="form-stack admin-security-factor-inputs">
       {selectedMethods.includes("ADMIN_PASSWORD") && <label>{setupMode ? "Senha atual da conta" : "Senha de administrador"}<input name="administrativePassword" type="password" autoComplete="current-password" maxLength={256} required /></label>}
       {selectedMethods.includes("TOTP") && <label>Código do app autenticador<input name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
-      {selectedMethods.includes("PASSKEY") && <p className="muted">Ao confirmar, o dispositivo pedirá sua chave de acesso.</p>}
-    </div> : <p className="muted">Escolha exatamente dois meios diferentes para continuar.</p>}
+    </div> : null}
   </section>;
 }
 
-export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialReady, recoveryRequests = [], continuationLocked = false,
+export function AdminSecurityTaskFields({ task, recoveryCount = 0, recoveryRequests = [], continuationLocked = false,
   selectedRecoveryRequestId = "", onRecoveryRequestChange }: {
   task: string;
   recoveryCount?: number;
-  credentialReady?: boolean;
   recoveryRequests?: RecoveryRequest[];
   continuationLocked?: boolean;
   selectedRecoveryRequestId?: string;
@@ -106,14 +117,12 @@ export function AdminSecurityTaskFields({ task, recoveryCount = 0, credentialRea
     {recoveryRequests.filter(recoveryNeedsAdministrativeReview).map((request) => <article className="list-row" key={request.id}><div className="row-main"><strong>{request.user.displayName || request.user.emailNormalized}</strong><span>{request.user.role === "ADMIN" ? "Administrador" : "Usuário"} · {request.user.emailNormalized} · expira {formatDateTime(request.expiresAt)}</span><RecoveryReviewDetails request={request} /></div></article>)}
   </div>;
   if (task === "credential") return <div className="form-stack admin-security-task-fields">
-    {credentialReady === false && <p>Configure uma senha administrativa separada para este Hub.</p>}
     <label>Nova senha (16 caracteres ou mais)<input name="newPassword" type="password" autoComplete="new-password" minLength={16} maxLength={256} required /></label>
     <label>Confirme a nova senha<input name="confirmPassword" type="password" autoComplete="new-password" minLength={16} maxLength={256} required /></label>
   </div>;
   if (task === "passkeys") return <div className="form-stack admin-security-task-fields">
     <input type="hidden" name="passkeyAction" value="manage" />
-    <p>Adicione, renomeie ou remova uma chave depois de confirmar dois meios.</p>
   </div>;
-  if (task === "sessions") return <div className="admin-security-task-fields"><p>Sair dos outros aparelhos encerra todas as sessões ativas, menos esta.</p></div>;
+  if (task === "sessions") return null;
   return null;
 }

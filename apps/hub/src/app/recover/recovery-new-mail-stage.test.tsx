@@ -20,7 +20,7 @@ function render(challengeSent: boolean): string {
 test("approved recovery without old-mail proof first requires a new mailbox", () => {
   const html = render(false);
   assert.match(html, /Confirme um novo e-mail antes de trocar a senha/u);
-  assert.match(html, /Seus fatores atuais continuam ativos/u);
+  assert.doesNotMatch(html, /Seus fatores atuais continuam ativos/u);
   assert.match(html, /name="newEmail"/u);
   assert.match(html, /name="csrfToken" value="bound-csrf"/u);
   assert.match(html, /name="requestId" value="opaque-request"/u);

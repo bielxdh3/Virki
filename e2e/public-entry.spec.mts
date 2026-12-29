@@ -57,7 +57,22 @@ for (const viewport of [
       await expect(page.getByRole("heading", { level: 1, name: "Entrar", exact: true })).toBeVisible();
       await expect(page.getByLabel("E-mail", { exact: true })).toBeVisible();
       await expect(page.getByLabel("Senha", { exact: true })).toBeVisible();
-      await expect(page.getByRole("link", { name: "Recuperar conta", exact: true })).toBeVisible();
+      const accountLinks = page.getByRole("navigation", { name: "Opções de conta", exact: true });
+      await expect(accountLinks.getByRole("link", { name: "Recuperar conta", exact: true })).toBeVisible();
+      await expect(accountLinks.getByRole("link", { name: "Sou administrador", exact: true })).toBeVisible();
+      const layout = await accountLinks.evaluate((nav) => {
+        const links = Array.from(nav.querySelectorAll("a"));
+        const [recovery, admin] = links.map((link) => link.getBoundingClientRect());
+        if (!recovery || !admin) return { display: "", columnGap: "", targetsSeparated: false };
+        const style = getComputedStyle(nav);
+        return {
+          display: style.display,
+          columnGap: style.columnGap,
+          targetsSeparated: admin.left >= recovery.right + 8 || admin.top >= recovery.bottom + 8
+        };
+      });
+      expect(layout).toEqual({ display: "flex", columnGap: "16px", targetsSeparated: true });
+      await page.screenshot({ path: test.info().outputPath(`issue-235-login-links-${viewport.name}.png`), fullPage: true });
     } finally {
       await context.close();
     }
