@@ -226,6 +226,13 @@ async function startProjectAuthorization(page: Page, clientId: string, options: 
   if (options.acrValues) parameters.set("acr_values", options.acrValues);
   if (options.essentialAcrValue) parameters.set("claims", JSON.stringify({ id_token: { acr: { essential: true, value: options.essentialAcrValue } } }));
   url.search = parameters.toString();
+  await page.route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
+      body: "Project callback received."
+    });
+  });
   await page.goto(url.href);
 }
 
@@ -235,24 +242,9 @@ async function startProjectGoogleLogin(page: Page, clientId: string, identity: I
     const url = new URL(request.url());
     return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
   });
-  let navigationFailure: unknown;
-  try {
-    await startProjectAuthorization(page, clientId, { idpHint: "google" });
-  } catch (error) {
-    navigationFailure = error;
-  }
+  await startProjectAuthorization(page, clientId, { idpHint: "google" });
   const request = await callbackRequest;
-  if (navigationFailure && page.url() !== "chrome-error://chromewebdata/" && !isProjectCallbackUrl(page.url())) throw navigationFailure;
   return new URL(request.url());
-}
-
-function isProjectCallbackUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
-  } catch {
-    return false;
-  }
 }
 
 async function withPage(browser: Browser, run: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {
