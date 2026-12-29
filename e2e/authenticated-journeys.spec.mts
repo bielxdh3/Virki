@@ -741,6 +741,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await expect(page).toHaveURL(`${hubUrl}/account/security`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Autenticação multifator", exact: true })).toBeVisible();
+    await assertAdminSkipLink(page);
     await page.getByRole("link", { name: "Auditoria", exact: true }).click();
     await expect(page).toHaveURL(`${hubUrl}/admin/audit`);
     await expect(page.getByRole("heading", { level: 1, name: "Auditoria", exact: true })).toBeVisible();

@@ -43,7 +43,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
     const canFinalizeEmailChange = Boolean(pendingEmailChange && pendingEmailChange.holdUntil <= new Date());
     return <>
       <ProtectedPageLifecycle />
-      <main className="admin-main" data-protected-page-content>
+      <main className="admin-main" id="admin-content" tabIndex={-1} data-protected-page-content>
         <header className="page-header"><h1>Proteja o acesso administrativo</h1></header>
         <AccountSecurityErrorMessage error={params.error} />
         {data.state?.emailVerified ? <p role="status">Confirme seu fator ADMIN por TOTP ou cadastre uma chave de acesso deste Hub. O painel permanece bloqueado até concluir uma dessas opções.</p> : <section className="surface"><h2>Verifique seu e-mail</h2><p>O acesso ADMIN exige e-mail confirmado e TOTP ou chave de acesso. Saia e entre novamente para receber o código de verificação do e-mail.</p><form action="/api/logout" method="post"><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={logoutCsrf} /><button type="submit">Sair e verificar e-mail</button></form></section>}
@@ -59,7 +59,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
   }
   return <>
     <ProtectedPageLifecycle />
-    <main className="admin-main" data-protected-page-content>
+    <main className="admin-main" id="admin-content" tabIndex={-1} data-protected-page-content>
     <a className="text-link" href={data.session.user.role === "ADMIN" ? "/admin/security" : "/"}>← Voltar</a>
     <header className="page-header"><h1>Segurança</h1></header>
     <AccountSecurityFeedback status={params.status} error={params.error} />{params.recovered === "totp" ? <section className="surface" aria-labelledby="totp-recovered-title"><h2 id="totp-recovered-title">Autenticador anterior revogado</h2><p className="form-success" role="status">Configure o TOTP novamente e guarde os novos códigos de recuperação.</p>{recoveryContinueTo ? <a className="button-primary" href={recoveryContinueTo}>Continuar para o acesso solicitado</a> : null}</section> : null}
