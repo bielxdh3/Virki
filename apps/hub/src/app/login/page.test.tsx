@@ -85,11 +85,10 @@ test("only the portal login links to the configured Hub hostname", async (contex
   assert.equal(redirectedTo, null, "a Google callback error must leave the ordinary login screen available");
 
   googleCredentials = null;
-  const disabledGoogle = renderToStaticMarkup(await LoginPage({
-    searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo })
-  }));
-  assert.match(disabledGoogle, /name="email"/u);
-  assert.doesNotMatch(disabledGoogle, /api\/login\/google\/start/u);
+  redirectedTo = null;
+  await assert.rejects(() => LoginPage({ searchParams: Promise.resolve({ idp_hint: "google", returnTo: interactionReturnTo }) }));
+  assert.equal(redirectedTo, `/api/login/google/start?returnTo=${encodeURIComponent(interactionReturnTo)}`,
+    "the start route returns a project interaction failure directly when Google is unavailable");
 
   googleCredentials = { clientId: "google-test-client" };
   session = { user: { role: "USER" } };

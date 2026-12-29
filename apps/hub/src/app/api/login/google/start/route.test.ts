@@ -38,6 +38,57 @@ test("Google login start preserves returnTo and reauth while disabled without cr
   }
 });
 
+test("Google login start returns a failed project hint to its OIDC interaction without rendering Virki login", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test"
+    });
+    delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_ID;
+    delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_SECRET;
+    const returnTo = "/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client";
+    const response = await GET(new Request(`https://portal.example.test/api/login/google/start?returnTo=${encodeURIComponent(returnTo)}`, {
+      headers: { host: "portal.example.test" }
+    }));
+    assert.equal(response.status, 303);
+    const failure = new URL(response.headers.get("location")!);
+    assert.equal(failure.pathname, "/interaction/interaction-12345678");
+    assert.equal(failure.searchParams.get("virki_auth_request"), "signed.marker");
+    assert.equal(failure.searchParams.get("oidc_client_id"), "project-client");
+    assert.equal(failure.searchParams.get("virki_login_error"), "google");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("set-cookie"), null);
+  } finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("Google login start remains unavailable on the ADMIN surface", async () => {
+  const keys = ["VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+    process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
+    const response = await GET(new Request("https://hub.example.test/api/login/google/start", {
+      headers: { host: "hub.example.test" }
+    }));
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("location"), null);
+  } finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
 test("Google login starts in two tabs set separate cookies for their pending interactions", { timeout: 20_000 }, async () => {
   const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));

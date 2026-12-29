@@ -629,6 +629,55 @@ test("actual issuer preserves the Google hint and interaction return through a T
   assert.equal(claims.virki_idp, undefined, "idp_hint cannot label a password-authenticated central session as Google");
 });
 
+test("actual issuer returns a marked Google login failure to the project as an OIDC error", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  const state = randomBytes(24).toString("base64url");
+  const started = await client.follow(authorization(fixture.clientId, { state, idp_hint: "google" }));
+  assert.equal(started.pathname, "/login");
+  assert.equal(started.searchParams.get("idp_hint"), "google");
+  const returnTo = started.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  const failedInteraction = new URL(returnTo, origin);
+  failedInteraction.searchParams.set("virki_login_error", "google");
+
+  const result = await client.follow(failedInteraction.href);
+  assert.equal(result.origin, "https://project.integration.invalid");
+  assert.equal(result.searchParams.get("state"), state);
+  assert.equal(result.searchParams.get("error"), "access_denied");
+  assert.equal(result.searchParams.get("code"), null);
+});
+
+test("actual issuer preserves idp_hint=google when prompt=login needs fresh reauthentication", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  client.setSession((await createSession(fixture.userId)).token);
+  const response = await client.request(authorization(fixture.clientId, { prompt: "login", idp_hint: "google" }));
+  assert.equal(response.status, 303);
+  const login = new URL(response.headers.get("location")!, origin);
+  assert.equal(login.pathname, "/login");
+  assert.equal(login.searchParams.get("idp_hint"), "google");
+  assert.equal(login.searchParams.get("reauth"), "1");
+  const returnTo = login.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  assert.ok(new URL(returnTo, origin).searchParams.get("virki_auth_request"));
+});
+
+test("actual issuer rejects an unverified Google failure marker without returning to the project", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  const started = await client.follow(authorization(fixture.clientId, { idp_hint: "google" }));
+  const returnTo = started.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  const forged = new URL(returnTo, origin);
+  forged.searchParams.set("virki_auth_request", "forged.marker");
+  forged.searchParams.set("virki_login_error", "google");
+
+  const result = await client.request(forged.href);
+  assert.equal(result.status, 400);
+  assert.equal(result.headers.get("location"), null);
+});
+
 test("actual issuer signs virki_idp only for Google-authenticated sessions and keeps it out of UserInfo", integrationOptions, async () => {
   const fixture = await seed();
   const metadataResponse = await fetch(`${origin}/.well-known/openid-configuration`);
@@ -638,9 +687,10 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
   assert.equal(jwksResponse.status, 200);
   const keySet = createLocalJWKSet(await jwksResponse.json() as Parameters<typeof createLocalJWKSet>[0]);
   const cases = [
-    { label: "Google-authenticated session", methods: ["federated", "google", "otp", "mfa"], idpHint: undefined, expected: "google" },
-    { label: "password session with a Google hint", methods: ["pwd"], idpHint: "google", expected: undefined },
-    { label: "federated session without Google provenance", methods: ["federated", "otp", "mfa"], idpHint: undefined, expected: undefined }
+    { label: "Google-authenticated session", methods: ["federated", "google", "otp", "mfa"], idpHint: undefined, expected: "google", expectedAcr: "urn:virki:loa:2" },
+    { label: "Google session without an additional factor", methods: ["federated", "google"], idpHint: undefined, expected: "google", expectedAcr: "urn:virki:loa:1" },
+    { label: "password session with a Google hint", methods: ["pwd"], idpHint: "google", expected: undefined, expectedAcr: "urn:virki:loa:1" },
+    { label: "federated session without Google provenance", methods: ["federated", "otp", "mfa"], idpHint: undefined, expected: undefined, expectedAcr: "urn:virki:loa:2" }
   ];
 
   for (const scenario of cases) {
@@ -659,6 +709,8 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
     assert.ok(token.body.id_token);
     const { payload } = await jwtVerify(token.body.id_token, keySet, { issuer: metadata.issuer, audience: fixture.clientId });
     assert.equal(payload.virki_idp, scenario.expected, scenario.label);
+    assert.equal(payload.acr, scenario.expectedAcr, scenario.label);
+    assert.deepEqual(payload.amr, scenario.methods, scenario.label);
 
     assert.ok(token.body.access_token);
     const userInfoResponse = await fetch(`${origin}/me`, { headers: { authorization: `Bearer ${token.body.access_token}` } });

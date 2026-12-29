@@ -398,6 +398,16 @@ async function handleInteraction(context: KoaContextWithOIDC, uid: string): Prom
     clientId
   );
 
+  if (context.query.virki_login_error !== undefined) {
+    if (getString(context.query.virki_login_error) !== "google" || authRequestStartedAtMs === null) {
+      context.status = 400;
+      context.body = { error: "invalid_request" };
+      return;
+    }
+    await denyGoogleLoginInteraction(context);
+    return;
+  }
+
   // The rate-limit bucket lookup may have taken time; re-read the session at the
   // authorization boundary so revocation during limiter work cannot authorize.
   const sessionToken = getCookie(context.req.headers.cookie, SESSION_COOKIE_NAME);
@@ -426,6 +436,7 @@ async function handleInteraction(context: KoaContextWithOIDC, uid: string): Prom
     }
     const login = new URL("/login", issuer);
     login.searchParams.set("returnTo", interactionReturnTo);
+    if (getString(interaction.params.idp_hint) === "google") login.searchParams.set("idp_hint", "google");
     login.searchParams.set("reauth", "1");
     context.status = 303;
     context.redirect(login.href);
@@ -494,6 +505,15 @@ async function denyInteraction(context: KoaContextWithOIDC): Promise<void> {
   await provider.interactionFinished(context.req, context.res, {
     error: "access_denied",
     error_description: "Access denied."
+  }, { mergeWithLastSubmission: false });
+}
+
+async function denyGoogleLoginInteraction(context: KoaContextWithOIDC): Promise<void> {
+  await writeAuditLog({ eventType: "SSO_INTERACTION_DENIED", result: "FAILURE", resource: "sso.interaction", message: "Google login could not be completed." });
+  useNativeOidcResponse(context);
+  await provider.interactionFinished(context.req, context.res, {
+    error: "access_denied",
+    error_description: "Google login could not be completed."
   }, { mergeWithLastSubmission: false });
 }
 
