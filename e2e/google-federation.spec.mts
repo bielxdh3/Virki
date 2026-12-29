@@ -198,7 +198,7 @@ async function startProjectAuthorization(page: Page, clientId: string): Promise<
 }
 
 async function interceptProjectCallback(page: Page): Promise<void> {
-  await page.route("https://rp.e2e.invalid/callback**", (route) => route.fulfill({
+  await page.route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, (route) => route.fulfill({
     status: 200,
     contentType: "text/plain",
     body: "Project callback received."
