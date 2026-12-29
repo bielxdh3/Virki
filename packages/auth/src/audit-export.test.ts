@@ -119,7 +119,7 @@ test("XLSX is a valid stored zip package with guarded inline strings and escaped
   }
   const sheet = entries.get("xl/worksheets/sheet1.xml") ?? "";
   assert.match(sheet, /<c r="[A-Z]+2" t="inlineStr">/u);
-  assert.match(sheet, />'-2\+3</u);
+  assert.match(sheet, /&apos;-2\+3</u);
   assert.match(sheet, /a&lt;b&amp;c/u);
   assert.match(sheet, /safevalue/u);
   assert.doesNotMatch(sheet, /<f\b/u);
