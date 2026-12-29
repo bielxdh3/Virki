@@ -35,7 +35,7 @@ test("audit investigation renders safe references and collapsed details without 
 
 test("audit export is one button with a format choice, preserved filters, CSRF and no help paragraph", () => {
   (globalThis as typeof globalThis & { React: typeof React }).React = React;
-  const html = renderToStaticMarkup(<AuditView filters={parseAuditFilters({ q: "AUTH", result: "FAILURE", sort: "oldest", page: 3 })} rows={[]} hasNext={false} csrf="csrf-test" />);
+  const html = renderToStaticMarkup(<AuditView filters={parseAuditFilters({ q: "AUTH", result: "FAILURE", sort: "oldest", page: "3" })} rows={[]} hasNext={false} csrf="csrf-test" />);
   const form = html.match(/<form\b[^>]*action="\/admin\/audit\/export"[^>]*>[\s\S]*?<\/form>/u)?.[0] ?? "";
   assert.ok(form, "export form must post to the export route");
   assert.match(form, /method="post"/u);

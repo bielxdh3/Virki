@@ -96,6 +96,9 @@ test("CSV neutralizes formula prefixes and quotes delimiters safely", () => {
     assert.equal(neutralizeSpreadsheetFormula(raw), `'${raw}`, raw);
   }
   assert.equal(neutralizeSpreadsheetFormula("plain"), "plain");
+  const invalidControls = String.fromCharCode(0, 1, 8, 11, 12, 14, 31);
+  assert.equal(neutralizeSpreadsheetFormula(`before${invalidControls}after`), "beforeafter");
+  assert.equal(neutralizeSpreadsheetFormula("line one\nline two"), "line one\nline two");
   const csv = formatAuditCsv([record({ resource: "-2+3", metadata: JSON.stringify({ source: "a,b\"c" }) })]);
   assert.match(csv, /^createdAt,id,eventType/u);
   assert.match(csv, /,'-2\+3,/u);
@@ -104,7 +107,10 @@ test("CSV neutralizes formula prefixes and quotes delimiters safely", () => {
 });
 
 test("XLSX is a valid stored zip package with guarded inline strings and escaped XML", () => {
-  const xlsx = formatAuditXlsx([record({ resource: "-2+3", metadata: JSON.stringify({ source: "a<b&c" }) })]);
+  const xlsx = formatAuditXlsx([
+    record({ resource: "-2+3", metadata: JSON.stringify({ source: "a<b&c" }) }),
+    record({ resource: `safe${String.fromCharCode(1)}value` })
+  ]);
   assert.deepEqual([...xlsx.slice(0, 4)], [0x50, 0x4b, 0x03, 0x04]);
   const entries = readStoredZipEntries(xlsx);
   for (const name of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/worksheets/sheet1.xml"]) {
@@ -114,6 +120,7 @@ test("XLSX is a valid stored zip package with guarded inline strings and escaped
   assert.match(sheet, /<c r="[A-Z]+2" t="inlineStr">/u);
   assert.match(sheet, />'-2\+3</u);
   assert.match(sheet, /a&lt;b&amp;c/u);
+  assert.match(sheet, /safevalue/u);
   assert.doesNotMatch(sheet, /<f\b/u);
   assert.match(entries.get("xl/workbook.xml") ?? "", /name="Audit"/u);
 });

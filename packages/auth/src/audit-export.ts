@@ -86,8 +86,17 @@ export function buildAuditExportRecord(row: AuditExportSourceRow): AuditExportRe
   };
 }
 
+function removeUnsupportedXmlControlCharacters(value: string): string {
+  let cleaned = "";
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d || codePoint >= 0x20) cleaned += character;
+  }
+  return cleaned;
+}
+
 export function neutralizeSpreadsheetFormula(value: string): string {
-  const cleaned = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "");
+  const cleaned = removeUnsupportedXmlControlCharacters(value);
   return /^[\t\r]/u.test(cleaned) || /^[\s]*[=+\-@]/u.test(cleaned) ? `'${cleaned}` : cleaned;
 }
 
@@ -105,8 +114,7 @@ export function formatAuditCsv(records: AuditExportRecord[]): string {
 }
 
 function xmlEscape(value: string): string {
-  return value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "")
+  return removeUnsupportedXmlControlCharacters(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
