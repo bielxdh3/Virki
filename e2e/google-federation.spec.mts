@@ -226,13 +226,30 @@ async function startProjectAuthorization(page: Page, clientId: string, options: 
   if (options.acrValues) parameters.set("acr_values", options.acrValues);
   if (options.essentialAcrValue) parameters.set("claims", JSON.stringify({ id_token: { acr: { essential: true, value: options.essentialAcrValue } } }));
   url.search = parameters.toString();
-  await page.context().route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, async (route) => {
-    await route.fulfill({
-      status: 200,
-      headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
-      body: "Project callback received."
-    });
-  });
+
+  if (options.idpHint === "google") {
+    // Playwright routes only the initiating URL in a redirect chain. Read the
+    // issuer/login redirects first, then navigate directly to the Google start
+    // endpoint so the consent fixture can answer it before DNS reaches Google.
+    const readRedirect = async (requestUrl: URL): Promise<URL> => {
+      const response = await page.request.get(requestUrl.href, { maxRedirects: 0 });
+      const location = response.headers().location;
+      if (!location || response.status() < 300 || response.status() >= 400) {
+        throw new Error(`Expected ${requestUrl.pathname} to redirect during project Google sign-in.`);
+      }
+      return new URL(location, requestUrl);
+    };
+    const interactionUrl = await readRedirect(url);
+    const loginUrl = await readRedirect(interactionUrl);
+    const googleStartUrl = await readRedirect(loginUrl);
+    if (loginUrl.pathname !== "/login" || loginUrl.searchParams.get("idp_hint") !== "google" ||
+        googleStartUrl.origin !== new URL(portalUrl).origin || googleStartUrl.pathname !== "/api/login/google/start") {
+      throw new Error("Project Google sign-in did not redirect through the expected login start flow.");
+    }
+    await page.goto(googleStartUrl.href);
+    return;
+  }
+
   await page.goto(url.href);
 }
 
@@ -242,8 +259,14 @@ async function startProjectGoogleLogin(page: Page, clientId: string, identity: I
     const url = new URL(request.url());
     return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
   });
-  await startProjectAuthorization(page, clientId, { idpHint: "google" });
-  const request = await callbackRequest;
+  const navigation = startProjectAuthorization(page, clientId, { idpHint: "google" });
+  const request = await Promise.race([
+    callbackRequest,
+    navigation.then(() => {
+      throw new Error("Successful project Google sign-in did not request the registered project callback.");
+    })
+  ]);
+  await navigation.catch(() => undefined);
   return new URL(request.url());
 }
 
