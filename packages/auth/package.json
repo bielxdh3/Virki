@@ -41,7 +41,7 @@
     "@simplewebauthn/server": "^14.2.1",
     "@virki/database": "0.1.0",
     "jose": "^6.3.1",
-    "nodemailer": "^10.6.7"
+    "nodemailer": "^11.4.1"
   },
   "devDependencies": {
     "@types/nodemailer": "^8.0.2"
