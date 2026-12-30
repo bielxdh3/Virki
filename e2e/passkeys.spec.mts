@@ -98,7 +98,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await context.clearCookies();
       await page.goto(`${url}/login`);
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
-      await expect(page.locator('section[aria-label="Entrar com chave de acesso"] p[role="alert"]')).toContainText("chave de acesso");
+      await expect(page.locator('.passkey-login p[role="alert"]')).toContainText("chave de acesso");
     } finally {
       await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }).catch(() => {});
     }
