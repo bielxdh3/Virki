@@ -690,7 +690,8 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     expect(repeatBackState.forms).toBe(false);
 
     await page.reload();
-    await expect(factorSection.getByText("Aplicativo autenticador (TOTP) ativo.", { exact: true })).toBeVisible();
+    await expect(factorSection.getByRole("button", { name: "Desativar TOTP", exact: true })).toBeVisible();
+    await expect(factorSection.getByRole("button", { name: "Configurar aplicativo autenticador", exact: true })).toHaveCount(0);
     const reloadState = await inspectSensitiveBrowserState(page, sensitiveValues);
     expect(reloadState.dom).toBe(false);
     expect(reloadState.accessibility).toBe(false);

@@ -484,7 +484,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await createConnectionForm.getByLabel("Nome", { exact: true }).fill("One-time secret lifecycle fixture");
     await createConnectionForm.getByLabel("Identificador", { exact: true }).fill(lifecycleConnectionSlug);
     await createConnectionForm.getByLabel("Origem HTTPS", { exact: true }).fill(lifecycleOrigin);
-    await createConnectionForm.getByLabel("Redirect URIs exatas", { exact: true }).fill(`${lifecycleOrigin}/oidc/callback`);
+    await createConnectionForm.getByLabel("URIs de redirecionamento", { exact: true }).fill(`${lifecycleOrigin}/oidc/callback`);
     adminJourneyPhase = "created-secret-ui-action";
     await createConnectionForm.getByRole("button", { name: "Registrar conexão", exact: true }).click();
     const creationSecretPanel = page.locator("[data-sensitive-one-time-value='true']").filter({ hasText: "Credenciais exibidas uma vez" });
