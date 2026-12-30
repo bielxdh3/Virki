@@ -20,7 +20,7 @@ import { adminMfaReady, getAdminMfaState } from "../../../lib/admin-mfa-state";
 import { isAdminMfaBootstrapAllowed, isAdminMfaEnrollmentSession, isAdminMfaProofSatisfied } from "../../../lib/admin-policy";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
-export type AccountPasswordChangeState = { status: "idle" | "error" | "password-error" | "password-mismatch" };
+export type AccountPasswordChangeState = { status: "idle" | "error" | "password-error" | "password-mismatch" | "complete" };
 
 export type RecoveryEmailRebindState = { status: "idle" | "error" | "started" };
 
@@ -48,7 +48,7 @@ export async function changeAccountPasswordAction(_previousState: AccountPasswor
       return { status: "error" };
     }
     revalidatePath("/account/security");
-    redirect("/account/security");
+    return { status: "complete" };
   });
 }
 

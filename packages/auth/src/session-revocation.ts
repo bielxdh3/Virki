@@ -8,52 +8,17 @@ export class AccountSessionRevocationError extends Error {
   }
 }
 
-class AccountPasswordChangeError extends Error {
-  constructor() {
-    super("Account password change rejected.");
-    this.name = "AccountPasswordChangeError";
-  }
-}
-
 export async function revokeOtherAccountSessions(userId: string, currentSessionId: string): Promise<number> {
-  return prisma.$transaction(async (transaction) => {
-    await lockCurrentUserSession(transaction, userId, currentSessionId);
-    return revokeOtherAccountSessionsLocked(transaction, userId, currentSessionId);
-  });
+  return prisma.$transaction((transaction) => revokeOtherAccountSessionsInTransaction(transaction, userId, currentSessionId));
 }
 
-export async function changeUserPasswordAndRevokeOtherSessions(
-  userId: string,
-  currentSessionId: string,
-  verifiedPasswordHash: string,
-  replacementPasswordHash: string
-): Promise<number> {
-  if (!verifiedPasswordHash || !replacementPasswordHash) throw new AccountPasswordChangeError();
-  return prisma.$transaction(async (transaction) => {
-    await lockCurrentUserSession(transaction, userId, currentSessionId);
-    const user = await transaction.user.findUnique({
-      where: { id: userId },
-      select: { role: true, isActive: true, accountStatus: true, passwordHash: true }
-    });
-    if (!user || user.role !== "USER" || !user.isActive || user.accountStatus !== "ACTIVE" || user.passwordHash !== verifiedPasswordHash) {
-      throw new AccountPasswordChangeError();
-    }
-    const changed = await transaction.user.updateMany({
-      where: { id: userId, role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: verifiedPasswordHash },
-      data: { passwordHash: replacementPasswordHash }
-    });
-    if (changed.count !== 1) throw new AccountPasswordChangeError();
-    await writeAuditLogInTransaction(transaction, {
-      eventType: "ACCOUNT_PASSWORD_CHANGED",
-      result: "SUCCESS",
-      actorUserId: userId,
-      actorRole: "USER",
-      sessionRef: hashAuditSessionReference(currentSessionId),
-      resource: "identity.password",
-      message: "Account password changed."
-    });
-    return revokeOtherAccountSessionsLocked(transaction, userId, currentSessionId);
-  });
+export async function revokeOtherAccountSessionsInTransaction(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<number> {
+  await lockCurrentUserSession(transaction, userId, currentSessionId);
+  return revokeOtherAccountSessionsLocked(transaction, userId, currentSessionId);
+}
+
+export async function lockCurrentUserSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<void> {
+  await lockCurrentUserSession(transaction, userId, currentSessionId);
 }
 
 async function revokeOtherAccountSessionsLocked(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<number> {

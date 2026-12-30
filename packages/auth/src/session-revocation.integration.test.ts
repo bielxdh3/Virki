@@ -173,6 +173,29 @@ test("USER password change follows recovery policy, preserves this session, revo
     const current = await addSession(owner.id);
     const other = await addSession(owner.id);
     const unrelated = await addSession(foreign.id);
+    await prisma.deviceChallenge.createMany({ data: [
+      {
+        userId: owner.id,
+        ceremonyIdHash: randomBytes(32).toString("hex"),
+        ceremonyIdCiphertext: "integration-pending-ceremony",
+        deviceIdHash: randomBytes(32).toString("hex"),
+        emailAddressHash: randomBytes(32).toString("hex"),
+        codeHash: randomBytes(32).toString("hex"),
+        status: "PENDING",
+        expiresAt: expiry()
+      },
+      {
+        userId: owner.id,
+        ceremonyIdHash: randomBytes(32).toString("hex"),
+        ceremonyIdCiphertext: "integration-verified-ceremony",
+        deviceIdHash: randomBytes(32).toString("hex"),
+        emailAddressHash: randomBytes(32).toString("hex"),
+        codeHash: randomBytes(32).toString("hex"),
+        status: "VERIFIED",
+        emailVerifiedAt: new Date(),
+        expiresAt: expiry()
+      }
+    ] });
     const nextPassword = "new-user-password-12";
     const form = (currentPassword: string, newPassword: string, confirmPassword: string) => {
       const data = new FormData();
@@ -192,11 +215,7 @@ test("USER password change follows recovery policy, preserves this session, revo
     assert.equal(await auth.verifyPassword(unchanged.passwordHash, owner.password), true);
     assert.equal(await auth.verifyPassword(unchanged.passwordHash, nextPassword), false);
 
-    await assert.rejects(invoke(form(owner.password, nextPassword, nextPassword)), (error: unknown) => {
-      const digest = error && typeof error === "object" && "digest" in error ? String(error.digest) : "";
-      assert.match(digest, /NEXT_REDIRECT;[^;]*;\/account\/security;/u, `actual action rejection: ${String(error)}; digest: ${digest}`);
-      return true;
-    });
+    assert.equal((await invoke(form(owner.password, nextPassword, nextPassword))).status, "complete");
 
     assert.ok(await auth.getSessionByToken(current.token), "the session that changed the password remains active");
     assert.equal(await auth.getSessionByToken(other.token), null, "other sessions are revoked by the same successful change");
@@ -205,6 +224,12 @@ test("USER password change follows recovery policy, preserves this session, revo
     assert.ok(stored.passwordHash);
     assert.equal(await auth.verifyPassword(stored.passwordHash, nextPassword), true);
     assert.equal(await auth.verifyPassword(stored.passwordHash, owner.password), false);
+    assert.equal(await prisma.deviceChallenge.count({ where: { userId: owner.id, status: { in: ["PENDING", "VERIFIED"] } } }), 0, "pending login ceremonies are revoked with the old password");
+    assert.equal(await prisma.deviceChallenge.count({ where: { userId: owner.id, status: "REVOKED" } }), 2);
+
+    const account = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { email: true } });
+    const passwordNotices = await prisma.emailOutboxMessage.findMany({ where: { recipientEmail: account.email, kind: "PASSWORD_CHANGED" } });
+    assert.equal(passwordNotices.length, 1, "the account owner receives a password-change notice");
 
     const passwordAudits = await prisma.auditLog.findMany({ where: { actorUserId: owner.id, eventType: "ACCOUNT_PASSWORD_CHANGED", result: "SUCCESS" } });
     assert.equal(passwordAudits.length, 1);

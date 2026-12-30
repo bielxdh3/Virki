@@ -5,6 +5,7 @@ import {
   createHmac,
   randomBytes,
   randomInt,
+  randomUUID,
   timingSafeEqual
 } from "node:crypto";
 import { isIP } from "node:net";
@@ -18,6 +19,7 @@ import {
   getSessionExpiresAt,
   hashPassword,
   hashAuditIdentifier,
+  hashAuditSessionReference,
   hashSessionToken,
   lockRateLimitIdentifierInTransaction,
   verifyPassword,
@@ -27,7 +29,7 @@ import { prisma, Prisma, type PrismaClient } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
-import { changeUserPasswordAndRevokeOtherSessions } from "./session-revocation";
+import { lockCurrentUserSessionInTransaction, revokeOtherAccountSessionsInTransaction } from "./session-revocation";
 import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import { configuredSurfaceHostname } from "./surface-hostnames";
 import { GOOGLE_OIDC_ISSUER } from "./google-federation";
@@ -432,7 +434,36 @@ export async function changeAccountPassword(userId: string, sessionId: string, c
   await consumeSecurityProofAttempt(userId);
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true, role: true, isActive: true, accountStatus: true } });
   if (!user || user.role !== "USER" || !user.isActive || user.accountStatus !== "ACTIVE" || !user.passwordHash || !await verifyPassword(user.passwordHash, currentPassword)) throw new SecurityMutationError();
-  await changeUserPasswordAndRevokeOtherSessions(userId, sessionId, user.passwordHash, await hashPassword(newPassword));
+  const replacementPasswordHash = await hashPassword(newPassword);
+  const notificationKey = `account-password-changed:${randomUUID()}`;
+  await prisma.$transaction(async (transaction) => {
+    await lockCurrentUserSessionInTransaction(transaction, userId, sessionId);
+    const current = await transaction.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true, role: true, isActive: true, accountStatus: true, passwordHash: true } });
+    if (!current || current.role !== "USER" || !current.isActive || current.accountStatus !== "ACTIVE" || current.passwordHash !== user.passwordHash) throw new SecurityMutationError();
+    const changed = await transaction.user.updateMany({
+      where: { id: userId, role: "USER", isActive: true, accountStatus: "ACTIVE", passwordHash: user.passwordHash },
+      data: { passwordHash: replacementPasswordHash }
+    });
+    if (changed.count !== 1) throw new SecurityMutationError();
+    await revokeLoginChallenges(transaction, userId);
+    await enqueueEmailMessageForClient(transaction, {
+      idempotencyKey: notificationKey,
+      kind: "PASSWORD_CHANGED",
+      recipientEmail: current.email,
+      locale: "pt-BR",
+      payload: { publicValues: { displayName: current.displayName ?? "" }, protectedValues: {} }
+    });
+    await writeAuditLogInTransaction(transaction, {
+      eventType: "ACCOUNT_PASSWORD_CHANGED",
+      result: "SUCCESS",
+      actorUserId: userId,
+      actorRole: "USER",
+      sessionRef: hashAuditSessionReference(sessionId),
+      resource: "identity.password",
+      message: "Account password changed."
+    });
+    await revokeOtherAccountSessionsInTransaction(transaction, userId, sessionId);
+  });
 }
 
 export async function startLoginCeremony(
