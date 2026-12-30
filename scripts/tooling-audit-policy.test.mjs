@@ -149,8 +149,8 @@ test("keeps Prisma CLI, Client, Config, workspace manifests and lockfile on one 
   assert.equal(lockfile.packages["node_modules/@prisma/client"]?.version, clientVersion);
   assert.equal(lockfile.packages["node_modules/@prisma/config"]?.link, true);
   assert.equal(lockfile.packages["vendor/prisma-config-6.19.3"]?.version, configVersion);
-  assert.equal(rootPackage.overrides?.minimatch, "11.0.10");
-  assert.equal(lockfile.packages["node_modules/minimatch"]?.version, "11.0.10");
+  assert.equal(rootPackage.overrides?.minimatch, "11.0.25");
+  assert.equal(lockfile.packages["node_modules/minimatch"]?.version, "11.0.25");
 });
 
 test("local Prisma Config declares safe exact dependencies satisfied by the actual lockfile", () => {
