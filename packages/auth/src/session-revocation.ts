@@ -9,32 +9,42 @@ export class AccountSessionRevocationError extends Error {
 }
 
 export async function revokeOtherAccountSessions(userId: string, currentSessionId: string): Promise<number> {
-  return prisma.$transaction(async (transaction) => {
-    await lockCurrentUserSession(transaction, userId, currentSessionId);
-    const now = new Date();
-    await assertCurrentUserSession(transaction, userId, currentSessionId, now);
-    const result = await transaction.session.updateMany({
-      where: { userId, id: { not: currentSessionId }, revokedAt: null, expiresAt: { gt: now } },
-      data: { revokedAt: now }
-    });
-    if (result.count > 0) {
-      await writeAuditLogInTransaction(transaction, {
-        eventType: "AUTH_SESSION_REVOKED",
-        result: "SUCCESS",
-        actorUserId: userId,
-        actorRole: "USER",
-        sessionRef: hashAuditSessionReference(currentSessionId),
-        resource: "session",
-        message: "Other active account sessions revoked.",
-        metadata: { revokedCount: result.count }
-      });
-    }
-    // A target Session UPDATE or the audit INSERT can wait on unrelated row/
-    // table locks after the first current-session check. Revalidate with a
-    // fresh clock at the end so expiry rolls back BOTH revocations and audit.
-    await assertCurrentUserSession(transaction, userId, currentSessionId, new Date());
-    return result.count;
+  return prisma.$transaction((transaction) => revokeOtherAccountSessionsInTransaction(transaction, userId, currentSessionId));
+}
+
+export async function revokeOtherAccountSessionsInTransaction(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<number> {
+  await lockCurrentUserSession(transaction, userId, currentSessionId);
+  return revokeOtherAccountSessionsLocked(transaction, userId, currentSessionId);
+}
+
+export async function lockCurrentUserSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<void> {
+  await lockCurrentUserSession(transaction, userId, currentSessionId);
+}
+
+async function revokeOtherAccountSessionsLocked(transaction: Prisma.TransactionClient, userId: string, currentSessionId: string): Promise<number> {
+  const now = new Date();
+  await assertCurrentUserSession(transaction, userId, currentSessionId, now);
+  const result = await transaction.session.updateMany({
+    where: { userId, id: { not: currentSessionId }, revokedAt: null, expiresAt: { gt: now } },
+    data: { revokedAt: now }
   });
+  if (result.count > 0) {
+    await writeAuditLogInTransaction(transaction, {
+      eventType: "AUTH_SESSION_REVOKED",
+      result: "SUCCESS",
+      actorUserId: userId,
+      actorRole: "USER",
+      sessionRef: hashAuditSessionReference(currentSessionId),
+      resource: "session",
+      message: "Other active account sessions revoked.",
+      metadata: { revokedCount: result.count }
+    });
+  }
+  // A target Session UPDATE or the audit INSERT can wait on unrelated row/
+  // table locks after the first current-session check. Revalidate with a
+  // fresh clock at the end so expiry rolls back BOTH account changes and audit.
+  await assertCurrentUserSession(transaction, userId, currentSessionId, new Date());
+  return result.count;
 }
 
 async function lockCurrentUserSession(transaction: Prisma.TransactionClient, userId: string, sessionId: string): Promise<void> {

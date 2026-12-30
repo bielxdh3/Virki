@@ -4,7 +4,7 @@ import { createSessionCsrfToken } from "../../../lib/session-csrf";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { finalizeRecoveryEmailChangeAction, finishAdminMfaEnrollmentAction, getAccountSecurityData, revokeAccountSessionAction, revokeTrustedDeviceAction, updateRecoveryEmailChangeDelayAction } from "./actions";
-import { RecoveryEmailRebindControl, SessionRevocationControl, TotpControls } from "./security-controls";
+import { AccountPasswordChangeControl, RecoveryEmailRebindControl, SessionRevocationControl, TotpControls } from "./security-controls";
 import { canOfferRecoveryEmailRebind } from "@virki/auth/recovery-email-rebind";
 import { getSurface, safeReturnTo, requestHost } from "../../../lib/surface";
 import { listUserPasskeys, passkeysEnabledForRequest } from "@virki/auth/passkeys";
@@ -65,6 +65,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
     <a className="text-link" href={data.session.user.role === "ADMIN" ? "/admin/security" : "/"}>← Voltar</a>
     <header className="page-header"><h1>Segurança</h1></header>
     <AccountSecurityFeedback status={params.status} error={params.error} />{params.recovered === "totp" ? <section className="surface" aria-labelledby="totp-recovered-title"><h2 id="totp-recovered-title">Autenticador anterior revogado</h2><p className="form-success" role="status">Configure o TOTP novamente e guarde os novos códigos de recuperação.</p>{recoveryContinueTo ? <a className="button-primary" href={recoveryContinueTo}>Continuar para o acesso solicitado</a> : null}</section> : null}
+    {role === "USER" && data.hasLoginPassword ? <AccountPasswordChangeControl csrf={csrf} /> : null}
     {showRecoveryEmailRebind ? <RecoveryEmailRebindControl csrf={csrf} /> : null}
     {data.recoveryEmailChange ? <section className="surface" aria-labelledby="recovery-email-delay-title">
       <h2 id="recovery-email-delay-title">Segurança da troca de e-mail</h2>

@@ -47,6 +47,28 @@ test("bulk session revocation asks for deliberate confirmation and current passw
   }
 });
 
+test("account password change presents only labeled password fields and the submit action", () => {
+  const component = (controls as Record<string, unknown>).AccountPasswordChangeControl as React.ComponentType<{ csrf: string }>;
+  assert.equal(typeof component, "function");
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const reactDescriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  testGlobals.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(component, { csrf: "csrf-password" }));
+    assert.match(html, /Trocar senha/u);
+    assert.match(html, /name="csrfToken" value="csrf-password"/u);
+    assert.match(html, /name="currentPassword"/u);
+    assert.match(html, /autoComplete="current-password"/u);
+    assert.match(html, /name="newPassword"/u);
+    assert.match(html, /name="confirmPassword"/u);
+    assert.match(html, /<button[^>]*type="submit"[^>]*>Trocar senha<\/button>/u);
+    assert.doesNotMatch(html, /<p(?:\s|>)/u, "the form has no helper or explanatory copy");
+  } finally {
+    if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+});
+
 test("ADMIN account security does not render the USER bulk revocation control", () => {
   const component = (controls as Record<string, unknown>).SessionRevocationControl as React.ComponentType<{ csrf: string; otherSessionCount: number; role: string }>;
   const testGlobals = globalThis as typeof globalThis & { React?: typeof React };

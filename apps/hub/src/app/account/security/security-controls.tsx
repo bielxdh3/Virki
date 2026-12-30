@@ -1,12 +1,52 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useSensitiveFormAction } from "../../../lib/use-sensitive-form-action";
-import { confirmTotpAction, disableTotpAction, regenerateRecoveryCodesAction, revokeOtherAccountSessionsAction, startTotpAction, type AccountSecurityState } from "./actions";
+import { changeAccountPasswordAction, confirmTotpAction, disableTotpAction, regenerateRecoveryCodesAction, revokeOtherAccountSessionsAction, startTotpAction, type AccountPasswordChangeState, type AccountSecurityState } from "./actions";
 import { confirmRecoveryEmailRebindAction, startRecoveryEmailRebindAction, type RecoveryEmailRebindState } from "./actions";
+import { PasswordField } from "../../password-field";
 
 const initial: AccountSecurityState = { status: "idle" };
+const initialPasswordChange: AccountPasswordChangeState = { status: "idle" };
 
 const initialRebind: RecoveryEmailRebindState = { status: "idle" };
+
+export function AccountPasswordChangeControl({ csrf }: { csrf: string }) {
+  const [state, changePassword, changing] = useSensitiveFormAction(changeAccountPasswordAction, initialPasswordChange);
+  const formRef = useRef<HTMLFormElement>(null);
+  const currentPasswordError = state.status === "error";
+  const newPasswordError = state.status === "password-error";
+  const confirmPasswordError = state.status === "password-mismatch";
+
+  useEffect(() => {
+    if (state.status === "complete") formRef.current?.reset();
+    const fieldId = state.status === "error"
+      ? "account-current-password"
+      : state.status === "password-error"
+        ? "account-new-password"
+        : state.status === "password-mismatch"
+          ? "account-confirm-password"
+          : null;
+    if (fieldId) document.getElementById(fieldId)?.focus();
+  }, [state.status]);
+
+  return <section className="surface" aria-labelledby="account-password-change-title">
+    <h2 id="account-password-change-title">Trocar senha</h2>
+    <form ref={formRef} action={changePassword} className="form-stack">
+      <input type="hidden" name="csrfToken" value={csrf} />
+      <label htmlFor="account-current-password">Senha atual</label>
+      <PasswordField id="account-current-password" name="currentPassword" autoComplete="current-password" maxLength={256} required aria-invalid={currentPasswordError} aria-describedby={currentPasswordError ? "account-current-password-error" : undefined} />
+      {currentPasswordError ? <p id="account-current-password-error" className="form-error" role="alert">Senha atual incorreta ou limite atingido.</p> : null}
+      <label htmlFor="account-new-password">Nova senha</label>
+      <PasswordField id="account-new-password" name="newPassword" autoComplete="new-password" minLength={12} maxLength={256} pattern="[^\u0000-\u001f\u007f-\u009f]{12,256}" required aria-invalid={newPasswordError} aria-describedby={newPasswordError ? "account-new-password-error" : undefined} />
+      {newPasswordError ? <p id="account-new-password-error" className="form-error" role="alert">A nova senha não atende aos requisitos.</p> : null}
+      <label htmlFor="account-confirm-password">Confirmar nova senha</label>
+      <PasswordField id="account-confirm-password" name="confirmPassword" autoComplete="new-password" maxLength={256} required aria-invalid={confirmPasswordError} aria-describedby={confirmPasswordError ? "account-confirm-password-error" : undefined} />
+      {confirmPasswordError ? <p id="account-confirm-password-error" className="form-error" role="alert">As senhas não coincidem.</p> : null}
+      <button type="submit" aria-live="polite" disabled={changing}>{changing ? "Trocando…" : state.status === "complete" ? "Senha alterada" : "Trocar senha"}</button>
+    </form>
+  </section>;
+}
 
 export function RecoveryEmailRebindControl({ csrf }: { csrf: string }) {
   const [started, startAction, starting] = useSensitiveFormAction(startRecoveryEmailRebindAction, initialRebind);
