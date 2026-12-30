@@ -43,6 +43,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
     const canFinalizeEmailChange = Boolean(pendingEmailChange && pendingEmailChange.holdUntil <= new Date());
     return <>
       <ProtectedPageLifecycle />
+      <a className="skip-link" href="#admin-content">Ir para o conteúdo</a>
       <main className="admin-main" id="admin-content" tabIndex={-1} data-protected-page-content>
         <header className="page-header"><h1>Proteja o acesso administrativo</h1></header>
         <AccountSecurityErrorMessage error={params.error} />
@@ -59,6 +60,7 @@ export default async function AccountSecurityPage({ searchParams }: { searchPara
   }
   return <>
     <ProtectedPageLifecycle />
+    <a className="skip-link" href="#admin-content">Ir para o conteúdo</a>
     <main className="admin-main" id="admin-content" tabIndex={-1} data-protected-page-content>
     <a className="text-link" href={data.session.user.role === "ADMIN" ? "/admin/security" : "/"}>← Voltar</a>
     <header className="page-header"><h1>Segurança</h1></header>
