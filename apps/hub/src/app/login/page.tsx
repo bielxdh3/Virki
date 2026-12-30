@@ -27,7 +27,7 @@ export default async function LoginPage({ searchParams }: { searchParams?: Promi
   const csrfToken = createCsrfToken({ scope: "login" });
   const googleLoginEnabled = (surface === "portal" || surface === "local") && readGoogleOidcCredentials() !== null;
   const googleLoginHref = `/api/login/google/start?returnTo=${encodeURIComponent(returnTo ?? "/")}${reauth ? "&reauth=1" : ""}`;
-  if (!session && params?.idp_hint === "google" && googleLoginEnabled && !params?.error) redirect(googleLoginHref);
+  if ((surface === "portal" || surface === "local") && (!session || reauth) && params?.idp_hint === "google" && !params?.error) redirect(googleLoginHref);
 
   return (
     <main className="auth-page">

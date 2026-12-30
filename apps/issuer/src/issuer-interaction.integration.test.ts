@@ -6,6 +6,7 @@ import { connect as connectTcp, createServer } from "node:net";
 import { after, before, test } from "node:test";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { createRateLimitIdentifierHash } from "../../../packages/auth/src/rate-limit-config";
+import { readGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { createSession, getSessionByToken, SESSION_COOKIE_NAME } from "@virki/auth";
 import { grantProjectAccess, revokeProjectAccess } from "@virki/auth/administration";
 import { decryptOidcPayload, encryptOidcClientSecret, hashOidcIdentifier } from "@virki/auth/oidc-secrets";
@@ -16,6 +17,8 @@ import { createTotpSecret, startLoginCeremony, verifyLoginEmailCode, verifyLogin
 
 let child: ChildProcess;
 let origin: string;
+let adapterKey: string;
+const previousAdapterKey = process.env.VIRKI_OIDC_ADAPTER_KEY;
 const redirectUri = "https://project.integration.invalid/callback";
 const clientSecret = randomBytes(32).toString("base64url");
 const verifier = randomBytes(32).toString("base64url");
@@ -29,11 +32,16 @@ before(async () => {
   const port = address.port;
   await new Promise<void>((resolve) => reservation.close(() => resolve()));
   origin = `http://127.0.0.1:${port}`;
+  adapterKey = process.env.VIRKI_OIDC_ADAPTER_KEY && /^[a-f0-9]{64}$/iu.test(process.env.VIRKI_OIDC_ADAPTER_KEY)
+    ? process.env.VIRKI_OIDC_ADAPTER_KEY
+    : randomBytes(32).toString("hex");
+  process.env.VIRKI_OIDC_ADAPTER_KEY = adapterKey;
   const key = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" });
   child = spawn(process.execPath, ["--import", "tsx", "apps/issuer/src/server.ts"], {
     windowsHide: true,
     env: { ...process.env, VIRKI_OIDC_ISSUER: origin, OIDC_ISSUER_PORT: String(port), VIRKI_OIDC_BIND_ADDRESS: "127.0.0.1",
       VIRKI_AUDIT_HASH_SECRET: randomBytes(32).toString("hex"),
+      VIRKI_OIDC_ADAPTER_KEY: adapterKey,
       VIRKI_OIDC_COOKIE_KEY: randomBytes(32).toString("base64url"),
       VIRKI_OIDC_SIGNING_JWKS: JSON.stringify({ keys: [{ ...key, kid: "integration", alg: "ES256", use: "sig" }] }) },
     stdio: ["ignore", "pipe", "pipe"]
@@ -53,6 +61,8 @@ after(async () => {
     child.kill();
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
   }
+  if (previousAdapterKey === undefined) delete process.env.VIRKI_OIDC_ADAPTER_KEY;
+  else process.env.VIRKI_OIDC_ADAPTER_KEY = previousAdapterKey;
   await prisma.$disconnect();
 });
 
@@ -606,6 +616,14 @@ test("actual issuer preserves the Google hint and interaction return through a T
   assert.ok(interactionReturnTo.searchParams.get("virki_auth_request"), "the authenticated interaction marker must survive the login redirect");
   assert.equal(interactionReturnTo.searchParams.get("oidc_client_id"), fixture.clientId,
     "Google self-registration must be bound to the exact registered project client");
+  const googleContext = readGoogleOidcInteractionContextMarker(
+    interactionReturnTo.searchParams.get("virki_google_context") ?? undefined,
+    interactionReturnTo.pathname.slice("/interaction/".length),
+    fixture.clientId,
+    adapterKey
+  );
+  assert.equal(googleContext?.googleIdpHint, true);
+  assert.equal(googleContext?.requiresMfa, true, "loa:2-only authorization must not receive the no-factor email bypass");
 
   const unsupportedHint = await browser().follow(authorization(fixture.clientId, { idp_hint: "microsoft" }));
   assert.equal(unsupportedHint.pathname, "/login");
@@ -629,6 +647,62 @@ test("actual issuer preserves the Google hint and interaction return through a T
   assert.equal(claims.virki_idp, undefined, "idp_hint cannot label a password-authenticated central session as Google");
 });
 
+test("actual issuer returns a marked Google login failure to the project as an OIDC error", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  const state = randomBytes(24).toString("base64url");
+  const started = await client.follow(authorization(fixture.clientId, { state, idp_hint: "google" }));
+  assert.equal(started.pathname, "/login");
+  assert.equal(started.searchParams.get("idp_hint"), "google");
+  const returnTo = started.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  const failedInteraction = new URL(returnTo, origin);
+  failedInteraction.searchParams.set("virki_login_error", "google");
+
+  const result = await client.follow(failedInteraction.href);
+  assert.equal(result.origin, "https://project.integration.invalid");
+  assert.equal(result.searchParams.get("state"), state);
+  assert.equal(result.searchParams.get("error"), "access_denied");
+  assert.equal(result.searchParams.get("code"), null);
+});
+
+test("actual issuer preserves idp_hint=google when prompt=login needs fresh reauthentication", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  client.setSession((await createSession(fixture.userId)).token);
+  const login = await client.follow(authorization(fixture.clientId, { prompt: "login", idp_hint: "google" }));
+  assert.equal(login.pathname, "/login");
+  assert.equal(login.searchParams.get("idp_hint"), "google");
+  assert.equal(login.searchParams.get("reauth"), "1");
+  const returnTo = login.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  const interactionReturnTo = new URL(returnTo, origin);
+  assert.ok(interactionReturnTo.searchParams.get("virki_auth_request"));
+  const googleContext = readGoogleOidcInteractionContextMarker(
+    interactionReturnTo.searchParams.get("virki_google_context") ?? undefined,
+    interactionReturnTo.pathname.slice("/interaction/".length),
+    fixture.clientId,
+    adapterKey
+  );
+  assert.equal(googleContext?.googleIdpHint, true);
+  assert.equal(googleContext?.requiresMfa, false);
+});
+
+test("actual issuer rejects an unverified Google failure marker without returning to the project", integrationOptions, async () => {
+  const fixture = await seed();
+  const client = browser();
+  const started = await client.follow(authorization(fixture.clientId, { idp_hint: "google" }));
+  const returnTo = started.searchParams.get("returnTo");
+  assert.ok(returnTo);
+  const forged = new URL(returnTo, origin);
+  forged.searchParams.set("virki_auth_request", "forged.marker");
+  forged.searchParams.set("virki_login_error", "google");
+
+  const result = await client.request(forged.href);
+  assert.equal(result.status, 400);
+  assert.equal(result.headers.get("location"), null);
+});
+
 test("actual issuer signs virki_idp only for Google-authenticated sessions and keeps it out of UserInfo", integrationOptions, async () => {
   const fixture = await seed();
   const metadataResponse = await fetch(`${origin}/.well-known/openid-configuration`);
@@ -638,9 +712,10 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
   assert.equal(jwksResponse.status, 200);
   const keySet = createLocalJWKSet(await jwksResponse.json() as Parameters<typeof createLocalJWKSet>[0]);
   const cases = [
-    { label: "Google-authenticated session", methods: ["federated", "google", "otp", "mfa"], idpHint: undefined, expected: "google" },
-    { label: "password session with a Google hint", methods: ["pwd"], idpHint: "google", expected: undefined },
-    { label: "federated session without Google provenance", methods: ["federated", "otp", "mfa"], idpHint: undefined, expected: undefined }
+    { label: "Google-authenticated session", methods: ["federated", "google", "otp", "mfa"], idpHint: undefined, expected: "google", expectedAcr: "urn:virki:loa:2" },
+    { label: "Google session without an additional factor", methods: ["federated", "google"], idpHint: undefined, expected: "google", expectedAcr: "urn:virki:loa:1" },
+    { label: "password session with a Google hint", methods: ["pwd"], idpHint: "google", expected: undefined, expectedAcr: "urn:virki:loa:1" },
+    { label: "federated session without Google provenance", methods: ["federated", "otp", "mfa"], idpHint: undefined, expected: undefined, expectedAcr: "urn:virki:loa:2" }
   ];
 
   for (const scenario of cases) {
@@ -650,7 +725,14 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
     await prisma.session.update({ where: { id: centralSession.id }, data: { authenticationMethods: scenario.methods } });
     const client = browser();
     client.setSession(session.token);
-    const callback = await client.follow(authorization(fixture.clientId, scenario.idpHint ? { idp_hint: scenario.idpHint } : {}));
+    const callback = await client.follow(authorization(fixture.clientId, {
+      ...(scenario.idpHint ? { idp_hint: scenario.idpHint } : {}),
+      acr_values: "urn:virki:loa:1 urn:virki:loa:2",
+      claims: JSON.stringify({ id_token: {
+        acr: { essential: true, values: ["urn:virki:loa:1", "urn:virki:loa:2"] },
+        amr: { essential: true }
+      } })
+    }));
     const code = callback.searchParams.get("code");
     assert.ok(code, `${scenario.label} completes its registered project authorization`);
 
@@ -659,6 +741,8 @@ test("actual issuer signs virki_idp only for Google-authenticated sessions and k
     assert.ok(token.body.id_token);
     const { payload } = await jwtVerify(token.body.id_token, keySet, { issuer: metadata.issuer, audience: fixture.clientId });
     assert.equal(payload.virki_idp, scenario.expected, scenario.label);
+    assert.equal(payload.acr, scenario.expectedAcr, scenario.label);
+    assert.deepEqual(payload.amr, scenario.methods, scenario.label);
 
     assert.ok(token.body.access_token);
     const userInfoResponse = await fetch(`${origin}/me`, { headers: { authorization: `Bearer ${token.body.access_token}` } });

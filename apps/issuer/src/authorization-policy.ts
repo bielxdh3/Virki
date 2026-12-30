@@ -97,13 +97,14 @@ export function isOidcInteractionPathBound(routeUid: string, activeInteractionUi
   return routeUid === activeInteractionUid;
 }
 
-export function createOidcInteractionReturnTo(uid: string, marker: string | undefined, clientId: string): string {
+export function createOidcInteractionReturnTo(uid: string, marker: string | undefined, clientId: string, googleContextMarker?: string): string {
   if (!/^[A-Za-z0-9_-]{8,160}$/u.test(uid) || !/^[\x21-\x7e]{1,256}$/u.test(clientId)) {
     throw new Error("Invalid OIDC interaction return context.");
   }
   const returnTo = new URL(`/interaction/${uid}`, "https://portal.invalid");
   if (marker) returnTo.searchParams.set("virki_auth_request", marker);
   returnTo.searchParams.set("oidc_client_id", clientId);
+  if (googleContextMarker) returnTo.searchParams.set("virki_google_context", googleContextMarker);
   return `${returnTo.pathname}${returnTo.search}`;
 }
 
@@ -181,6 +182,21 @@ export function requiresOidcAssuranceInteraction(input: {
   return requestsMultiFactor && (
     input.authenticationMethods.includes("mfa") && input.currentAcr !== MULTI_FACTOR_ACR
   );
+}
+
+export function requiresOidcMultiFactorAuthentication(input: {
+  requestedAcrValues?: string;
+  essentialAcr?: { required: boolean; valid: boolean; values: readonly string[] };
+}): boolean {
+  const essentialAcr = input.essentialAcr;
+  if (essentialAcr?.required && (
+    !essentialAcr.valid ||
+    !supportsEssentialOidcAcrValues(essentialAcr.values) ||
+    (essentialAcr.values.includes(MULTI_FACTOR_ACR) && !essentialAcr.values.includes(PASSWORD_ACR))
+  )) return true;
+
+  const requestedAcrValues = splitAcrValues(input.requestedAcrValues);
+  return requestedAcrValues.includes(MULTI_FACTOR_ACR) && !requestedAcrValues.includes(PASSWORD_ACR);
 }
 
 export function createOidcAuthRequestMarker(uid: string, startedAtMs: number, key: Uint8Array): string {

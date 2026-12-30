@@ -16,7 +16,9 @@ import {
 import {
   createAuditRequestMetadata,
   getSessionByToken,
+  getSessionCookieOptions,
   hashAuditIdentifier,
+  hashAuditSessionReference,
   SESSION_COOKIE_NAME,
   writeAuditLog,
   writeAuditLogRequired
@@ -24,6 +26,7 @@ import {
 import { startLoginCeremony, DEVICE_COOKIE_NAME, getLoginCeremonyDeviceCookieName, SECURITY_CEREMONY_TTL_MS } from "@virki/auth/security";
 import { createLoginResponseAfterRequiredAudit } from "../../../../../lib/login-audit";
 import { getSurface, getSurfaceBaseUrl } from "../../../../../lib/surface";
+import { canSkipGoogleEmailProof, createGoogleLoginFailureUrl } from "../google-login-return-to";
 
 export const dynamic = "force-dynamic";
 
@@ -98,9 +101,35 @@ export async function GET(request: Request) {
       "REGISTERED",
       undefined,
       () => new Date(),
-      "federated"
+      "federated",
+      canSkipGoogleEmailProof(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY, attempt.reauth)
+        ? "SKIP_IF_NO_FACTOR"
+        : "REQUIRE"
     );
-    if (ceremony.kind !== "CEREMONY") throw new Error("fresh-factor-required");
+    if (ceremony.kind === "SESSION") {
+      const projectFailure = createGoogleLoginFailureUrl(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
+      const response = await createLoginResponseAfterRequiredAudit(
+        () => writeAuditLogRequired({
+          eventType: "AUTH_LOGIN_SUCCESS",
+          result: "SUCCESS",
+          actorUserId: userId,
+          actorRole: "USER",
+          sessionRef: hashAuditSessionReference(ceremony.session.id),
+          resource: "portal",
+          message: "Google identity authenticated a USER session without a configured local second factor.",
+          metadata: { ...createAuditRequestMetadata(request.headers, "portal-google-login"), provider: "google" }
+        }),
+        () => {
+          const signedIn = noStoreRedirect(new URL(attempt!.returnTo, baseUrl));
+          signedIn.cookies.set(SESSION_COOKIE_NAME, ceremony.session.token, getSessionCookieOptions(ceremony.session.expiresAt));
+          return signedIn;
+        },
+        () => projectFailure
+          ? noStoreRedirect(projectFailure)
+          : new NextResponse("Service Unavailable", { status: 503, headers: { "cache-control": "no-store" } })
+      );
+      return clearAttemptCookie(response, attemptCookieName);
+    }
     const challengeDeviceCookieName = getLoginCeremonyDeviceCookieName(ceremony.ceremonyId);
     if (!challengeDeviceCookieName) throw new Error("invalid-login-ceremony");
 
@@ -134,9 +163,14 @@ export async function GET(request: Request) {
     );
     return clearAttemptCookie(response, attemptCookieName);
   } catch {
+    const projectFailure = attempt?.intent === "LOGIN"
+      ? createGoogleLoginFailureUrl(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY)
+      : null;
     if (attempt?.intent === "LINK") {
       redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
       redirectUrl.searchParams.set("error", "google-link");
+    } else if (projectFailure) {
+      redirectUrl = projectFailure;
     } else {
       redirectUrl = new URL("/login", baseUrl);
       redirectUrl.searchParams.set("error", "google-login");
