@@ -97,10 +97,10 @@
     "concurrently": "^10.1.0",
     "cross-env": "^10.1.0",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "tsx": "^4.23.16",
     "typescript": "5.9.3",
-    "typescript-eslint": "^8.76.0"
+    "typescript-eslint": "^8.77.0"
   },
   "overrides": {
     "prisma": "6.19.3",
