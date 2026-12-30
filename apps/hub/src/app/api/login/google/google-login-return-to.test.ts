@@ -1,23 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { createGoogleLoginFailureUrl, isGoogleProjectInteractionReturnTo } from "./google-login-return-to";
 
 const baseUrl = new URL("https://portal.example.test");
+const adapterKey = "ab".repeat(32);
+
+function createProjectReturnTo(googleIdpHint: boolean, requiresMfa: boolean): string {
+  const marker = createGoogleOidcInteractionContextMarker({
+    uid: "interaction-12345678",
+    clientId: "project-client",
+    startedAtMs: Date.now(),
+    googleIdpHint,
+    requiresMfa
+  }, adapterKey);
+  return `/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client&virki_google_context=${encodeURIComponent(marker)}&tab=one`;
+}
 
 test("Google login failure returns a marked OIDC interaction for the issuer to finish", () => {
-  const returnTo = "/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client&tab=one";
+  const returnTo = createProjectReturnTo(true, true);
   assert.equal(isGoogleProjectInteractionReturnTo(returnTo, baseUrl), true);
-  const failure = createGoogleLoginFailureUrl(returnTo, baseUrl);
+  const failure = createGoogleLoginFailureUrl(returnTo, baseUrl, adapterKey);
   assert.ok(failure);
   assert.equal(failure.origin, baseUrl.origin);
   assert.equal(failure.pathname, "/interaction/interaction-12345678");
   assert.equal(failure.searchParams.get("virki_auth_request"), "signed.marker");
   assert.equal(failure.searchParams.get("oidc_client_id"), "project-client");
+  assert.ok(failure.searchParams.get("virki_google_context"));
   assert.equal(failure.searchParams.get("tab"), "one");
   assert.equal(failure.searchParams.get("virki_login_error"), "google");
 });
 
 test("Google login failure leaves unrelated, incomplete, or cross-origin return targets on the Virki login path", () => {
+  const noGoogleHint = "/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client";
+  assert.equal(isGoogleProjectInteractionReturnTo(noGoogleHint, baseUrl), true);
+  assert.equal(createGoogleLoginFailureUrl(noGoogleHint, baseUrl, adapterKey), null);
+  assert.equal(createGoogleLoginFailureUrl(createProjectReturnTo(false, false), baseUrl, adapterKey), null);
+
   const failures = [
     "/account/security",
     "/interaction/interaction-12345678?virki_auth_request=signed.marker",
@@ -27,7 +46,7 @@ test("Google login failure leaves unrelated, incomplete, or cross-origin return 
   ];
   for (const value of failures) {
     assert.equal(isGoogleProjectInteractionReturnTo(value, baseUrl), false, value);
-    assert.equal(createGoogleLoginFailureUrl(value, baseUrl), null, value);
+    assert.equal(createGoogleLoginFailureUrl(value, baseUrl, adapterKey), null, value);
   }
 });
 

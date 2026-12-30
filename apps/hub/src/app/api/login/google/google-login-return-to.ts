@@ -12,27 +12,31 @@ export function isGoogleProjectInteractionReturnTo(value: string, baseUrl: URL):
 
 export function canSkipGoogleEmailProof(value: string, baseUrl: URL, adapterKey: string | undefined, reauth = false): boolean {
   if (reauth) return false;
+  const project = readGoogleProjectContext(value, baseUrl, adapterKey);
+  return project?.context.googleIdpHint === true && !project.context.requiresMfa;
+}
+
+export function createGoogleLoginFailureUrl(value: string, baseUrl: URL, adapterKey: string | undefined): URL | null {
+  const project = readGoogleProjectContext(value, baseUrl, adapterKey);
+  if (project?.context.googleIdpHint !== true) return null;
+  project.url.searchParams.set("virki_login_error", "google");
+  return project.url;
+}
+
+function readGoogleProjectContext(value: string, baseUrl: URL, adapterKey: string | undefined) {
   const url = parseReturnTo(value, baseUrl);
-  if (!url || !isGoogleProjectInteractionReturnTo(value, baseUrl)) return false;
+  if (!url || !isGoogleProjectInteractionReturnTo(value, baseUrl)) return null;
   const interaction = /^\/interaction\/([A-Za-z0-9_-]{8,160})$/u.exec(url.pathname);
   const clientIds = url.searchParams.getAll("oidc_client_id");
   const contextMarkers = url.searchParams.getAll("virki_google_context");
-  if (!interaction || clientIds.length !== 1 || contextMarkers.length !== 1) return false;
+  if (!interaction || clientIds.length !== 1 || contextMarkers.length !== 1) return null;
   const context = readGoogleOidcInteractionContextMarker(
     contextMarkers[0],
     interaction[1],
     clientIds[0] ?? "",
     adapterKey
   );
-  return context?.googleIdpHint === true && !context.requiresMfa;
-}
-
-export function createGoogleLoginFailureUrl(value: string, baseUrl: URL): URL | null {
-  if (!isGoogleProjectInteractionReturnTo(value, baseUrl)) return null;
-  const failure = parseReturnTo(value, baseUrl);
-  if (!failure) return null;
-  failure.searchParams.set("virki_login_error", "google");
-  return failure;
+  return context ? { url, context } : null;
 }
 
 function parseReturnTo(value: string, baseUrl: URL): URL | null {

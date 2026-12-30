@@ -27,7 +27,7 @@ export async function GET(request: Request) {
   if (reauth) loginUrl.searchParams.set("reauth", "1");
   const credentials = readGoogleOidcCredentials();
   if (!credentials) {
-    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl);
+    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
     if (projectFailure) return noStoreRedirect(projectFailure);
     loginUrl.searchParams.set("error", "google-unavailable");
     return noStoreRedirect(loginUrl);
@@ -58,7 +58,7 @@ export async function GET(request: Request) {
     });
     return response;
   } catch {
-    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl);
+    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
     if (projectFailure) return noStoreRedirect(projectFailure);
     loginUrl.searchParams.set("error", "google-unavailable");
     return noStoreRedirect(loginUrl);

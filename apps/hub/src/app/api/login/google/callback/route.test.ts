@@ -3,6 +3,7 @@ import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
+import { createGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { SESSION_COOKIE_NAME } from "@virki/auth";
 import { DEVICE_COOKIE_NAME, hashDeviceToken } from "@virki/auth/security";
 import { GET } from "./route";
@@ -96,13 +97,21 @@ test("Google provider cancellation consumes state and a replay cannot restart it
 });
 
 test("Google callback failure returns a project interaction with an OIDC error marker", { timeout: 20_000 }, async () => {
-  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_OIDC_ADAPTER_KEY"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalTransaction = prisma.$transaction;
   const originalAuditCreate = prisma.auditLog.create;
   const material = createGoogleOidcAttemptMaterial();
   const now = new Date();
-  const returnTo = "/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client";
+  const adapterKey = "ef".repeat(32);
+  const contextMarker = createGoogleOidcInteractionContextMarker({
+    uid: "interaction-12345678",
+    clientId: "project-client",
+    startedAtMs: Date.now(),
+    googleIdpHint: true,
+    requiresMfa: true
+  }, adapterKey);
+  const returnTo = `/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client&virki_google_context=${encodeURIComponent(contextMarker)}`;
   const attempt = {
     id: "google-project-failure-attempt",
     stateHash: hashAttempt("state", material.state),
@@ -131,7 +140,8 @@ test("Google callback failure returns a project interaction with an OIDC error m
       NODE_ENV: "development",
       VIRKI_PORTAL_URL: "https://portal.example.test",
       VIRKI_PORTAL_HOSTNAME: "portal.example.test",
-      VIRKI_HUB_HOSTNAME: "hub.example.test"
+      VIRKI_HUB_HOSTNAME: "hub.example.test",
+      VIRKI_OIDC_ADAPTER_KEY: adapterKey
     });
     const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
       headers: { host: "portal.example.test", cookie: `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}` }

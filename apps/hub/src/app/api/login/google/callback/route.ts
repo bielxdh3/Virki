@@ -107,7 +107,7 @@ export async function GET(request: Request) {
         : "REQUIRE"
     );
     if (ceremony.kind === "SESSION") {
-      const projectFailure = createGoogleLoginFailureUrl(attempt.returnTo, baseUrl);
+      const projectFailure = createGoogleLoginFailureUrl(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
       const response = await createLoginResponseAfterRequiredAudit(
         () => writeAuditLogRequired({
           eventType: "AUTH_LOGIN_SUCCESS",
@@ -163,7 +163,9 @@ export async function GET(request: Request) {
     );
     return clearAttemptCookie(response, attemptCookieName);
   } catch {
-    const projectFailure = attempt?.intent === "LOGIN" ? createGoogleLoginFailureUrl(attempt.returnTo, baseUrl) : null;
+    const projectFailure = attempt?.intent === "LOGIN"
+      ? createGoogleLoginFailureUrl(attempt.returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY)
+      : null;
     if (attempt?.intent === "LINK") {
       redirectUrl = new URL(attempt.returnTo || "/account/security", baseUrl);
       redirectUrl.searchParams.set("error", "google-link");

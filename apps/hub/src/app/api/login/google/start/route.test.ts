@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
+import { createGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { parseGoogleOidcAttemptCookie } from "@virki/auth/google-oidc";
 import { GET } from "./route";
 
@@ -20,13 +21,14 @@ test("Google login start preserves returnTo and reauth while disabled without cr
     });
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_ID;
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_SECRET;
-    const response = await GET(new Request("https://portal.example.test/api/login/google/start?returnTo=%2Finteraction%2Fabcdefgh%3Ftab%3Dreview&reauth=1", {
+    const returnTo = "/interaction/interaction-nohint?virki_auth_request=signed.marker&oidc_client_id=project-client&tab=review";
+    const response = await GET(new Request(`https://portal.example.test/api/login/google/start?returnTo=${encodeURIComponent(returnTo)}&reauth=1`, {
       headers: { host: "portal.example.test" }
     }));
     assert.equal(response.status, 303);
     const loginUrl = new URL(response.headers.get("location")!);
     assert.equal(loginUrl.searchParams.get("error"), "google-unavailable");
-    assert.equal(loginUrl.searchParams.get("returnTo"), "/interaction/abcdefgh?tab=review");
+    assert.equal(loginUrl.searchParams.get("returnTo"), returnTo);
     assert.equal(loginUrl.searchParams.get("reauth"), "1");
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("set-cookie"), null);
@@ -39,18 +41,27 @@ test("Google login start preserves returnTo and reauth while disabled without cr
 });
 
 test("Google login start returns a failed project hint to its OIDC interaction without rendering Virki login", { timeout: 20_000 }, async () => {
-  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET"] as const;
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_GOOGLE_OIDC_CLIENT_ID", "VIRKI_GOOGLE_OIDC_CLIENT_SECRET", "VIRKI_OIDC_ADAPTER_KEY"] as const;
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const adapterKey = "cd".repeat(32);
   try {
     Object.assign(process.env, {
       NODE_ENV: "development",
       VIRKI_PORTAL_URL: "https://portal.example.test",
       VIRKI_PORTAL_HOSTNAME: "portal.example.test",
-      VIRKI_HUB_HOSTNAME: "hub.example.test"
+      VIRKI_HUB_HOSTNAME: "hub.example.test",
+      VIRKI_OIDC_ADAPTER_KEY: adapterKey
     });
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_ID;
     delete process.env.VIRKI_GOOGLE_OIDC_CLIENT_SECRET;
-    const returnTo = "/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client";
+    const contextMarker = createGoogleOidcInteractionContextMarker({
+      uid: "interaction-12345678",
+      clientId: "project-client",
+      startedAtMs: Date.now(),
+      googleIdpHint: true,
+      requiresMfa: true
+    }, adapterKey);
+    const returnTo = `/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client&virki_google_context=${encodeURIComponent(contextMarker)}`;
     const response = await GET(new Request(`https://portal.example.test/api/login/google/start?returnTo=${encodeURIComponent(returnTo)}`, {
       headers: { host: "portal.example.test" }
     }));
