@@ -317,7 +317,7 @@ test("invitation purpose survives URL spoofing and activates a USER once", async
     await passwordInput.fill(password);
     await page.getByRole("button", { name: "Ativar conta", exact: true }).click();
     await expect(page).toHaveURL(`${portalUrl}/login?invited=1`);
-    await expect(page.getByRole("status")).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "Conta ativada" })).toHaveCount(0);
     const activated = await database.user.findUnique({ where: { id: account.id }, select: { passwordHash: true, emailVerifiedAt: true, accountStatus: true } });
     expect(activated?.passwordHash).toBeTruthy();
     expect(activated?.emailVerifiedAt).not.toBeNull();

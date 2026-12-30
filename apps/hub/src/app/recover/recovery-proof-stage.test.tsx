@@ -128,9 +128,9 @@ test("verified proof is never re-requested and assisted request waits for indepe
   assert.doesNotMatch(html, /etapa de definição da nova senha/u);
 });
 
-test("completed server-confirmed proofs and approval permit the next password stage", () => {
+test("completed server-confirmed proofs and approval omit the next-step explanation", () => {
   const html = render(["PASSKEY"], ["PASSKEY"], true, true);
   assert.match(html, /Aprovação administrativa confirmada/u);
-  assert.match(html, /etapa de definição da nova senha/u);
+  assert.doesNotMatch(html, /etapa de definição da nova senha/u);
   assert.doesNotMatch(html, /Confirmar chave de acesso/u);
 });
