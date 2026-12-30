@@ -13,7 +13,7 @@ test("account state elevation failure links to Security without account creation
     React.createElement(AccountCreateFeedback, { error, elevationActive: false }),
     React.createElement(AccountStateFeedback, { error })
   ));
-  assert.match(markup, /href="\/admin\/security"/u);
+  assert.match(markup, /Libere o acesso em <a href="\/admin\/security">Segurança<\/a> antes\./u);
   assert.doesNotMatch(markup, /A conta n[aã]o foi criada/iu);
 });
 

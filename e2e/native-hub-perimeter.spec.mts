@@ -299,7 +299,7 @@ async function completeMfa(page: Page, account: Actor): Promise<void> {
     code = decryptEmailPayload(item.payload).code!;
   }
   expect(code).toMatch(/^\d{6}$/u);
-  await page.getByLabel("Código", { exact: true }).fill(code!);
+  await page.getByLabel(factorChoice === "totp" ? "Código do autenticador" : "Código enviado ao e-mail", { exact: true }).fill(code!);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await expect(page).not.toHaveURL((current) => current.pathname === "/login/verify");
 }

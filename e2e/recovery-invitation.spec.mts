@@ -249,7 +249,7 @@ test("public recovery form gives known and unknown addresses the same browser re
   }
 });
 
-test("invitation purpose survives URL spoofing and activates a USER once with onboarding copy", async ({ browser }) => {
+test("invitation purpose survives URL spoofing and activates a USER once", async ({ browser }) => {
   test.setTimeout(45_000);
   if (!e2eDatabaseUrl) throw new Error("Recovery/invitation E2E database is unavailable.");
   assertDisposableCoreTestDatabase(e2eDatabaseUrl, process.env);
@@ -310,7 +310,7 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
     await page.goto(spoofedUrl.toString());
     await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id);
     await expect(page.getByRole("heading", { level: 1, name: "Ativar sua conta", exact: true })).toBeVisible();
-    await expect(page.getByText("Bem-vindo ao Virki! Defina uma senha para ativar sua conta. O convite é válido por 72 horas e pode ser usado uma vez.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/O convite é válido por 72 horas/u)).toHaveCount(0);
     const passwordInput = page.getByLabel("Criar senha", { exact: true });
     await expect(passwordInput).toHaveAttribute("minlength", "12");
     const password = `Invite-${randomBytes(24).toString("base64url")}`;
@@ -526,7 +526,7 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     if (!verificationMessage) throw new Error("E2E USER email verification message is unavailable.");
     const emailCode = decryptEmailPayload(verificationMessage.payload).code;
     if (!/^\d{6}$/u.test(emailCode ?? "")) throw new Error("E2E USER email verification message is invalid.");
-    await page.getByLabel("Código", { exact: true }).fill(emailCode!);
+    await page.getByLabel("Código enviado ao e-mail", { exact: true }).fill(emailCode!);
     await page.getByRole("button", { name: "Continuar", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/account/security");
     const sessionCookie = (await context.cookies(portalUrl)).find(({ name }) => name === sessionCookieName);

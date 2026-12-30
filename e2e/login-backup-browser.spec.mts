@@ -186,7 +186,7 @@ async function verifyBackupJourney(browser: Browser, role: Role): Promise<void> 
     expect((await switchResponse).status()).toBe(303);
     await expect(first.page).toHaveURL((url) => url.origin === origin && url.pathname === "/login/verify" &&
       url.searchParams.get("ceremony") === ceremony && url.searchParams.get("factor") === "backup");
-    await expect(first.page.getByText("Seu autenticador continuará ativo.", { exact: false })).toBeVisible();
+    await expect(first.page.getByLabel("Código reserva", { exact: true })).toBeVisible();
     expect((await database.deviceChallenge.findUniqueOrThrow({ where: { ceremonyIdHash: hashRecoveryRequestKey(ceremony) } })).factorChoice).toBe("BACKUP");
     // The server must retain BACKUP even when the client changes the query string to TOTP.
     const backupUrl = first.page.url();

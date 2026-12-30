@@ -17,7 +17,13 @@ async function loadSecurityControls() {
       selectedRecoveryRequestId?: string;
       onRecoveryRequestChange?: (requestId: string) => void;
     }) => React.ReactNode;
-    AdminSecurityProofSelection: (props: { selectedMethods: string[]; emailPending?: boolean; proofLocked?: boolean }) => React.ReactNode;
+    AdminSecurityProofSelection: (props: {
+      selectedMethods: string[];
+      availableMethods?: string[];
+      hiddenMethods?: string[];
+      emailPending?: boolean;
+      proofLocked?: boolean;
+    }) => React.ReactNode;
     isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, hasAdminPasskey: boolean, adminPasskeysEnabled: boolean) => boolean;
   };
 }

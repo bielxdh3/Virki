@@ -392,10 +392,23 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
       expect(proofPressedBeforeClick).toBe("false");
       await elevationPasswordProof.click();
       await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
-      await testInfo.attach("admin-elevation-proof-selected", {
-        body: await elevationProofCards.screenshot(),
-        contentType: "image/png"
-      });
+      const originalViewport = page.viewportSize();
+      for (const viewport of [
+        { name: "1280", width: 1280, height: 800, columns: 2 },
+        { name: "375", width: 375, height: 812, columns: 1 }
+      ]) {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        const layout = await elevationProofCards.evaluate((cards) => ({
+          columns: getComputedStyle(cards).gridTemplateColumns.split(" ").length,
+          overflows: cards.scrollWidth > cards.clientWidth
+        }));
+        expect(layout).toEqual({ columns: viewport.columns, overflows: false });
+        await testInfo.attach(`admin-elevation-proof-selected-${viewport.name}`, {
+          body: await elevationProofCards.screenshot(),
+          contentType: "image/png"
+        });
+      }
+      if (originalViewport) await page.setViewportSize(originalViewport);
     } catch (error) {
       const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
       // Keep failure evidence to the proof choices and state values, without form contents or network data.
@@ -902,7 +915,7 @@ async function completeLoginVerification(page: import("@playwright/test").Page, 
   } finally {
     await prisma.$disconnect();
   }
-  await page.getByLabel("Código", { exact: true }).fill(code);
+  await page.getByLabel(factor === "totp" ? "Código do autenticador" : "Código enviado ao e-mail", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   try {
     await page.waitForURL((url) => url.pathname !== "/login/verify", { timeout: 15_000 });

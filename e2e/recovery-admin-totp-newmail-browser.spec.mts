@@ -108,7 +108,7 @@ async function signInReviewer(page: Page, database: PrismaClient, reviewer: Revi
   });
   expect(storedFactor.status).toBe("ACTIVE");
   const confirmation = await freshTotpCode(reviewer.totpSecret, storedFactor.lastUsedStep);
-  await page.getByLabel("Código", { exact: true }).fill(confirmation!);
+  await page.getByLabel("Código do autenticador", { exact: true }).fill(confirmation!);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
 }
@@ -734,7 +734,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
     expect(loginEmail, `fresh ${accountRole} login must require real, newly emailed MFA`).not.toBeNull();
     const loginCode = decryptEmailPayload(loginEmail!.payload).code;
     expect(loginCode).toMatch(/^\d{6}$/u);
-    await freshPage.getByLabel("Código", { exact: true }).fill(loginCode!);
+    await freshPage.getByLabel("Código enviado ao e-mail", { exact: true }).fill(loginCode!);
     if (accountRole === "ADMIN") {
       recoveryPhase = "admin-initial-email-proof-submit";
       const adminEmailProofResponse = freshPage.waitForResponse((response) =>
@@ -802,7 +802,7 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
       });
       expect(activeFactor.status).toBe("ACTIVE");
       const freshTotp = await freshTotpCode(totpSecret!, activeFactor.lastUsedStep);
-      await freshPage.getByLabel("Código", { exact: true }).fill(freshTotp);
+      await freshPage.getByLabel("Código do autenticador", { exact: true }).fill(freshTotp);
       const freshDocument = freshPage.waitForResponse((response) =>
         response.request().method() === "GET" && response.request().resourceType() === "document" &&
         new URL(response.url()).origin === hubUrl && new URL(response.url()).pathname === protectedPath);
