@@ -77,6 +77,7 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .list-row:first-child { border-top: 0; }
 .row-main { display: grid; gap: 0.2rem; min-width: 0; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.form-actions.audit-export { align-items: flex-end; }
 .pagination { display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
 .audit-filters { max-width: none; }
 .audit-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 0.9rem; padding-top: 0.7rem; }

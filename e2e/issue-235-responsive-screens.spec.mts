@@ -79,7 +79,16 @@ for (const viewport of [
         if (name === "admin-audit") {
           const exportForm = page.locator("form.audit-export");
           const format = exportForm.locator('select[name="format"]');
+          const exportButton = exportForm.locator('button[type="submit"]');
           await expect(exportForm).toHaveAttribute("aria-label", "Exportar auditoria");
+          await expect(exportForm).toHaveCSS("align-items", "flex-end");
+          await expect.poll(async () => {
+            const [selectBottom, buttonBottom] = await Promise.all([
+              format.evaluate((element) => element.getBoundingClientRect().bottom),
+              exportButton.evaluate((element) => element.getBoundingClientRect().bottom)
+            ]);
+            return Math.abs(selectBottom - buttonBottom);
+          }).toBeLessThanOrEqual(1);
           await expect(format).toHaveCSS("min-height", "44px");
           await expect(format).toHaveCSS("border-top-color", "rgb(96, 112, 116)");
           await expect(exportForm.getByText("Format", { exact: true })).toHaveCount(0);
