@@ -5,7 +5,7 @@ import { withHubAuditRequest } from "../../../lib/audit-request";
 import { revokeOtherAccountSessions, SESSION_COOKIE_NAME, verifyPassword, writeAuditLogInTransaction } from "@virki/auth";
 import { CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
 import { validateSessionCsrfTokenFor } from "../../../lib/session-csrf";
-import { getAccountSecurityState, startTotpEnrollment, confirmTotpEnrollment, disableTotp, regenerateRecoveryCodes, listTrustedDevices, revokeTrustedDevice, consumeSecurityProofAttempt, type SecurityMutationSession } from "@virki/auth/security";
+import { changeAccountPassword, getAccountSecurityState, startTotpEnrollment, confirmTotpEnrollment, disableTotp, regenerateRecoveryCodes, listTrustedDevices, revokeTrustedDevice, consumeSecurityProofAttempt, isAcceptableRecoveryPassword, type SecurityMutationSession } from "@virki/auth/security";
 import { prisma } from "@virki/database";
 import { revalidatePath } from "next/cache";
 import { forbidden, redirect } from "next/navigation";
@@ -20,8 +20,37 @@ import { adminMfaReady, getAdminMfaState } from "../../../lib/admin-mfa-state";
 import { isAdminMfaBootstrapAllowed, isAdminMfaEnrollmentSession, isAdminMfaProofSatisfied } from "../../../lib/admin-policy";
 
 export type AccountSecurityState = { status: "idle" | "error" | "started" | "complete"; secret?: string; recoveryCodes?: string[] };
+export type AccountPasswordChangeState = { status: "idle" | "error" | "password-error" | "password-mismatch" };
 
 export type RecoveryEmailRebindState = { status: "idle" | "error" | "started" };
+
+export async function changeAccountPasswordAction(_previousState: AccountPasswordChangeState, formData: FormData): Promise<AccountPasswordChangeState> {
+  return withHubAuditRequest(async () => {
+    const session = await requireAccountMutation(formData, "account-password-change");
+    if (session.user.role !== "USER") {
+      await recordSecurityDenial(await headers(), "account-password-change", "role", session);
+      return { status: "error" };
+    }
+    const currentPassword = readBoundedFormString(formData, "currentPassword", PASSWORD_INPUT_MAX_LENGTH);
+    const newPassword = readBoundedFormString(formData, "newPassword", PASSWORD_INPUT_MAX_LENGTH);
+    const confirmPassword = readBoundedFormString(formData, "confirmPassword", PASSWORD_INPUT_MAX_LENGTH);
+    if (currentPassword === null) {
+      await recordSecurityDenial(await headers(), "account-password-change", "rejected", session);
+      return { status: "error" };
+    }
+    if (newPassword === null || confirmPassword === null || !isAcceptableRecoveryPassword("USER", newPassword)) return { status: "password-error" };
+    if (newPassword !== confirmPassword) return { status: "password-mismatch" };
+
+    try {
+      await changeAccountPassword(session.user.id, session.id, currentPassword, newPassword);
+    } catch {
+      await recordSecurityDenial(await headers(), "account-password-change", "rejected", session);
+      return { status: "error" };
+    }
+    revalidatePath("/account/security");
+    redirect("/account/security");
+  });
+}
 
 export async function startRecoveryEmailRebindAction(_previous: RecoveryEmailRebindState, formData: FormData): Promise<RecoveryEmailRebindState> {
   return withHubAuditRequest(async () => {
@@ -213,11 +242,14 @@ export async function getAccountSecurityData() {
     prisma.session.count({ where: { userId: session.user.id, id: { not: session.id }, revokedAt: null, expiresAt: { gt: now } } })
   ]);
   const recoveryEmailChange = await getRecoveryEmailChangeSettings(session.user.id);
+  const hasLoginPassword = session.user.role === "USER"
+    ? Boolean((await prisma.user.findUnique({ where: { id: session.user.id }, select: { passwordHash: true } }))?.passwordHash)
+    : false;
   const sessions = [{ id: session.id, createdAt: session.createdAt, expiresAt: session.expiresAt }, ...otherSessions];
   const adminReady = session.user.role === "ADMIN" ? await adminMfaReady(session.user.id) : false;
   const adminSessionReady = session.user.role === "ADMIN" ? await adminMfaReady(session.user.id, session.authenticationMethods) : false;
   const adminEnrollmentOnly = session.user.role === "ADMIN" && (!adminReady || !adminSessionReady || isAdminMfaEnrollmentSession(session.authenticationMethods));
-  return { session, state, devices, sessions, otherSessionCount, recoveryEmailChange, adminReady, adminSessionReady, adminEnrollmentOnly };
+  return { session, state, devices, sessions, otherSessionCount, recoveryEmailChange, hasLoginPassword, adminReady, adminSessionReady, adminEnrollmentOnly };
 }
 
 export async function updateRecoveryEmailChangeDelayAction(formData: FormData): Promise<void> {

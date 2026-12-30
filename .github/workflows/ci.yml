@@ -1005,6 +1005,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload issue 245 password-change screenshots
+        if: ${{ success() && steps.browser_e2e.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue-245-password-change-1280-375
+          path: test-results/**/attachments/issue-245-password-change-*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Run isolated passkey recovery browser E2E
         id: isolated_passkey_recovery
         env:

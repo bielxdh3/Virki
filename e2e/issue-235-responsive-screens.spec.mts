@@ -72,6 +72,11 @@ for (const viewport of [
         if (name === "account-security") {
           await expect(page.getByText("O endereço anterior poderá cancelar a troca durante o prazo de espera.", { exact: true })).toHaveCount(0);
           await expect(page.getByText("Revogar impede que o dispositivo pule verificações de login.", { exact: true })).toHaveCount(0);
+          await expect(page.getByRole("heading", { name: "Trocar senha", exact: true })).toBeVisible();
+          const passwordChange = page.locator('section[aria-labelledby="account-password-change-title"]');
+          await expect(passwordChange.getByLabel("Senha atual", { exact: true })).toBeVisible();
+          await expect(passwordChange.getByLabel("Nova senha", { exact: true })).toBeVisible();
+          await expect(passwordChange.getByLabel("Confirmar nova senha", { exact: true })).toBeVisible();
         }
         if (name === "recovery-email-change-complete") {
           await expect(page.getByText("O endereço anterior pode cancelar a troca durante o prazo de espera.", { exact: true })).toHaveCount(0);
@@ -101,6 +106,12 @@ for (const viewport of [
           path: outputPath,
           contentType: "image/png"
         });
+        if (name === "account-security") {
+          await testInfo.attach(`issue-245-password-change-${viewport.width}`, {
+            path: outputPath,
+            contentType: "image/png"
+          });
+        }
       };
 
       await capture("public-home", publicUrl, 200);

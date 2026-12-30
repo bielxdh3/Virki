@@ -161,6 +161,101 @@ test("portal action requires correct origin, session-bound CSRF, USER role, conf
   assert.ok(await auth.getSessionByToken(adminOther.token));
 });
 
+test("USER password change follows recovery policy, preserves this session, revokes others, and audits the change", integrationOptions, async () => {
+  const previousPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.invalid";
+  try {
+    const { changeAccountPasswordAction } = await import("../../../apps/hub/src/app/account/security/actions");
+    const owner = await createTestUser({ label: "account-password-change" });
+    const foreign = await createTestUser({ label: "account-password-change-foreign" });
+    const current = await addSession(owner.id);
+    const other = await addSession(owner.id);
+    const unrelated = await addSession(foreign.id);
+    const nextPassword = "new-user-password-12";
+    const form = (currentPassword: string, newPassword: string, confirmPassword: string) => {
+      const data = new FormData();
+      data.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(current.token, "account-security"));
+      data.set("currentPassword", currentPassword);
+      data.set("newPassword", newPassword);
+      data.set("confirmPassword", confirmPassword);
+      return data;
+    };
+    const invoke = (data: FormData) => requestContext("portal.example.invalid", current.token, "https://portal.example.invalid", () => changeAccountPasswordAction({ status: "idle" }, data));
+
+    assert.equal((await invoke(form(owner.password, "short-pass1", "short-pass1"))).status, "password-error", "USER password must meet the recovery policy");
+    assert.equal((await invoke(form(owner.password, nextPassword, "different-user-password"))).status, "password-mismatch");
+    assert.ok(await auth.getSessionByToken(other.token), "invalid forms cannot revoke another session");
+    const unchanged = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { passwordHash: true } });
+    assert.ok(unchanged.passwordHash);
+    assert.equal(await auth.verifyPassword(unchanged.passwordHash, owner.password), true);
+    assert.equal(await auth.verifyPassword(unchanged.passwordHash, nextPassword), false);
+
+    await assert.rejects(invoke(form(owner.password, nextPassword, nextPassword)), (error: unknown) => {
+      const digest = error && typeof error === "object" && "digest" in error ? String(error.digest) : "";
+      assert.match(digest, /NEXT_REDIRECT;[^;]*;\/account\/security;/u, `actual action rejection: ${String(error)}; digest: ${digest}`);
+      return true;
+    });
+
+    assert.ok(await auth.getSessionByToken(current.token), "the session that changed the password remains active");
+    assert.equal(await auth.getSessionByToken(other.token), null, "other sessions are revoked by the same successful change");
+    assert.ok(await auth.getSessionByToken(unrelated.token), "another account's session is not affected");
+    const stored = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { passwordHash: true } });
+    assert.ok(stored.passwordHash);
+    assert.equal(await auth.verifyPassword(stored.passwordHash, nextPassword), true);
+    assert.equal(await auth.verifyPassword(stored.passwordHash, owner.password), false);
+
+    const passwordAudits = await prisma.auditLog.findMany({ where: { actorUserId: owner.id, eventType: "ACCOUNT_PASSWORD_CHANGED", result: "SUCCESS" } });
+    assert.equal(passwordAudits.length, 1);
+    assert.equal(passwordAudits[0]?.actorRole, "USER");
+    assert.equal(passwordAudits[0]?.resource, "identity.password");
+    assert.equal(passwordAudits[0]?.sessionRef, auth.hashAuditSessionReference(current.session.id));
+    const passwordAudit = JSON.stringify(passwordAudits[0]);
+    assert.equal(passwordAudit.includes(owner.password), false, "audit data must not contain the current password");
+    assert.equal(passwordAudit.includes(nextPassword), false, "audit data must not contain the replacement password");
+    const revokeAudits = await prisma.auditLog.findMany({ where: { actorUserId: owner.id, eventType: "AUTH_SESSION_REVOKED", result: "SUCCESS" } });
+    assert.equal(revokeAudits.length, 1);
+    assert.equal((revokeAudits[0]?.metadata as { revokedCount?: number } | null)?.revokedCount, 1);
+  } finally {
+    if (previousPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = previousPortalHostname;
+  }
+});
+
+test("USER password change rate-limits incorrect current-password attempts before mutation", integrationOptions, async () => {
+  const previousPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.invalid";
+  try {
+    const { changeAccountPasswordAction } = await import("../../../apps/hub/src/app/account/security/actions");
+    const owner = await createTestUser({ label: "account-password-change-rate-limit" });
+    const current = await addSession(owner.id);
+    const other = await addSession(owner.id);
+    const nextPassword = "different-user-password-24";
+    const form = (currentPassword: string) => {
+      const data = new FormData();
+      data.set(CSRF_FORM_FIELD_NAME, createSessionCsrfTokenFor(current.token, "account-security"));
+      data.set("currentPassword", currentPassword);
+      data.set("newPassword", nextPassword);
+      data.set("confirmPassword", nextPassword);
+      return data;
+    };
+    const invoke = (data: FormData) => requestContext("portal.example.invalid", current.token, "https://portal.example.invalid", () => changeAccountPasswordAction({ status: "idle" }, data));
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      assert.equal((await invoke(form("incorrect-current-password"))).status, "error", `incorrect proof ${attempt + 1} must fail`);
+    }
+    assert.equal((await invoke(form(owner.password))).status, "error", "a correct password cannot bypass an active proof-attempt block");
+    assert.ok(await auth.getSessionByToken(current.token));
+    assert.ok(await auth.getSessionByToken(other.token), "rate-limited attempts cannot revoke sessions");
+    const stored = await prisma.user.findUniqueOrThrow({ where: { id: owner.id }, select: { passwordHash: true } });
+    assert.ok(stored.passwordHash);
+    assert.equal(await auth.verifyPassword(stored.passwordHash, owner.password), true);
+    assert.equal(await prisma.auditLog.count({ where: { actorUserId: owner.id, eventType: "ACCOUNT_PASSWORD_CHANGED" } }), 0);
+  } finally {
+    if (previousPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+    else process.env.VIRKI_PORTAL_HOSTNAME = previousPortalHostname;
+  }
+});
+
 test("ADMIN revokeOtherSessionsAction preserves the current session, revokes only its other sessions, and audits once", integrationOptions, async () => {
   // Call the real protected Next server action with a real request context and
   // disposable PostgreSQL; never substitute a mock of the revocation writer.

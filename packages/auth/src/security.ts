@@ -27,6 +27,7 @@ import { prisma, Prisma, type PrismaClient } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
+import { changeUserPasswordAndRevokeOtherSessions } from "./session-revocation";
 import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import { configuredSurfaceHostname } from "./surface-hostnames";
 import { GOOGLE_OIDC_ISSUER } from "./google-federation";
@@ -424,6 +425,14 @@ export async function consumeSecurityProofAttempt(userId: string, now = new Date
   if (!isDatabaseId(userId)) throw new SecurityMutationError();
   const result = await prisma.$transaction((transaction) => consumeRateLimitAttemptInTransaction(transaction, `account-security-proof:${userId}`, now));
   if (!result.allowed) throw new SecurityMutationError();
+}
+
+export async function changeAccountPassword(userId: string, sessionId: string, currentPassword: string, newPassword: string): Promise<void> {
+  if (!isDatabaseId(userId) || !currentPassword || currentPassword.length > 256 || !isAcceptableRecoveryPassword("USER", newPassword)) throw new SecurityMutationError();
+  await consumeSecurityProofAttempt(userId);
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true, role: true, isActive: true, accountStatus: true } });
+  if (!user || user.role !== "USER" || !user.isActive || user.accountStatus !== "ACTIVE" || !user.passwordHash || !await verifyPassword(user.passwordHash, currentPassword)) throw new SecurityMutationError();
+  await changeUserPasswordAndRevokeOtherSessions(userId, sessionId, user.passwordHash, await hashPassword(newPassword));
 }
 
 export async function startLoginCeremony(
