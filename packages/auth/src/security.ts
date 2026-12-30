@@ -70,6 +70,8 @@ export type LoginCeremonyStart =
       session: CreatedLoginSession;
     };
 
+export type FederatedEmailFactorPolicy = "REQUIRE" | "SKIP_IF_NO_FACTOR";
+
 export class SecurityMutationError extends Error {
   constructor() {
     super("Security mutation rejected.");
@@ -147,6 +149,9 @@ export type LoginCeremonyFailureStage =
   | "transaction-start"
   | "account-lookup"
   | "account-state"
+  | "federated-factor-lookup"
+  | "federated-identity-lookup"
+  | "federated-session-create"
   | "account-lock-query"
   | "account-lock-no-match"
   | "account-password-recheck"
@@ -432,10 +437,12 @@ export async function startLoginCeremony(
   factorSelection?: LoginFactorSelection,
   verifiedLoginPassword?: string,
   proofClock: () => Date = () => now,
-  primaryAuthenticationMethod: "pwd" | "federated" = "pwd"
+  primaryAuthenticationMethod: "pwd" | "federated" = "pwd",
+  federatedEmailFactorPolicy: FederatedEmailFactorPolicy = "REQUIRE"
 ): Promise<LoginCeremonyStart> {
   if (primaryAuthenticationMethod === "federated" &&
     (expectedRole !== "USER" || !forceFreshProof || verifiedLoginPassword !== undefined)) throw new LoginCeremonyStartError("account-state");
+  if (federatedEmailFactorPolicy === "SKIP_IF_NO_FACTOR" && primaryAuthenticationMethod !== "federated") throw new LoginCeremonyStartError("account-state");
   const candidateToken = deviceToken && isDeviceToken(deviceToken) ? deviceToken : undefined;
   let stage: LoginCeremonyFailureStage = "transaction-start";
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -493,6 +500,23 @@ export async function startLoginCeremony(
         const requiresTotp = user.role === "ADMIN" ? totpActive : user.secondFactorMethod === "TOTP";
         // ADMIN logins always complete a fresh second factor; a remembered browser never yields a password-only ADMIN session.
         const hasRememberedGrant = user.role !== "ADMIN" && Boolean(user.emailVerifiedAt) && isTrusted && isRememberedGrantActive(trusted, now);
+
+        if (primaryAuthenticationMethod === "federated" && federatedEmailFactorPolicy === "SKIP_IF_NO_FACTOR") {
+          stage = "federated-factor-lookup";
+          const activePasskeys = await transaction.passkeyCredential.count({ where: { userId, revokedAt: null } });
+          if (!totpActive && activePasskeys === 0) {
+            stage = "federated-identity-lookup";
+            const identity = await transaction.federatedIdentity.findUnique({
+              where: { userId_issuer: { userId, issuer: GOOGLE_OIDC_ISSUER } },
+              select: { id: true }
+            });
+            if (!identity) throw new SecurityMutationError();
+            stage = "federated-session-create";
+            const session = await createSessionInTransaction(transaction, userId, now, ["federated", "google"], deviceIdHash);
+            stage = "transaction-commit";
+            return { kind: "SESSION", deviceToken: resolvedDeviceToken, session };
+          }
+        }
 
         // Explicit REGISTERED chooses the factor only when a ceremony is needed.
         // It must not discard an existing USER remembered-browser grant: doing so

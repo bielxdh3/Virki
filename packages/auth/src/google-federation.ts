@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { prisma, type Prisma } from "@virki/database";
 import { consumeRateLimitAttemptInTransaction } from "./index";
 import { hashAuditEmail, writeAuditLogInTransaction } from "./audit";
@@ -11,6 +11,90 @@ export const GOOGLE_OIDC_ISSUER = "https://accounts.google.com" as const;
 export const GOOGLE_OIDC_ATTEMPT_TTL_MS = 10 * 60 * 1_000;
 export const GOOGLE_ACCOUNT_LINK_FRESH_PROOF_MS = 5 * 60 * 1_000;
 export const GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT = 5;
+
+export type GoogleOidcInteractionContext = {
+  uid: string;
+  clientId: string;
+  startedAtMs: number;
+  googleIdpHint: boolean;
+  requiresMfa: boolean;
+};
+
+export function createGoogleOidcInteractionContextMarker(input: GoogleOidcInteractionContext, adapterKey: string): string {
+  const key = deriveGoogleOidcInteractionContextKey(adapterKey);
+  if (!key || !isValidGoogleOidcInteractionContext(input)) throw new GoogleFederationError();
+  const payload = Buffer.from(JSON.stringify({ version: 1, ...input }), "utf8").toString("base64url");
+  const signature = createHmac("sha256", key)
+    .update("virki-google-oidc-interaction-context-v1\0")
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+export function readGoogleOidcInteractionContextMarker(
+  value: string | undefined,
+  expectedUid: string,
+  expectedClientId: string,
+  adapterKey: string | undefined,
+  nowMs = Date.now()
+): GoogleOidcInteractionContext | null {
+  const key = adapterKey ? deriveGoogleOidcInteractionContextKey(adapterKey) : null;
+  if (!key || !value || value.length > 2_048 || !/^[A-Za-z0-9_-]{8,80}$/u.test(expectedUid) ||
+    !isGoogleOidcClientId(expectedClientId)) return null;
+  const separator = value.indexOf(".");
+  if (separator <= 0 || separator !== value.lastIndexOf(".")) return null;
+  const payload = value.slice(0, separator);
+  const signatureText = value.slice(separator + 1);
+  if (!/^[A-Za-z0-9_-]+$/u.test(payload) || !/^[A-Za-z0-9_-]{43}$/u.test(signatureText)) return null;
+
+  const expectedSignature = createHmac("sha256", key)
+    .update("virki-google-oidc-interaction-context-v1\0")
+    .update(payload)
+    .digest();
+  const suppliedSignature = Buffer.from(signatureText, "base64url");
+  if (suppliedSignature.length !== expectedSignature.length || !timingSafeEqual(suppliedSignature, expectedSignature)) return null;
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return null;
+  const marker = decoded as Record<string, unknown>;
+  if (marker.version !== 1) return null;
+  const context: GoogleOidcInteractionContext = {
+    uid: typeof marker.uid === "string" ? marker.uid : "",
+    clientId: typeof marker.clientId === "string" ? marker.clientId : "",
+    startedAtMs: typeof marker.startedAtMs === "number" ? marker.startedAtMs : Number.NaN,
+    googleIdpHint: marker.googleIdpHint === true,
+    requiresMfa: marker.requiresMfa === true
+  };
+  if (!isValidGoogleOidcInteractionContext(context) || marker.googleIdpHint !== context.googleIdpHint ||
+    marker.requiresMfa !== context.requiresMfa || context.uid !== expectedUid || context.clientId !== expectedClientId ||
+    context.startedAtMs > nowMs || nowMs - context.startedAtMs > GOOGLE_OIDC_ATTEMPT_TTL_MS) return null;
+  return context;
+}
+
+function deriveGoogleOidcInteractionContextKey(adapterKey: string): Buffer | null {
+  if (!/^[a-f0-9]{64}$/iu.test(adapterKey)) return null;
+  const root = Buffer.from(adapterKey, "hex");
+  if (root.length !== 32) return null;
+  return createHmac("sha256", root).update("virki-google-oidc-interaction-context-key-v1\0").digest();
+}
+
+function isValidGoogleOidcInteractionContext(input: unknown): input is GoogleOidcInteractionContext {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const context = input as Record<string, unknown>;
+  return typeof context.uid === "string" && /^[A-Za-z0-9_-]{8,80}$/u.test(context.uid) &&
+    typeof context.clientId === "string" && isGoogleOidcClientId(context.clientId) &&
+    typeof context.startedAtMs === "number" && Number.isSafeInteger(context.startedAtMs) && context.startedAtMs > 0 &&
+    typeof context.googleIdpHint === "boolean" && typeof context.requiresMfa === "boolean";
+}
+
+function isGoogleOidcClientId(value: string): boolean {
+  return value.length >= 1 && value.length <= 256 && /^[\x21-\x7e]+$/u.test(value);
+}
 
 export class GoogleFederationError extends Error {
   constructor() {

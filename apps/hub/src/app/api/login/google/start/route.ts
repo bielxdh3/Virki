@@ -9,6 +9,7 @@ import {
 } from "@virki/auth/google-oidc";
 import { createGoogleOidcAttempt } from "@virki/auth/google-federation";
 import { getSurface, getSurfaceBaseUrl, safeReturnTo } from "../../../../../lib/surface";
+import { createGoogleLoginFailureUrl } from "../google-login-return-to";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
   if (reauth) loginUrl.searchParams.set("reauth", "1");
   const credentials = readGoogleOidcCredentials();
   if (!credentials) {
+    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
+    if (projectFailure) return noStoreRedirect(projectFailure);
     loginUrl.searchParams.set("error", "google-unavailable");
     return noStoreRedirect(loginUrl);
   }
@@ -55,6 +58,8 @@ export async function GET(request: Request) {
     });
     return response;
   } catch {
+    const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
+    if (projectFailure) return noStoreRedirect(projectFailure);
     loginUrl.searchParams.set("error", "google-unavailable");
     return noStoreRedirect(loginUrl);
   }

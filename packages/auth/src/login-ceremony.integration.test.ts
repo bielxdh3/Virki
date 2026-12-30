@@ -262,7 +262,7 @@ test("an EMAIL-factor user keeps a remembered browser for 7 days", integrationOp
   assert.equal(remembered.kind, "SESSION");
 });
 
-test("Google primary login persists its method and waits for the USER email second factor", integrationOptions, async () => {
+test("direct Google login still waits for the USER email second factor", integrationOptions, async () => {
   const user = await createTestUser({ label: "google-primary-email-factor" });
   await linkGoogleIdentityForTest(user.id);
   const now = new Date();
@@ -275,6 +275,11 @@ test("Google primary login persists its method and waits for the USER email seco
     startLoginCeremony(user.id, undefined, "pt-BR", now, true, "ADMIN", undefined, "REGISTERED", undefined, () => now, "federated"),
     SecurityMutationError,
     "federated primary auth is restricted to USER accounts"
+  );
+  await assert.rejects(
+    startLoginCeremony(user.id, undefined, "pt-BR", now, true, "ADMIN", undefined, "REGISTERED", undefined, () => now, "federated", "SKIP_IF_NO_FACTOR"),
+    SecurityMutationError,
+    "the project shortcut cannot create an ADMIN Google session"
   );
 
   const ceremony = ceremonyOf(await startLoginCeremony(
@@ -295,13 +300,65 @@ test("Google primary login persists its method and waits for the USER email seco
   assert.deepEqual(session.authenticationMethods, ["federated", "google", "otp", "mfa"]);
 });
 
+test("ordinary password login still requires the existing email verification for a USER without local factors", integrationOptions, async () => {
+  const user = await createTestUser({ label: "ordinary-password-email-factor" });
+  const now = new Date();
+  const result = await startLoginCeremony(user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED");
+  assert.equal(result.kind, "CEREMONY");
+  if (result.kind !== "CEREMONY") return;
+  assert.equal(result.factor, "EMAIL");
+  assert.equal(await prisma.session.count({ where: { userId: user.id } }), 0);
+});
+
+test("project-initiated Google login skips email only when the USER has no active TOTP or passkey", integrationOptions, async () => {
+  const user = await createTestUser({ label: "google-project-no-factor" });
+  await linkGoogleIdentityForTest(user.id);
+  const now = new Date();
+  const queuedBefore = (await queuedEmails(user.email)).length;
+  const result = await startLoginCeremony(
+    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now,
+    "federated", "SKIP_IF_NO_FACTOR"
+  );
+  assert.equal(result.kind, "SESSION", "a project Google identity is sufficient only when no active local factor exists");
+  if (result.kind !== "SESSION") return;
+  const session = await prisma.session.findUniqueOrThrow({ where: { id: result.session.id } });
+  assert.deepEqual(session.authenticationMethods, ["federated", "google"]);
+  assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, primaryAuthenticationMethod: "federated" } }), 0);
+  assert.equal((await queuedEmails(user.email)).length, queuedBefore, "the shortcut sends no email code");
+});
+
+test("a linked Google identity with an active passkey still starts second-factor verification", integrationOptions, async () => {
+  const user = await createTestUser({ label: "google-project-passkey-factor" });
+  await linkGoogleIdentityForTest(user.id);
+  await prisma.passkeyCredential.create({ data: {
+    userId: user.id,
+    credentialId: randomBytes(32).toString("base64url"),
+    rpID: "portal.example.test",
+    publicKey: randomBytes(64),
+    counter: 0n,
+    transports: ["internal"],
+    backupEligible: false,
+    backupState: false,
+    name: "Google login factor"
+  } });
+  const now = new Date();
+  const result = await startLoginCeremony(
+    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now,
+    "federated", "SKIP_IF_NO_FACTOR"
+  );
+  assert.equal(result.kind, "CEREMONY");
+  if (result.kind !== "CEREMONY") return;
+  assert.equal(result.factor, "EMAIL");
+  assert.equal(await prisma.session.count({ where: { userId: user.id } }), 0);
+});
+
 test("Google primary login still completes a registered USER TOTP factor", integrationOptions, async () => {
   const secret = createTotpSecret();
   const user = await createTestUser({ totpSecret: secret, label: "google-primary-totp-factor" });
   await linkGoogleIdentityForTest(user.id);
   const now = new Date();
   const ceremony = ceremonyOf(await startLoginCeremony(
-    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now, "federated"
+    user.id, undefined, "pt-BR", now, true, "USER", undefined, "REGISTERED", undefined, () => now, "federated", "SKIP_IF_NO_FACTOR"
   ));
   assert.equal(ceremony.factor, "TOTP");
   const persisted = await prisma.deviceChallenge.findUniqueOrThrow({

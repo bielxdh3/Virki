@@ -4,9 +4,8 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { hashPassword, hashSessionToken } from "@virki/auth";
 import { getSessionCookieName } from "@virki/auth/constants";
-import { decryptEmailPayload } from "@virki/auth/email";
 import { hashGoogleSubject } from "@virki/auth/google-federation";
-import { createTotpSecret, encryptTotpSecret, hashRecoveryRequestKey } from "@virki/auth/security";
+import { createTotpSecret, encryptTotpSecret } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
@@ -78,9 +77,10 @@ test("with Google signup disabled for the project, no account is created", async
   const connection = await createConnection(false);
   const identity = newIdentity(`${randomUUID()}.google-off@e2e.invalid`);
   await withPage(browser, async (page, context) => {
-    await startProjectAuthorization(page, connection.clientId);
-    await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/\/login\?error=google-login/u);
+    const callback = await startProjectGoogleLogin(page, connection.clientId, identity);
+    expect(callback.searchParams.get("state")).toBeTruthy();
+    expect(callback.searchParams.get("error")).toBe("access_denied");
+    expect(callback.searchParams.get("code")).toBeNull();
     expect(await hasSession(context)).toBe(false);
   });
   expect(await prisma.user.count({ where: { emailNormalized: identity.email } })).toBe(0);
@@ -91,15 +91,11 @@ test("with Google signup enabled for the project, the account is created with ac
   const connection = await createConnection(true);
   const identity = newIdentity(`${randomUUID()}.google-on@e2e.invalid`);
   await withPage(browser, async (page, context) => {
-    await startProjectAuthorization(page, connection.clientId);
-    await continueWithGoogle(page, identity);
-    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
-    const ceremony = new URL(page.url()).searchParams.get("ceremony")!;
-    await page.getByLabel("Código").fill(await readLoginCode(identity.email, ceremony));
-    const verified = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/login/verify");
-    await page.getByRole("button", { name: "Continuar", exact: true }).click();
-    expect((await verified).headers().location).toContain("/interaction/");
-    await expect.poll(() => hasSession(context)).toBe(true);
+    const callback = await startProjectGoogleLogin(page, connection.clientId, identity);
+    expect(callback.searchParams.get("state")).toBeTruthy();
+    expect(callback.searchParams.get("code")).toBeTruthy();
+    expect(callback.searchParams.get("error")).toBeNull();
+    expect(await hasSession(context)).toBe(true);
   });
   const user = await prisma.user.findUniqueOrThrow({
     where: { emailNormalized: identity.email },
@@ -109,6 +105,39 @@ test("with Google signup enabled for the project, the account is created with ac
   expect(user.role).toBe("USER");
   expect(user.projectGrants).toEqual([{ connectionId: connection.id }]);
   expect(user.federatedIdentities).toEqual([{ subjectHash: hashGoogleSubject(issuer, identity.subject) }]);
+});
+
+test("project Google login without idp_hint still requires email for a no-factor USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-no-hint@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await startProjectAuthorization(page, connection.clientId);
+    await continueWithGoogle(page, identity);
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
+});
+
+test("a project loa:2-only acr_values request keeps the email proof for a no-factor Google USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-loa2@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+    await startProjectAuthorization(page, connection.clientId, { idpHint: "google", acrValues: "urn:virki:loa:2" });
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
+});
+
+test("an essential loa:2 claim keeps the email proof for a no-factor Google USER", async ({ browser }) => {
+  const connection = await createConnection(true);
+  const identity = newIdentity(`${randomUUID()}.google-essential-loa2@e2e.invalid`);
+  await withPage(browser, async (page, context) => {
+    await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+    await startProjectAuthorization(page, connection.clientId, { idpHint: "google", essentialAcrValue: "urn:virki:loa:2" });
+    await expect(page).toHaveURL(/\/login\/verify\?.*factor=email/u);
+    expect(await hasSession(context)).toBe(false);
+  });
 });
 
 test("USER links Google from account security, unlinks it, and can no longer sign in with it", async ({ browser }) => {
@@ -148,7 +177,7 @@ test("USER links Google from account security, unlinks it, and can no longer sig
 
 /** Takes the Hub's redirect to Google and answers it as Google would after the user picks `identity`. */
 async function answerGoogleConsent(page: Page, startPattern: string, identity: Identity): Promise<void> {
-  await page.route(startPattern, async (route) => {
+  await page.context().route(startPattern, async (route) => {
     const response = await route.fetch({ maxRedirects: 0 });
     const authorization = new URL(response.headers().location ?? "", portalUrl);
     expect(authorization.origin).toBe(issuer);
@@ -176,10 +205,14 @@ async function signInWithGoogle(page: Page, identity: Identity): Promise<void> {
   await continueWithGoogle(page, identity);
 }
 
-async function startProjectAuthorization(page: Page, clientId: string): Promise<void> {
+async function startProjectAuthorization(page: Page, clientId: string, options: {
+  idpHint?: "google";
+  acrValues?: string;
+  essentialAcrValue?: string;
+} = {}): Promise<void> {
   const discovery = await page.request.get(`${portalUrl}/.well-known/openid-configuration`);
   const url = new URL((await discovery.json() as { authorization_endpoint: string }).authorization_endpoint);
-  url.search = new URLSearchParams({
+  const parameters = new URLSearchParams({
     client_id: clientId,
     redirect_uri: "https://rp.e2e.invalid/callback",
     response_type: "code",
@@ -188,9 +221,53 @@ async function startProjectAuthorization(page: Page, clientId: string): Promise<
     nonce: randomBytes(32).toString("base64url"),
     code_challenge: randomBytes(32).toString("base64url"),
     code_challenge_method: "S256"
-  }).toString();
+  });
+  if (options.idpHint) parameters.set("idp_hint", options.idpHint);
+  if (options.acrValues) parameters.set("acr_values", options.acrValues);
+  if (options.essentialAcrValue) parameters.set("claims", JSON.stringify({ id_token: { acr: { essential: true, value: options.essentialAcrValue } } }));
+  url.search = parameters.toString();
+
+  if (options.idpHint === "google") {
+    // Playwright routes only the initiating URL in a redirect chain. Read the
+    // issuer/login redirects first, then navigate directly to the Google start
+    // endpoint so the consent fixture can answer it before DNS reaches Google.
+    const readRedirect = async (requestUrl: URL): Promise<URL> => {
+      const response = await page.request.get(requestUrl.href, { maxRedirects: 0 });
+      const location = response.headers().location;
+      if (!location || response.status() < 300 || response.status() >= 400) {
+        throw new Error(`Expected ${requestUrl.pathname} to redirect during project Google sign-in.`);
+      }
+      return new URL(location, requestUrl);
+    };
+    const interactionUrl = await readRedirect(url);
+    const loginUrl = await readRedirect(interactionUrl);
+    const googleStartUrl = await readRedirect(loginUrl);
+    if (loginUrl.pathname !== "/login" || loginUrl.searchParams.get("idp_hint") !== "google" ||
+        googleStartUrl.origin !== new URL(portalUrl).origin || googleStartUrl.pathname !== "/api/login/google/start") {
+      throw new Error("Project Google sign-in did not redirect through the expected login start flow.");
+    }
+    await page.goto(googleStartUrl.href);
+    return;
+  }
+
   await page.goto(url.href);
-  await expect(page).toHaveURL(/\/login\?.*returnTo=%2Finteraction/u);
+}
+
+async function startProjectGoogleLogin(page: Page, clientId: string, identity: Identity): Promise<URL> {
+  await answerGoogleConsent(page, "**/api/login/google/start?**", identity);
+  const callbackRequest = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.origin === "https://rp.e2e.invalid" && url.pathname === "/callback";
+  });
+  const navigation = startProjectAuthorization(page, clientId, { idpHint: "google" });
+  const request = await Promise.race([
+    callbackRequest,
+    navigation.then(() => {
+      throw new Error("Successful project Google sign-in did not request the registered project callback.");
+    })
+  ]);
+  await navigation.catch(() => undefined);
+  return new URL(request.url());
 }
 
 async function withPage(browser: Browser, run: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {
@@ -240,12 +317,4 @@ async function createConnection(allowGoogleSignup: boolean): Promise<{ id: strin
     },
     select: { id: true, clientId: true }
   });
-}
-
-async function readLoginCode(email: string, ceremonyId: string): Promise<string> {
-  const message = await prisma.emailOutboxMessage.findFirstOrThrow({
-    where: { idempotencyKey: `security-ceremony:${hashRecoveryRequestKey(ceremonyId)}`, recipientEmail: email },
-    select: { payload: true }
-  });
-  return decryptEmailPayload(message.payload).code!;
 }

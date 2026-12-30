@@ -3,6 +3,7 @@ import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
 import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
+import { createGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { SESSION_COOKIE_NAME } from "@virki/auth";
 import { DEVICE_COOKIE_NAME, hashDeviceToken } from "@virki/auth/security";
 import { GET } from "./route";
@@ -88,6 +89,93 @@ test("Google provider cancellation consumes state and a replay cannot restart it
   } finally {
     prisma.$transaction = originalTransaction;
     prisma.auditLog.create = originalAuditCreate;
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("Google callback failure returns a project interaction with an OIDC error marker", { timeout: 20_000 }, async () => {
+  const keys = ["NODE_ENV", "VIRKI_PORTAL_URL", "VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME", "VIRKI_OIDC_ADAPTER_KEY"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const originalTransaction = prisma.$transaction;
+  const originalAuditCreate = prisma.auditLog.create;
+  const material = createGoogleOidcAttemptMaterial();
+  const now = new Date();
+  const adapterKey = "ef".repeat(32);
+  const contextMarker = createGoogleOidcInteractionContextMarker({
+    uid: "interaction-12345678",
+    clientId: "project-client",
+    startedAtMs: Date.now(),
+    googleIdpHint: true,
+    requiresMfa: true
+  }, adapterKey);
+  const returnTo = `/interaction/interaction-12345678?virki_auth_request=signed.marker&oidc_client_id=project-client&virki_google_context=${encodeURIComponent(contextMarker)}`;
+  const attempt = {
+    id: "google-project-failure-attempt",
+    stateHash: hashAttempt("state", material.state),
+    nonceHash: hashAttempt("nonce", material.nonce),
+    codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+    intent: "LOGIN", userId: null, sessionId: null, returnTo, reauth: false,
+    expiresAt: new Date(now.getTime() + 60_000), consumedAt: null as Date | null, createdAt: now
+  };
+  prisma.$transaction = (async (operation: unknown) => {
+    const transaction = {
+      googleOidcAttempt: {
+        findUnique: async () => ({ ...attempt }),
+        updateMany: async ({ data }: { data: { consumedAt: Date } }) => {
+          if (attempt.consumedAt) return { count: 0 };
+          attempt.consumedAt = data.consumedAt;
+          return { count: 1 };
+        }
+      }
+    };
+    if (typeof operation !== "function") throw new Error("Expected callback transaction");
+    return operation(transaction);
+  }) as typeof originalTransaction;
+  prisma.auditLog.create = (async () => ({})) as unknown as typeof originalAuditCreate;
+  try {
+    Object.assign(process.env, {
+      NODE_ENV: "development",
+      VIRKI_PORTAL_URL: "https://portal.example.test",
+      VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+      VIRKI_HUB_HOSTNAME: "hub.example.test",
+      VIRKI_OIDC_ADAPTER_KEY: adapterKey
+    });
+    const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
+      headers: { host: "portal.example.test", cookie: `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}` }
+    }));
+    assert.equal(response.status, 303);
+    const destination = new URL(response.headers.get("location")!);
+    assert.equal(destination.pathname, "/interaction/interaction-12345678");
+    assert.equal(destination.searchParams.get("virki_auth_request"), "signed.marker");
+    assert.equal(destination.searchParams.get("oidc_client_id"), "project-client");
+    assert.equal(destination.searchParams.get("virki_login_error"), "google");
+    assert.doesNotMatch(destination.pathname, /^\/login$/u);
+    assert.match(response.headers.get("set-cookie") ?? "", /Max-Age=0/u);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.auditLog.create = originalAuditCreate;
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("Google callback remains unavailable on the ADMIN surface", async () => {
+  const keys = ["VIRKI_PORTAL_HOSTNAME", "VIRKI_HUB_HOSTNAME"] as const;
+  const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.test";
+    process.env.VIRKI_HUB_HOSTNAME = "hub.example.test";
+    const response = await GET(new Request("https://hub.example.test/api/login/google/callback?state=synthetic", {
+      headers: { host: "hub.example.test" }
+    }));
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("location"), null);
+  } finally {
     for (const key of keys) {
       if (before[key] === undefined) delete process.env[key];
       else Reflect.set(process.env, key, before[key]);

@@ -14,7 +14,8 @@ import { readIssuer, readSigningJwks } from "./issuer-config";
 import { OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS, getPublicOidcRateLimitPlan, isInteractionPath, isNonCanonicalOidcEndpointPath, isTokenEndpoint, parseBasicClientId, parseBearerToken, selectAuthPrevalidationRateLimits, selectAuthRateLimits, selectInteractionRateLimits, selectPublicOidcRateLimits, selectRateLimitAudit, selectTokenRateLimits, type RateLimitCheck } from "./rate-limit-policy";
 import { deleteExpiredOidcArtifacts, PrismaOidcAdapter } from "./adapter";
 import { createPairwiseIdentifier, reencryptPairwiseSubjectMappings, type PairwiseSubjectDatabase } from "./pairwise-subject";
-import { createOidcAuthRequestMarker, createOidcInteractionReturnTo, getOidcAuthenticationContext, getVirkiIdpClaim, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
+import { createGoogleOidcInteractionContextMarker, readGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
+import { createOidcAuthRequestMarker, createOidcInteractionReturnTo, getOidcAuthenticationContext, getVirkiIdpClaim, hasValidOidcAuthorizationQuery, isCurrentActiveUserProjectGrant, isCurrentOidcAuthenticationContext, isOidcAccountEligible, isOidcGrantBoundToInteraction, isOidcInteractionPathBound, OIDC_DISCOVERY_CONFIGURATION, OIDC_PROVIDER_CLAIMS, parseEssentialOidcAcrRequest, readOidcAuthRequestMarker, requiresFreshOidcAuthentication, requiresOidcAssuranceInteraction, requiresOidcMultiFactorAuthentication, requiresProjectAccessInteraction, satisfiesEssentialOidcAcrValues, supportsEssentialOidcAcrValues } from "./authorization-policy";
 
 const issuer = readIssuer(process.env);
 const signingJwks = readSigningJwks(process.env.VIRKI_OIDC_SIGNING_JWKS);
@@ -134,7 +135,30 @@ const provider = new Provider(issuer, {
       const startedAtMs = authorizationRequestStartedAt.get(context);
       if (startedAtMs === undefined) return `/interaction/${interaction.uid}`;
       const marker = createOidcAuthRequestMarker(interaction.uid, startedAtMs, Buffer.from(cookieKey, "base64url"));
-      return `/interaction/${interaction.uid}?virki_auth_request=${encodeURIComponent(marker)}`;
+      const clientId = getString(interaction.params.client_id);
+      const googleHint = getString(interaction.params.idp_hint) === "google";
+      const essentialAcr = parseEssentialOidcAcrRequest(interaction.params.claims);
+      let googleContextMarker: string | undefined;
+      if (clientId) {
+        try {
+          googleContextMarker = createGoogleOidcInteractionContextMarker({
+            uid: interaction.uid,
+            clientId,
+            startedAtMs,
+            googleIdpHint: googleHint,
+            requiresMfa: requiresOidcMultiFactorAuthentication({
+              requestedAcrValues: getString(interaction.params.acr_values) ?? undefined,
+              essentialAcr
+            })
+          }, process.env.VIRKI_OIDC_ADAPTER_KEY ?? "");
+        } catch {
+          // The optional shortcut fails closed when shared context signing is unavailable.
+        }
+      }
+      const returnTo = new URL(`/interaction/${interaction.uid}`, "https://portal.invalid");
+      returnTo.searchParams.set("virki_auth_request", marker);
+      if (googleContextMarker) returnTo.searchParams.set("virki_google_context", googleContextMarker);
+      return `${returnTo.pathname}${returnTo.search}`;
     }
   },
   findAccount: async (context, id): Promise<Account | undefined> => {
@@ -392,11 +416,29 @@ async function handleInteraction(context: KoaContextWithOIDC, uid: string): Prom
     await denyInteraction(context);
     return;
   }
+  const googleContextValue = getString(context.query.virki_google_context) ?? undefined;
+  const googleContext = readGoogleOidcInteractionContextMarker(
+    googleContextValue,
+    uid,
+    clientId,
+    process.env.VIRKI_OIDC_ADAPTER_KEY
+  );
   const interactionReturnTo = createOidcInteractionReturnTo(
     uid,
     authRequestStartedAtMs !== null ? getString(context.query.virki_auth_request) ?? "" : undefined,
-    clientId
+    clientId,
+    googleContext ? googleContextValue : undefined
   );
+
+  if (context.query.virki_login_error !== undefined) {
+    if (getString(context.query.virki_login_error) !== "google" || authRequestStartedAtMs === null) {
+      context.status = 400;
+      context.body = { error: "invalid_request" };
+      return;
+    }
+    await denyGoogleLoginInteraction(context);
+    return;
+  }
 
   // The rate-limit bucket lookup may have taken time; re-read the session at the
   // authorization boundary so revocation during limiter work cannot authorize.
@@ -426,6 +468,7 @@ async function handleInteraction(context: KoaContextWithOIDC, uid: string): Prom
     }
     const login = new URL("/login", issuer);
     login.searchParams.set("returnTo", interactionReturnTo);
+    if (getString(interaction.params.idp_hint) === "google") login.searchParams.set("idp_hint", "google");
     login.searchParams.set("reauth", "1");
     context.status = 303;
     context.redirect(login.href);
@@ -494,6 +537,15 @@ async function denyInteraction(context: KoaContextWithOIDC): Promise<void> {
   await provider.interactionFinished(context.req, context.res, {
     error: "access_denied",
     error_description: "Access denied."
+  }, { mergeWithLastSubmission: false });
+}
+
+async function denyGoogleLoginInteraction(context: KoaContextWithOIDC): Promise<void> {
+  await writeAuditLog({ eventType: "SSO_INTERACTION_DENIED", result: "FAILURE", resource: "sso.interaction", message: "Google login could not be completed." });
+  useNativeOidcResponse(context);
+  await provider.interactionFinished(context.req, context.res, {
+    error: "access_denied",
+    error_description: "Google login could not be completed."
   }, { mergeWithLastSubmission: false });
 }
 
