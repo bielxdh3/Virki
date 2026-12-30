@@ -57,6 +57,11 @@ test("passkey + recovery code renders the selected proofs without fallback helpe
   assert.doesNotMatch(html, /chave de segurança antiga|confirme primeiro/u);
 });
 
+test("verified recovery proofs do not repeat next-step explanation", () => {
+  const html = render(["EMAIL", "TOTP"], ["EMAIL", "TOTP"]);
+  assert.doesNotMatch(html, /Fatores confirmados/u);
+});
+
 test("EMAIL + RECOVERY_CODE request renders a bounded, accessible reserve-code form", () => {
   const html = render(["EMAIL", "RECOVERY_CODE"], []);
   assert.match(html, /Código de reserva/u);

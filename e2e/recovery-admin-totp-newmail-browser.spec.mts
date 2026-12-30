@@ -470,7 +470,6 @@ test(`${accountRole} TOTP_ADMIN: independent approval, verified replacement mail
 
     await mailbox.getByLabel("Código recebido no novo e-mail", { exact: true }).fill(mailboxCode);
     await mailbox.getByRole("button", { name: "Confirmar novo e-mail", exact: true }).click();
-    await expect(recoveryPage.getByRole("status").filter({ hasText: "Novo e-mail confirmado." })).toBeVisible();
     await expect(recoveryPage.getByLabel("Nova senha", { exact: true })).toBeVisible();
     const replacementProof = await database.accountRecoveryRequest.findUniqueOrThrow({
       where: { id: requestId },

@@ -51,7 +51,6 @@ export function RecoveryProofStage({ csrf, csrfFieldName, requestId, requiredPro
         ? "Fator confirmado. A solicitação precisa da aprovação de outro administrador ativo."
         : "A aprovação de outro administrador ativo será necessária após a confirmação do fator."}
     </p> : null}
-    {allVerified && (!needsAdminReview || adminReviewed) ? <p role="status">Fatores confirmados. Continue com a etapa de definição da nova senha.</p> : null}
   </section>;
 }
 

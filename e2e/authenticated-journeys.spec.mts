@@ -482,7 +482,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const lifecycleOrigin = `https://${lifecycleConnectionSlug}.example.invalid`;
     const createConnectionForm = page.getByRole("button", { name: "Registrar conexão", exact: true }).locator("xpath=ancestor::form[1]");
     await createConnectionForm.getByLabel("Nome", { exact: true }).fill("One-time secret lifecycle fixture");
-    await createConnectionForm.getByLabel("Identificador (slug)", { exact: true }).fill(lifecycleConnectionSlug);
+    await createConnectionForm.getByLabel("Identificador", { exact: true }).fill(lifecycleConnectionSlug);
     await createConnectionForm.getByLabel("Origem HTTPS", { exact: true }).fill(lifecycleOrigin);
     await createConnectionForm.getByLabel("Redirect URIs exatas", { exact: true }).fill(`${lifecycleOrigin}/oidc/callback`);
     adminJourneyPhase = "created-secret-ui-action";

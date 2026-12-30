@@ -1815,7 +1815,8 @@ test("USER TOTP+EMAIL: same-browser restart retains the live partially proven ca
     const emailStage = real.page.locator('[aria-label="E-mail cadastrado"]');
     await emailStage.locator('input[name="code"]').fill(emailCode!);
     await emailStage.getByRole("button", { name: "Confirmar", exact: true }).click();
-    await expect(real.page.getByText("Fatores confirmados. Continue com a etapa de definição da nova senha.", { exact: false })).toBeVisible();
+    await expect(real.page.getByRole("heading", { name: "Confirme um novo e-mail antes de trocar a senha", exact: true })
+      .or(real.page.getByLabel("Nova senha", { exact: true }))).toBeVisible();
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: originalId } })).status).toBe("APPROVED");
   } finally {
     const closed = await Promise.allSettled(contexts.map(context => context.close()));
@@ -2045,7 +2046,8 @@ test("USER modern proven recovery survives invitation link GET and POST until ex
     const emailStage = real.page.locator('[aria-label="E-mail cadastrado"]');
     await emailStage.locator('input[name="code"]').fill(code!);
     await emailStage.getByRole("button", { name: "Confirmar", exact: true }).click();
-    await expect(real.page.getByText("Fatores confirmados. Continue com a etapa de definição da nova senha.", { exact: false })).toBeVisible();
+    await expect(real.page.getByRole("heading", { name: "Confirme um novo e-mail antes de trocar a senha", exact: true })
+      .or(real.page.getByLabel("Nova senha", { exact: true }))).toBeVisible();
     expect((await database.accountRecoveryRequest.findUniqueOrThrow({ where: { id: modernId } })).status).toBe("APPROVED");
     await real.page.goto(`${portalUrl}/recover?requestId=${legacy.id}&switch=1`);
     await expect(real.page.getByRole("button", { name: "Continuar ativação" })).toBeVisible();
@@ -2393,7 +2395,8 @@ test("USER TOTP+EMAIL: real/synthetic parity, independent HTTP proofs, one-time 
     const totpStage = real.page.locator('[aria-label="Aplicativo autenticador"]');
     await totpStage.locator('input[name="code"]').fill(totpAt(totpSecret));
     await totpStage.getByRole("button", { name: "Confirmar", exact: true }).click();
-    await expect(real.page.getByText("Fatores confirmados. Continue com a etapa de definição da nova senha.", { exact: false })).toBeVisible();
+    await expect(real.page.getByRole("heading", { name: "Confirme um novo e-mail antes de trocar a senha", exact: true })
+      .or(real.page.getByLabel("Nova senha", { exact: true }))).toBeVisible();
     // Preserve an already-rendered second completion form and the original
     // cookies, then replay its actual Server Action POST after first consume.
     const stalePage = await real.context.newPage();
