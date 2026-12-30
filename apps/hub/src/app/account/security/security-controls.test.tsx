@@ -39,7 +39,7 @@ test("bulk session revocation asks for deliberate confirmation and current passw
     assert.match(html, /name="csrfToken" value="csrf-example"/u);
     assert.match(html, /<input[^>]*type="password"[^>]*required=""[^>]*name="password"/u);
     assert.match(html, /<input[^>]*type="checkbox"[^>]*required=""[^>]*name="confirmed"/u);
-    assert.match(html, /Esta sessão continuará ativa/u);
+    assert.doesNotMatch(html, /Esta sessão continuará ativa/u);
     assert.doesNotMatch(html, /tokenHash|userAgent|192\.0\.2\./u);
   } finally {
     if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);

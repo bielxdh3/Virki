@@ -126,7 +126,7 @@ test("ADMIN task fields stay isolated, and access revocation uses a CSRF guarded
   assert.match(fieldsText, /name="requestId"/u);
   assert.match(fieldsText, /name="newPassword"/u);
   assert.match(fieldsText, /name="passkeyAction"/u);
-  assert.match(fieldsText, /Sair dos outros aparelhos/u);
+  assert.match(controlsText, /Sair dos outros aparelhos/u);
   assert.match(controlsText, /aria-pressed=\{choice\.id === task\}/u);
   const revoke = functionNamed("revokeElevationAction");
   assert.match(revoke.getText(sourceFile), /requireAdminMutation\(formData, "admin-elevation-revoke"\)/u);

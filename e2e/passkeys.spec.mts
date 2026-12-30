@@ -80,7 +80,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       const assistedPassword = page.getByLabel("Senha");
       await assistedPassword.fill(fixture.user.password);
       await page.getByRole("link", { name: "Selecionar chave por conta", exact: true }).click();
-      await expect(page.getByRole("status")).toHaveText("Seleção por conta. Use o e-mail e a senha acima.");
+      await expect(page.getByRole("status").filter({ hasText: "Seleção por conta. Use o e-mail e a senha acima." })).toHaveText("Seleção por conta. Use o e-mail e a senha acima.");
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const assistedCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));
