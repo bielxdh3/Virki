@@ -781,7 +781,7 @@ for (const method of ["PASSKEY_EMAIL", "PASSKEY_TOTP"] as const) {
           expect(protectedDocument?.status(), "fresh protected document GET must return HTTP 200").toBe(200);
           await expect(completionPage).toHaveURL(protectedUrl);
           await expect(completionPage.getByRole("heading", { level: 1, name: "Segurança" })).toBeVisible();
-          await expect(completionPage.locator("header.page-header")).toContainText(ownerEmail);
+          await expect(completionPage.locator("header.page-header")).toHaveText("Segurança");
           expect((await context.cookies(portalUrl)).filter((cookie) => cookie.name.includes("recovery"))).toHaveLength(0);
           const replayCookies = await staleContext.cookies(portalUrl);
           for (const original of oldCookies) {

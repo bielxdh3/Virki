@@ -77,7 +77,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       const assistedEmail = page.getByLabel("E-mail");
       await assistedEmail.fill(fixture.user.email);
       await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeEnabled();
-      const assistedPassword = page.getByLabel("Senha");
+      const assistedPassword = page.getByRole("textbox", { name: "Senha", exact: true });
       await assistedPassword.fill(fixture.user.password);
       await page.getByRole("link", { name: "Selecionar chave por conta", exact: true }).click();
       await expect(page.getByRole("status").filter({ hasText: "Seleção por conta. Use o e-mail e a senha acima." })).toHaveText("Seleção por conta. Use o e-mail e a senha acima.");
