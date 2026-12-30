@@ -45,7 +45,9 @@ async function requestContext<T>(host: string, token: string, origin: string, op
   const store = createRequestStoreForAPI(request, { pathname }, { tags: [], expirationsByCacheKind: new Map() } as never, undefined, undefined, undefined);
   // Next's revalidatePath requires an incremental cache context for successful
   // server actions; this lightweight request store tests the real action/DB.
-  const workStore = pathname === "/admin/security" ? { route: pathname, incrementalCache: {}, cacheLifeProfiles: {} } : { route: pathname };
+  const workStore = ["/admin/security", "/account/security"].includes(pathname)
+    ? { route: pathname, incrementalCache: {}, cacheLifeProfiles: {} }
+    : { route: pathname };
   return workAsyncStorage.run(workStore as never, () => workUnitAsyncStorage.run(store, operation));
 }
 
