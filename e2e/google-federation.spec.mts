@@ -177,7 +177,7 @@ test("USER links Google from account security, unlinks it, and can no longer sig
 
 /** Takes the Hub's redirect to Google and answers it as Google would after the user picks `identity`. */
 async function answerGoogleConsent(page: Page, startPattern: string, identity: Identity): Promise<void> {
-  await page.route(startPattern, async (route) => {
+  await page.context().route(startPattern, async (route) => {
     const response = await route.fetch({ maxRedirects: 0 });
     const authorization = new URL(response.headers().location ?? "", portalUrl);
     expect(authorization.origin).toBe(issuer);
@@ -226,7 +226,7 @@ async function startProjectAuthorization(page: Page, clientId: string, options: 
   if (options.acrValues) parameters.set("acr_values", options.acrValues);
   if (options.essentialAcrValue) parameters.set("claims", JSON.stringify({ id_token: { acr: { essential: true, value: options.essentialAcrValue } } }));
   url.search = parameters.toString();
-  await page.route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, async (route) => {
+  await page.context().route(/^https:\/\/rp\.e2e\.invalid\/callback(?:\?.*)?$/u, async (route) => {
     await route.fulfill({
       status: 200,
       headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
