@@ -58,7 +58,7 @@ test("account password change presents only labeled password fields and the subm
     assert.match(html, /Trocar senha/u);
     assert.match(html, /name="csrfToken" value="csrf-password"/u);
     assert.match(html, /name="currentPassword"/u);
-    assert.match(html, /autocomplete="current-password"/u);
+    assert.match(html, /autoComplete="current-password"/u);
     assert.match(html, /name="newPassword"/u);
     assert.match(html, /name="confirmPassword"/u);
     assert.match(html, /<button[^>]*type="submit"[^>]*>Trocar senha<\/button>/u);
