@@ -88,7 +88,7 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
       <label className="form-checkbox"><input type="checkbox" name="allowGoogleSignup" value="true" checked={draft.allowGoogleSignup} onChange={(event) => {
         const allowGoogleSignup = event.currentTarget.checked;
         setDraft((current) => ({ ...current, allowGoogleSignup }));
-      }} /> <span><span lang="pt-BR">Permitir que usuários criem uma conta com Google para este projeto</span> / <span lang="en">Let users create a Virki account with Google for this project</span></span></label>
+      }} /> Permitir cadastro com Google</label>
       {!pending && state.status === "saved" && <p className="form-success" role="status">Configuração salva.</p>}
       {state.status === "invalid" && <p className="form-error" role="alert">Não foi possível salvar. Use uma origem HTTPS canônica, uma URL de entrada na mesma origem e de 1 a 10 redirect URIs HTTPS exatas, únicas e sem fragmentos; confira também o nome e o formato do slug. Os valores enviados foram mantidos.</p>}
       {state.status === "authorization" && <p className="form-error" role="alert">Não foi possível confirmar sua autorização para salvar. Atualize a página e autentique-se novamente. Os valores enviados foram mantidos.</p>}
@@ -104,9 +104,7 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
             <div><dt>Origem</dt><dd><code>{state.latest.origin}</code></dd></div>
             <div><dt>URL de entrada</dt><dd><code>{state.latest.launchUrl ?? "Não configurada"}</code></dd></div>
             <div><dt>Redirect URIs</dt><dd><ul>{state.latest.redirectUris.map((uri) => <li key={uri}><code>{uri}</code></li>)}</ul></dd></div>
-            <div><dt><span lang="pt-BR">Cadastro Google</span> / <span lang="en">Google signup</span></dt><dd>{state.latest.allowGoogleSignup
-              ? <><span lang="pt-BR">Ativado</span> / <span lang="en">Enabled</span></>
-              : <><span lang="pt-BR">Desativado</span> / <span lang="en">Disabled</span></>}</dd></div>
+            <div><dt>Cadastro Google</dt><dd>{state.latest.allowGoogleSignup ? "Ativado" : "Desativado"}</dd></div>
           </dl>
           {canReapplyDraft && <button ref={reapplyButtonRef} type="button" onClick={() => { setDraft((current) => ({ ...current, expectedRevision: state.latest.configurationRevision })); setFocusSaveAfterReapply(true); }}>Reaplicar meu rascunho sobre esta versão</button>}
         </section>

@@ -1,5 +1,4 @@
 import { hashAuditIdentifier, safePersistedAuditMetadata, safeAuditState } from "@virki/auth";
-import { AUDIT_EXPORT_MAX_ROWS } from "@virki/auth/audit-export";
 import { AUDIT_CATEGORIES, auditPageHref, type AuditFilters } from "@virki/auth/audit-query";
 import { CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
 import { formatDateTime } from "@virki/auth/date-time";
@@ -17,8 +16,6 @@ const safeIdentifier = (value: string | null) => value && /^[A-Za-z0-9_.-]{1,100
 const safeRef = (value: string | null) => value && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 
 const exportFilterKeys = ["q", "event", "category", "result", "actorRole", "actor", "resource", "id", "from", "to", "sort"] as const;
-const formatLimit = (value: number, separator: string) => String(value).replace(/\B(?=(\d{3})+(?!\d))/gu, separator);
-
 export function AuditView({ filters, rows, hasNext, csrf = "" }: { filters: AuditFilters; rows: AuditRow[]; hasNext: boolean; csrf?: string }) {
   const activeCount = Object.entries(filters).filter(([key, value]) => !["page", "sort"].includes(key) && value !== "").length;
   return <>
@@ -39,15 +36,14 @@ export function AuditView({ filters, rows, hasNext, csrf = "" }: { filters: Audi
       <label>Ordenação<select name="sort" defaultValue={filters.sort}><option value="newest">Mais recentes primeiro</option><option value="oldest">Mais antigos primeiro</option></select></label>
       <div className="form-actions"><button className="button-primary" type="submit">Buscar eventos</button><a className="button-secondary" href="/admin/audit">Limpar filtros</a></div>
     </form>
-    <form method="post" action="/admin/audit/export" className="form-actions audit-export" aria-label="Exportar auditoria / Export audit">
+    <form method="post" action="/admin/audit/export" className="form-actions audit-export" aria-label="Exportar auditoria">
       <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} />
       {exportFilterKeys.filter((key) => filters[key] !== "").map((key) => <input key={key} type="hidden" name={key} value={String(filters[key])} />)}
-      <label><span lang="pt-BR">Formato</span> / <span lang="en">Format</span><select name="format" defaultValue="csv"><option value="csv">CSV</option><option value="xlsx">Excel (XLSX)</option><option value="json">JSON</option><option value="pdf">PDF</option></select></label>
-      <button className="button-primary" type="submit"><span lang="pt-BR">Exportar</span> / <span lang="en">Export</span></button>
-      <span className="muted"><span lang="pt-BR">Máx. {formatLimit(AUDIT_EXPORT_MAX_ROWS, ".")} eventos</span> / <span lang="en">Max {formatLimit(AUDIT_EXPORT_MAX_ROWS, ",")} events</span></span>
+      <label>Formato<select name="format" defaultValue="csv"><option value="csv">CSV</option><option value="xlsx">Excel (XLSX)</option><option value="json">JSON</option><option value="pdf">PDF</option></select></label>
+      <button className="button-primary" type="submit">Exportar</button>
     </form>
     <section className="surface" aria-labelledby="audit-results"><h2 id="audit-results">Eventos de segurança</h2>
-      {rows.length === 0 ? <p className="muted">{activeCount ? "Nenhum evento corresponde aos filtros. Ajuste a busca ou limpe os filtros." : "Nenhum evento disponível."}</p> : <div className="row-list">{rows.map((row) => {
+      {rows.length === 0 ? <p className="muted">{activeCount ? "Nenhum evento corresponde aos filtros." : "Nenhum evento disponível."}</p> : <div className="row-list">{rows.map((row) => {
         const actorRef = safeRef(row.actorRef) ?? (row.actorUserId ? hashAuditIdentifier(row.actorUserId) : row.actorEmailHash ? hashAuditIdentifier(row.actorEmailHash) : null);
         const eventType = safeIdentifier(row.eventType);
         const details = {

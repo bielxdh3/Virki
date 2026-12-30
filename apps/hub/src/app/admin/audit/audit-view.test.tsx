@@ -48,9 +48,10 @@ test("audit export is one button with a format choice, preserved filters, CSRF a
   assert.match(form, /<select\b[^>]*name="format"/u);
   for (const format of ["csv", "xlsx", "json", "pdf"]) assert.match(form, new RegExp(`value="${format}"`, "u"));
   assert.equal((form.match(/<button\b/gu) ?? []).length, 1);
-  assert.match(form, /Exportar/u);
-  assert.match(form, /Export/u);
-  assert.match(form, /10\.000/u);
-  assert.match(form, /10,000/u);
+  assert.match(form, /aria-label="Exportar auditoria"/u);
+  assert.match(form, /<label>Formato/u);
+  assert.doesNotMatch(form, /lang="en"|>Format<|>Export<|10\.000|10,000/u);
   assert.doesNotMatch(form, /<p\b/u);
+  assert.match(html, /Nenhum evento corresponde aos filtros\./u);
+  assert.doesNotMatch(html, /Ajuste a busca ou limpe os filtros\./u);
 });

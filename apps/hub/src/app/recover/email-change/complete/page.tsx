@@ -12,7 +12,6 @@ export default async function CompleteRecoveryEmailChangePage({ searchParams }: 
     <section className="auth-panel" aria-labelledby="email-change-complete-title">
       <h1 id="email-change-complete-title">Concluir troca de e-mail</h1>
       {params.complete === "1" ? <p role="status">Se o link era válido e o prazo de espera terminou, a solicitação foi concluída.</p> : <>
-        <p>O endereço anterior pode cancelar a troca durante o prazo de espera.</p>
         {token ? <form action={finalizeRecoveryEmailChangeAction} className="form-stack">
           <input type="hidden" name="csrfToken" value={csrf} />
           <input type="hidden" name="token" value={token} />

@@ -62,6 +62,30 @@ for (const viewport of [
           await expect(googleSignup).toBeVisible();
           await expect.poll(() => googleSignup.evaluate((input) => input.getBoundingClientRect().width)).toBeLessThan(24);
           await expect(googleSignup.locator("xpath=..")).toHaveCSS("display", "flex");
+          await expect(page.getByRole("checkbox", { name: "Permitir cadastro com Google", exact: true }).first()).toBeVisible();
+          const connectionRow = page.locator(".connection-row").first();
+          await expect(connectionRow).toContainText(/Cadastro Google: (ativado|desativado)/u);
+          await expect(connectionRow).not.toContainText("Google signup");
+          await expect(page.getByText("Redirect URIs allowlisted", { exact: true })).toHaveCount(0);
+          await expect(page.getByText("URIs de redirecionamento", { exact: true }).first()).toBeVisible();
+        }
+        if (name === "account-security") {
+          await expect(page.getByText("O endereço anterior poderá cancelar a troca durante o prazo de espera.", { exact: true })).toHaveCount(0);
+          await expect(page.getByText("Revogar impede que o dispositivo pule verificações de login.", { exact: true })).toHaveCount(0);
+        }
+        if (name === "recovery-email-change-complete") {
+          await expect(page.getByText("O endereço anterior pode cancelar a troca durante o prazo de espera.", { exact: true })).toHaveCount(0);
+        }
+        if (name === "admin-audit") {
+          const exportForm = page.locator("form.audit-export");
+          const format = exportForm.locator('select[name="format"]');
+          await expect(exportForm).toHaveAttribute("aria-label", "Exportar auditoria");
+          await expect(format).toHaveCSS("min-height", "44px");
+          await expect(format).toHaveCSS("border-top-color", "rgb(96, 112, 116)");
+          await expect(exportForm.getByText("Format", { exact: true })).toHaveCount(0);
+          await expect(exportForm.getByText("Export", { exact: true })).toHaveCount(0);
+          await expect(exportForm).not.toContainText(/10[.,]000/u);
+          await expect(page.getByText("Ajuste a busca ou limpe os filtros.", { exact: true })).toHaveCount(0);
         }
         const outputPath = testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`);
         await page.screenshot({ path: outputPath, fullPage: true, caret: "initial" });
@@ -74,6 +98,7 @@ for (const viewport of [
       await capture("public-home", publicUrl, 200);
       await capture("login", `${portalUrl}/login`, 200);
       await capture("recovery", `${portalUrl}/recover`, 200);
+      await capture("recovery-email-change-complete", portalUrl + "/recover/email-change/complete", 200);
       await capture("public-not-found", `${publicUrl}/issue-235-capture-not-found`, 404);
 
       await context.addCookies([
