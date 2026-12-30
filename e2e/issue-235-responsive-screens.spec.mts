@@ -56,8 +56,15 @@ for (const viewport of [
         expect(response?.status(), `${name} response status`).toBe(status);
         expect(page.url(), `${name} final URL`).toBe(new URL(url).toString());
         await expect(page.locator("main"), `${name} main landmark`).toBeVisible();
+        await expect(page.locator("html"), `${name} client hydration`).toHaveAttribute("data-client-hydrated", "true");
+        if (name === "admin-connections") {
+          const googleSignup = page.locator('form.form-stack > label.form-checkbox > input[name="allowGoogleSignup"]').first();
+          await expect(googleSignup).toBeVisible();
+          await expect.poll(() => googleSignup.evaluate((input) => input.getBoundingClientRect().width)).toBeLessThan(24);
+          await expect(googleSignup.locator("xpath=..")).toHaveCSS("display", "flex");
+        }
         const outputPath = testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`);
-        await page.screenshot({ path: outputPath, fullPage: true });
+        await page.screenshot({ path: outputPath, fullPage: true, caret: "initial" });
         await testInfo.attach(`issue-235-screen-${name}-${viewport.width}`, {
           path: outputPath,
           contentType: "image/png"

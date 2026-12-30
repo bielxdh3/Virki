@@ -90,6 +90,8 @@ details > summary.button-danger:hover { border-color: var(--danger); }
 .form-stack { display: grid; gap: 0.9rem; max-width: 540px; margin: 1rem 0; }
 .form-stack label { display: grid; gap: 0.4rem; color: var(--muted); }
 .form-stack input, .form-stack select, .form-stack textarea { width: 100%; min-height: 44px; padding: 0.6rem; color: var(--text); border: 1px solid var(--control-border); border-radius: 0.3rem; background: #0d1113; }
+.form-stack label.form-checkbox { display: flex; align-items: center; gap: 0.65rem; min-height: 44px; cursor: pointer; }
+.form-stack label.form-checkbox input[type="checkbox"] { width: 1.2rem; min-height: 1.2rem; height: 1.2rem; padding: 0; margin: 0; flex: 0 0 1.2rem; }
 .form-stack textarea { min-height: 88px; }
 .form-stack .recovery-method-choice { display: flex; align-items: flex-start; gap: 0.65rem; margin-top: 0.7rem; cursor: pointer; }
 .form-stack .recovery-method-choice input[type="checkbox"] { width: 1.15rem; min-height: 1.15rem; height: 1.15rem; padding: 0; margin-top: 0.2rem; flex: 0 0 1.15rem; accent-color: var(--accent); }

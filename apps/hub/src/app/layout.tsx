@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { HydrationMarker } from "./hydration-marker";
 
 // The 404 document must render per request so Next can nonce its bootstrap
 // scripts with the CSP issued by the Hub/Portal proxy.
@@ -11,5 +12,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="pt-BR"><body>{children}</body></html>;
+  return <html lang="pt-BR"><body>{children}<HydrationMarker /></body></html>;
 }

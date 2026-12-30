@@ -85,7 +85,7 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
       <label>Origem HTTPS<input name="origin" type="url" required value={draft.origin} onChange={(event) => setDraft((current) => ({ ...current, origin: event.target.value }))} /></label>
       <label>URL de entrada (opcional)<input name="launchUrl" type="url" value={draft.launchUrl} onChange={(event) => setDraft((current) => ({ ...current, launchUrl: event.target.value }))} /></label>
       <label>URIs de redirecionamento<textarea name="redirectUris" required value={draft.redirectUris} onChange={(event) => setDraft((current) => ({ ...current, redirectUris: event.target.value }))} /></label>
-      <label><input type="checkbox" name="allowGoogleSignup" value="true" checked={draft.allowGoogleSignup} onChange={(event) => {
+      <label className="form-checkbox"><input type="checkbox" name="allowGoogleSignup" value="true" checked={draft.allowGoogleSignup} onChange={(event) => {
         const allowGoogleSignup = event.currentTarget.checked;
         setDraft((current) => ({ ...current, allowGoogleSignup }));
       }} /> <span><span lang="pt-BR">Permitir que usuários criem uma conta com Google para este projeto</span> / <span lang="en">Let users create a Virki account with Google for this project</span></span></label>
