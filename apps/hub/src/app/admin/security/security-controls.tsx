@@ -17,14 +17,22 @@ import { recoveryNeedsAdministrativeReview } from "./recovery-review-details";
 type ActiveElevation = { id: string; scope: string; manualUntilRevoked: boolean; expiresAt: Date | string };
 type PasskeyRow = { id: string; name: string; createdAt: string; lastUsedAt: string | null; backupEligible: boolean; backupState: boolean };
 
-const taskChoices: Array<{ id: AdminTask; title: (recoveryCount: number, credentialReady: boolean) => string; hint: string }> = [
-  { id: "access", title: () => "Liberar acesso", hint: "Para mudanças importantes, por tempo limitado" },
-  { id: "recovery", title: (count) => `Aprovar recuperação (${count})`, hint: "Alguém perdeu o acesso" },
-  { id: "credential", title: (_count, ready) => ready ? "Trocar senha de administrador" : "Configurar senha de administrador", hint: "Ou se esqueceu a atual" },
-  { id: "passkeys", title: () => "Chaves de acesso", hint: "Digital, rosto ou chave física" },
-  { id: "sessions", title: () => "Sair dos outros aparelhos", hint: "Fecha as outras sessões" },
-  { id: "super-elevation", title: () => "Acesso completo com passkey", hint: "Até uma hora, com senha administrativa e passkey deste Hub" }
+const taskChoices: Array<{ id: AdminTask; title: (recoveryCount: number, credentialReady: boolean) => string }> = [
+  { id: "access", title: () => "Liberar acesso" },
+  { id: "recovery", title: (count) => `Aprovar recuperação (${count})` },
+  { id: "credential", title: (_count, ready) => ready ? "Trocar senha de administrador" : "Configurar senha de administrador" },
+  { id: "passkeys", title: () => "Chaves de acesso" },
+  { id: "sessions", title: () => "Sair dos outros aparelhos" },
+  { id: "super-elevation", title: () => "Acesso completo com passkey" }
 ];
+
+function adminSecurityTaskCompletionMessage(task: AdminTask, credentialReady: boolean): string {
+  if (task === "access") return "Elevação de segurança liberada.";
+  if (task === "recovery") return "Recuperação aprovada.";
+  if (task === "credential") return credentialReady ? "Senha administrativa atualizada." : "Senha administrativa configurada.";
+  if (task === "sessions") return "Outras sessões encerradas.";
+  return task === "super-elevation" ? "Elevação completa ativada." : "Prova confirmada.";
+}
 
 export function AdminSecurityWorkspace({
   csrf,
@@ -33,11 +41,10 @@ export function AdminSecurityWorkspace({
   emailVerified,
   adminPasskeysEnabled,
   hasAdminPasskey,
-  nativePerimeter,
+  initialTask = "access",
   passkeys,
   active,
-  recoveryRequests,
-  activeSessions
+  recoveryRequests
 }: {
   csrf: string;
   credentialReady: boolean;
@@ -45,16 +52,15 @@ export function AdminSecurityWorkspace({
   emailVerified: boolean;
   adminPasskeysEnabled: boolean;
   hasAdminPasskey: boolean;
-  nativePerimeter: boolean;
+  initialTask?: AdminTask;
   passkeys: PasskeyRow[];
   active: ActiveElevation[];
   recoveryRequests: RecoveryRequest[];
-  activeSessions: number;
 }) {
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => { setHydrated(true); }, []);
-  const [task, setTask] = useState<AdminTask>("access");
+  const [task, setTask] = useState<AdminTask>(initialTask);
   const [selectedMethods, setSelectedMethods] = useState<ProofMethod[]>([]);
   const [result, setResult] = useState<AdminSecurityTaskState>({ status: "idle" });
   const [selectedRecoveryRequestId, setSelectedRecoveryRequestId] = useState("");
@@ -62,7 +68,7 @@ export function AdminSecurityWorkspace({
   const [continuationValues, setContinuationValues] = useState<Record<string, string>>({});
   const [pending, setPending] = useState(false);
   const [passkeysUnlocked, setPasskeysUnlocked] = useState(false);
-  const accessReleased = active.length > 0;
+  const [completionMessage, setCompletionMessage] = useState("");
   const visibleRecoveryRequests = visibleAdminRecoveryRequests(recoveryRequests, completedRecoveryRequestIds);
   const visibleTaskChoices = taskChoices.filter((choice) => isAdminTaskAvailable(choice.id, credentialReady, hasAdminPasskey, adminPasskeysEnabled));
   const availableMethods: ProofMethod[] = emailVerified ? [
@@ -92,6 +98,7 @@ export function AdminSecurityWorkspace({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setCompletionMessage("");
     if (!isPair(selectedMethods)) {
       setResult({ status: "error" });
       return;
@@ -146,6 +153,7 @@ export function AdminSecurityWorkspace({
           setPasskeysUnlocked(true);
           setResult({ status: "complete" });
           setContinuationValues({});
+          setCompletionMessage(adminSecurityTaskCompletionMessage(task, credentialReady));
           return;
         }
         formData.set("alreadyElevated", "true");
@@ -154,6 +162,7 @@ export function AdminSecurityWorkspace({
         setResult(next);
         setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
         if (completed.status === "complete") {
+          setCompletionMessage(adminSecurityTaskCompletionMessage(task, credentialReady));
           const completedRecoveryRequestId = completed.completedRecoveryRequestId;
           if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
           clearCompletedTaskForm();
@@ -168,6 +177,7 @@ export function AdminSecurityWorkspace({
       setResult(next);
       setContinuationValues(next.requestKey || next.alreadyElevated ? submittedTaskFields : {});
       if (completed.status === "complete") {
+        setCompletionMessage(adminSecurityTaskCompletionMessage(task, credentialReady));
         const completedRecoveryRequestId = completed.completedRecoveryRequestId;
         if (completedRecoveryRequestId) setCompletedRecoveryRequestIds(current => recordCompletedAdminRecoveryRequest(current, completed, completedRecoveryRequestId));
         if (task === "passkeys") setPasskeysUnlocked(true);
@@ -184,7 +194,6 @@ export function AdminSecurityWorkspace({
 
   const credentialSetup = task === "credential" && !credentialReady;
   const hasEmailCode = hasPendingAdminEmailProof(result, selectedMethods);
-  const proofComplete = hasCompletedAdminProof(result, selectedMethods);
   const primaryLabel = pending ? "Aguarde…" : hasEmailCode ? "Confirmar código e continuar" : "Confirmar ação";
   const selectedTask = visibleTaskChoices.find((choice) => choice.id === task) ?? visibleTaskChoices[0]!;
 
@@ -197,22 +206,17 @@ export function AdminSecurityWorkspace({
           className={`admin-security-task-button${choice.id === task ? " is-selected" : ""}`}
           aria-pressed={choice.id === task}
           disabled={!hydrated || pending}
-          onClick={() => { setTask(choice.id); setSelectedRecoveryRequestId(""); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); }}
-        ><strong>{choice.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong><span>{choice.hint}</span></button>)}
+          onClick={() => { setTask(choice.id); setSelectedRecoveryRequestId(""); setSelectedMethods([]); setResult({ status: "idle" }); setContinuationValues({}); setPasskeysUnlocked(false); setCompletionMessage(""); }}
+        ><strong>{choice.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</strong></button>)}
       </div>
-      <p className="admin-security-status" aria-live="polite">
-        <span>Senha: <strong>{credentialReady ? "configurada" : "pendente"}</strong></span>
-        <span>Acesso: <strong>{accessReleased ? "liberado" : "bloqueado"}</strong></span>
-        <span>Dispositivos ativos: <strong>{activeSessions}</strong></span>
-      </p>
     </aside>
 
-    <div className="admin-security-task-panel">
-      <div className="admin-security-task-panel-heading"><p className="eyebrow">Tarefa selecionada</p><h2>{selectedTask.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</h2><p>{selectedTask.hint}.</p></div>
+    <div className="admin-security-task-panel" id="admin-security-task-panel">
+      <div className="admin-security-task-panel-heading"><h2>{selectedTask.title(visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length, credentialReady)}</h2></div>
       {task === "super-elevation" ? <SuperElevationPasskey csrf={csrf} /> : <form className="form-stack" onSubmit={handleSubmit}>
         <input type="hidden" name="csrfToken" value={csrf} />
         <input type="hidden" name="task" value={task} />
-        <AdminSecurityTaskFields task={task} credentialReady={credentialReady} recoveryCount={visibleRecoveryRequests.length} recoveryRequests={visibleRecoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} selectedRecoveryRequestId={selectedRecoveryRequestId} onRecoveryRequestChange={setSelectedRecoveryRequestId} />
+        <AdminSecurityTaskFields task={task} recoveryCount={visibleRecoveryRequests.length} recoveryRequests={visibleRecoveryRequests} continuationLocked={pending || Boolean(result.requestKey) || (Boolean(result.alreadyElevated) && task === "access")} selectedRecoveryRequestId={selectedRecoveryRequestId} onRecoveryRequestChange={setSelectedRecoveryRequestId} />
         {(result.requestKey || result.alreadyElevated) && task === "access" && <>
           <input type="hidden" name="scope" value={continuationValues.scope || "ACCOUNT_STATE_CHANGE"} />
           <input type="hidden" name="duration" value={continuationValues.duration || "60"} />
@@ -224,16 +228,18 @@ export function AdminSecurityWorkspace({
           selectedMethods={selectedMethods}
           availableMethods={availableMethods}
           emailPending={hasEmailCode}
-          proofComplete={proofComplete}
           setupMode={credentialSetup}
+          hiddenMethods={adminPasskeysEnabled ? [] : ["PASSKEY"]}
           proofLocked={!hydrated || pending || Boolean(result.requestKey) || Boolean(result.alreadyElevated)}
+          proofComplete={hasCompletedAdminProof(result, selectedMethods)}
           onToggle={toggleMethod}
         />}
         {task === "passkeys" && passkeysUnlocked && <PasskeyManager
           csrfToken={csrf} initialPasskeys={passkeys} requiresTotp={false} role="ADMIN"
-          nativePerimeter={nativePerimeter} adminElevationOnly
+          adminElevationOnly
         />}
         {result.requestKey && <input type="hidden" name="requestKey" value={result.requestKey} />}
+        {completionMessage && <p className="form-success" role="status">{completionMessage}</p>}
         {!passkeysUnlocked && <button className="button-primary admin-security-submit" type="submit" disabled={pending || !isPair(selectedMethods) || (task === "recovery" && visibleRecoveryRequests.filter(recoveryNeedsAdministrativeReview).length === 0)}>{primaryLabel}</button>}
         {result.status === "error" && <p className="form-error" role="alert">{result.alreadyElevated ? "A prova já foi confirmada. Revise os dados e tente novamente." : "Não foi possível concluir. Confira os dados e escolha dois meios válidos."}</p>}
         {result.status === "password-reuse" && <p className="form-error" role="alert">Use uma senha administrativa diferente da senha da conta.</p>}

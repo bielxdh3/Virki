@@ -13,8 +13,7 @@ export async function AccessView({ searchParams, csrf }: { searchParams: Promise
   ]);
 
   return <main className="admin-main" id="admin-content" tabIndex={-1}>
-    <header className="page-header"><div><p className="eyebrow">Administração</p><h1>Acessos</h1><p>Autorize somente a entrada de contas ativas em conexões habilitadas.</p></div></header>
-    {params.status && <p className="form-success" role="status">Alteração concluída.</p>}
+    <header className="page-header"><h1>Acessos</h1></header>
     {params.error && <p className="form-error" role="alert">A ação não foi concluída. Confira a seleção e a elevação de segurança.</p>}
     <section className="surface"><h2>Conceder acesso</h2>
       {users.length === 0 || connections.length === 0 ? <p className="muted">Cadastre um usuário ativo e habilite uma conexão antes de conceder acesso.</p> : <form action={grantProjectAccessAction} className="form-stack">
@@ -25,12 +24,12 @@ export async function AccessView({ searchParams, csrf }: { searchParams: Promise
       </form>}
     </section>
     <section className="surface"><h2>Concessões não revogadas ({grants.length}{grants.length === 200 ? "+" : ""})</h2>
-      {grants.length === 0 ? <p className="muted">Nenhuma concessão registrada.</p> : <div className="row-list">{grants.map((grant) => <article className="list-row" key={grant.id}>
+      {grants.length > 0 ? <div className="row-list">{grants.map((grant) => <article className="list-row" key={grant.id}>
         <div className="row-main"><strong>{grant.user.displayName || grant.user.email} → {grant.connection.name}</strong><span>{grant.user.email}{grant.connection.enabled ? "" : " · conexão desabilitada"}</span>
           {grant.user.role === "ADMIN" && <span className="muted">Conta ADMIN · concessão legada; não autoriza entrada no projeto.</span>}
         </div>
         <form action={revokeProjectAccessAction}><input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><input type="hidden" name="grantId" value={grant.id} /><button className="button-danger" type="submit">Revogar</button></form>
-      </article>)}</div>}
+      </article>)}</div> : null}
     </section>
   </main>;
 }

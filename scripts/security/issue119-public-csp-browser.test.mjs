@@ -123,7 +123,7 @@ test('public production 200/404 execute Next bootstrap, load CSS and preserve na
     const nonces = [];
     for (const [path, status, heading, linkName, href] of [
       ['/', 200, 'Virki', 'Entrar', portal],
-      ['/missing-issue119-public', 404, '404', 'Voltar ao início', '/']
+      ['/missing-issue119-public', 404, 'Página não encontrada', 'Voltar ao início', '/']
     ]) {
       const page = await browser.newPage({ serviceWorkers: 'block' });
       const errors = [];

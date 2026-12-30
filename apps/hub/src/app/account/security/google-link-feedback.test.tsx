@@ -5,11 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
 import { AccountSecurityFeedback, GoogleIdentityUnlinkControl } from "./google-link-feedback";
 
-test("Google account linking copy distinguishes fresh linking proof from the sign-in factor", () => {
+test("Google account section keeps its action without redundant help copy", () => {
   const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
-  assert.match(page, /Para entrar com Google, confirme o segundo fator registrado para esta conta Virki\./u);
-  assert.match(page, /A vinculação exige uma sessão recente confirmada por MFA ou passkey\./u);
-  assert.doesNotMatch(page, /A verificacao de MFA ou passkey continua obrigatoria para entrar/u);
+  assert.match(page, /<h2 id="google-identity-title">Login com Google<\/h2>/u);
+  assert.match(page, /<button className="button-secondary" type="submit">Vincular conta Google<\/button>/u);
+  assert.doesNotMatch(page, /Para entrar com Google, confirme o segundo fator registrado para esta conta Virki\.|A vinculação exige uma sessão recente confirmada por MFA ou passkey\.|A verificacao de MFA ou passkey continua obrigatoria para entrar/u);
 });
 
 test("Google link failure announces only its specific accessible message", { timeout: 20_000 }, () => {

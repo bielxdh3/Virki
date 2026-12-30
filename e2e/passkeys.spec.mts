@@ -50,6 +50,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await page.getByLabel("Nome da chave de acesso").fill("Chave virtual E2E");
       await page.getByRole("button", { name: "Adicionar chave de acesso" }).click();
       await expect(page.getByText("Chave virtual E2E", { exact: true })).toBeVisible({ timeout: 25_000 });
+      await expect(page.getByRole("status").filter({ hasText: "Chave de acesso adicionada." })).toBeVisible();
       const credentials = await db.passkeyCredential.findMany({ where: { userId: fixture.user.id, revokedAt: null, name: "Chave virtual E2E" } });
       expect(credentials).toHaveLength(1);
       // A post-enrollment server-rendered reload must list the *local* RP
@@ -60,6 +61,8 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await context.clearCookies();
       await page.goto(`${url}/login`);
       await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeVisible();
+      await expect(page.locator('input[type="email"]')).toHaveCount(1);
+      await expect(page.locator(".passkey-login p")).toHaveCount(0);
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const sessionCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));
@@ -71,13 +74,13 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       // password-assisted fallback for non-discoverable security keys.
       await context.clearCookies();
       await page.goto(`${url}/login`);
-      // Clear any WebAuthn username autofill, then type to update the controlled React state.
-      const assistedEmail = page.getByLabel("E-mail (opcional, para selecionar uma chave não detectável)");
-      await assistedEmail.fill("");
-      await assistedEmail.pressSequentially(fixture.user.email);
-      const assistedPassword = page.getByLabel("Senha para selecionar a chave cadastrada");
-      await expect(assistedPassword).toBeVisible();
+      const assistedEmail = page.getByLabel("E-mail");
+      await assistedEmail.fill(fixture.user.email);
+      await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeEnabled();
+      const assistedPassword = page.getByRole("textbox", { name: "Senha", exact: true });
       await assistedPassword.fill(fixture.user.password);
+      await page.getByRole("link", { name: "Selecionar chave por conta", exact: true }).click();
+      await expect(page.getByRole("status").filter({ hasText: "Seleção por conta. Use o e-mail e a senha acima." })).toHaveText("Seleção por conta. Use o e-mail e a senha acima.");
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const assistedCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));
@@ -95,7 +98,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await context.clearCookies();
       await page.goto(`${url}/login`);
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
-      await expect(page.locator('section[aria-label="Entrar com chave de acesso"] p[role="alert"]')).toContainText("chave de acesso");
+      await expect(page.locator('.passkey-login p[role="alert"]')).toContainText("chave de acesso");
     } finally {
       await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId }).catch(() => {});
     }

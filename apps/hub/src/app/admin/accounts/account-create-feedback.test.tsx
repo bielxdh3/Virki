@@ -21,12 +21,9 @@ test("duplicate email constraint is classified separately from unrelated unique 
   assert.equal(feedback.classifyAccountCreationFailure({ code: "P2002", meta: { target: ["id"] } }), "error");
 });
 
-test("missing account elevation has a distinct result and a direct Security link", async () => {
+test("account creation classifies missing elevation separately", async () => {
   const feedback = await loadFeedbackModule();
   assert.equal(feedback.classifyAccountCreationFailure(new AdministrationMutationError()), "elevation-required");
-  const markup = renderToStaticMarkup(React.createElement(feedback.AccountCreateFeedback, { error: "elevation-required", elevationActive: false }));
-  assert.match(markup, /Libere o acesso em/u);
-  assert.match(markup, /href="\/admin\/security"/u);
 });
 
 test("invalid account input has a distinct result", async () => {

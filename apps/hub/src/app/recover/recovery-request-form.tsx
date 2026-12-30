@@ -114,7 +114,6 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
     <input type="hidden" name={csrfFieldName} value={csrf} />
     <input type="hidden" name="method" value={method} />
     <label>E-mail da conta<input type="email" name="email" autoComplete="email" maxLength={320} required /></label>
-    <p className="muted">A lista não informa quais métodos estão cadastrados na conta.</p>
     <div className="recovery-method-list" role="group" aria-labelledby="recovery-method-prompt">
       <p id="recovery-method-prompt">Marque 2</p>
       {selectableOptions.map(({ value, label }) => {

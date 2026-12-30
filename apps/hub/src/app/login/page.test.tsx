@@ -57,11 +57,18 @@ test("only the portal login links to the configured Hub hostname", async (contex
   const portalMarkup = await renderLogin();
   assert.match(portalMarkup, /href="https:\/\/hub\.synthetic\.invalid\/login">Sou administrador<\/a>/u);
   assert.doesNotMatch(portalMarkup, /hub\.biel\.dev\.br/u);
+  assert.match(portalMarkup, /<nav class="auth-link-list" aria-label="Opções de conta">/u);
+  assert.doesNotMatch(portalMarkup, /<p class="eyebrow">|A senha foi atualizada|Conta ativada/u);
 
   host = "hub.synthetic.invalid";
   mutableEnv.NODE_ENV = "test";
   const hubMarkup = await renderLogin();
   assert.doesNotMatch(hubMarkup, /Sou administrador/u);
+  const hubReadyMarkup = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({ adminMfa: "ready" }) }));
+  assert.doesNotMatch(hubReadyMarkup, /A verificação do e-mail e o fator ADMIN estão configurados/u);
+
+  const reauthMarkup = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({ reauth: "1" }) }));
+  assert.doesNotMatch(reauthMarkup, /Entre novamente para continuar/u);
 
   host = "portal.synthetic.invalid";
   const interactionReturnTo = "/interaction/abcdefgh?virki_auth_request=synthetic-marker";

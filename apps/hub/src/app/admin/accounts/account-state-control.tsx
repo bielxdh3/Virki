@@ -19,7 +19,7 @@ export function AccountStateRow({ user, csrf }: { user: AccountStateUser; csrf: 
     <div className="row-main"><strong>{user.displayName || user.email}</strong><span>{user.email} · {state.label} · MFA {user.secondFactorMethod === "TOTP" ? "TOTP" : "e-mail"} · {user.projectGrantCount} acessos</span></div>
     {state.action && <form action={setAccountStateAction}>
       <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} /><input type="hidden" name="userId" value={user.id} /><input type="hidden" name="enabled" value={state.action === "enable" ? "true" : "false"} />
-      <button className={state.action === "disable" ? "button-danger" : ""} type="submit">{state.action === "disable" ? "Suspender" : "Reativar"}</button>
+      <button className={state.action === "disable" ? "button-danger" : ""} type="submit">{state.action === "disable" ? "Suspender e encerrar sessões" : "Reativar"}</button>
     </form>}
   </article>;
 }

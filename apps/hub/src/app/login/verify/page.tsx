@@ -40,6 +40,10 @@ export default async function LoginVerificationPage({ searchParams }: { searchPa
   const factor = displayedLoginFactor(serverFactor, requestedFactor);
   if (!factor) redirect(loginHref);
   const backupAvailable = factor === "totp" && await getLoginBackupOption(ceremony, deviceToken, requiredRole);
+  const codeLabel = factor === "totp" ? "Código do autenticador"
+    : factor === "backup" ? "Código reserva"
+      : factor === "recovery" ? "Código de recuperação"
+        : "Código enviado ao e-mail";
   const recoveryParams = new URLSearchParams({ ceremony, factor: "recovery", flow: "recovery" });
   if (returnTo) recoveryParams.set("returnTo", returnTo);
   if (reauth) recoveryParams.set("reauth", "1");
@@ -47,9 +51,7 @@ export default async function LoginVerificationPage({ searchParams }: { searchPa
   return (
     <main className="auth-page">
       <section className="auth-panel" aria-labelledby="verify-title">
-        <p className="eyebrow">Virki</p>
         <h1 id="verify-title">Verificação de segurança</h1>
-        <p>{factor === "totp" ? "Informe o código do aplicativo autenticador." : factor === "backup" ? "Informe um código reserva ainda não utilizado. Seu autenticador continuará ativo." : factor === "recovery" ? "Use um código de recuperação de uso único. Depois, será necessário configurar o autenticador novamente." : "Informe o código enviado ao e-mail da conta."}</p>
         <form className="form-stack" action="/api/login/verify" method="post">
           <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrfToken} />
           <input type="hidden" name="ceremony" value={ceremony} />
@@ -57,7 +59,7 @@ export default async function LoginVerificationPage({ searchParams }: { searchPa
           {params?.flow === "recovery" ? <input type="hidden" name="flow" value="recovery" /> : null}
           <input type="hidden" name="returnTo" value={returnTo} />
           {reauth ? <input type="hidden" name="reauth" value="1" /> : null}
-          <label>Código<input name="code" inputMode={factor === "recovery" || factor === "backup" ? "text" : "numeric"} pattern={factor === "recovery" || factor === "backup" ? "[A-Fa-f0-9 -]{18,32}" : "[0-9]{6}"} autoComplete="one-time-code" maxLength={factor === "recovery" || factor === "backup" ? 32 : 6} required /></label>
+          <label>{codeLabel}<input name="code" inputMode={factor === "recovery" || factor === "backup" ? "text" : "numeric"} pattern={factor === "recovery" || factor === "backup" ? "[A-Fa-f0-9 -]{18,32}" : "[0-9]{6}"} autoComplete="one-time-code" maxLength={factor === "recovery" || factor === "backup" ? 32 : 6} required /></label>
           {params?.error ? <p className="form-error" role="alert">Não foi possível validar este código.</p> : null}
           <button className="button-primary" type="submit">Continuar</button>
         </form>

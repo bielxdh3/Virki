@@ -508,7 +508,7 @@ test("USER completes Authorization Code + PKCE at a real HTTPS RP callback and c
     });
     if (adminFactor.status !== "ACTIVE") throw new Error("E2E reviewer TOTP factor is inactive.");
     const adminLoginCode = await freshTotpCode(fixture.recoveryReviewer.totpSecret, adminFactor.lastUsedStep);
-    await adminPage.getByLabel("Código", { exact: true }).fill(adminLoginCode!);
+    await adminPage.getByLabel("Código do autenticador", { exact: true }).fill(adminLoginCode!);
     await adminPage.getByRole("button", { name: "Continuar", exact: true }).click();
     await expect(adminPage).toHaveURL(`${hubUrl}/admin/security`);
     await adminPage.waitForLoadState("networkidle");
@@ -898,7 +898,7 @@ async function completePortalEmailVerification(
   if (!message) throw new Error("OIDC login verification message is unavailable.");
   const code = decryptEmailPayload(message.payload).code;
   if (!/^\d{6}$/u.test(code ?? "")) throw new Error("OIDC login verification message is invalid.");
-  await page.getByLabel("Código", { exact: true }).fill(code);
+  await page.getByLabel("Código enviado ao e-mail", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await page.waitForURL((url) => url.pathname !== "/login/verify", { timeout: 15_000 });
 }

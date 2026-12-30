@@ -19,6 +19,7 @@ import { compareAndSetProjectConnectionSecret } from "../../lib/connection-secre
 import { ConnectionInputError, projectConnectionConfigurationRevision, validateProjectConnectionInput } from "../../lib/connection-policy";
 import { accountStateTransitionWhere } from "./accounts/account-state-policy";
 import { classifyAccountCreationFailure } from "./accounts/account-create-feedback";
+import { classifyAccountStateFailure } from "./accounts/account-state-feedback";
 import { ACTION_FIELD_MAX_LENGTH, EMAIL_INPUT_MAX_LENGTH, readActionDraftString, readBoundedFormBoolean, readBoundedFormString } from "../../lib/action-input-limits";
 
 export type ConnectionActionState = {
@@ -119,7 +120,7 @@ export async function setAccountStateAction(formData: FormData): Promise<void> {
   } catch (error) {
     if (isRedirect(error)) throw error;
     await recordSecurityDenial(await headers(), "admin-mutation", "rejected", actor);
-    redirect("/admin/accounts?error=update");
+    redirect(`/admin/accounts?error=${classifyAccountStateFailure(error)}`);
   }
   });
 }

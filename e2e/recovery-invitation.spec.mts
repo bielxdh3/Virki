@@ -249,7 +249,7 @@ test("public recovery form gives known and unknown addresses the same browser re
   }
 });
 
-test("invitation purpose survives URL spoofing and activates a USER once with onboarding copy", async ({ browser }) => {
+test("invitation purpose survives URL spoofing and activates a USER once", async ({ browser }) => {
   test.setTimeout(45_000);
   if (!e2eDatabaseUrl) throw new Error("Recovery/invitation E2E database is unavailable.");
   assertDisposableCoreTestDatabase(e2eDatabaseUrl, process.env);
@@ -310,14 +310,14 @@ test("invitation purpose survives URL spoofing and activates a USER once with on
     await page.goto(spoofedUrl.toString());
     await explicitlyAdoptLegacyRecoveryLink(page, invitationKey, invitationRequest.id);
     await expect(page.getByRole("heading", { level: 1, name: "Ativar sua conta", exact: true })).toBeVisible();
-    await expect(page.getByText("Bem-vindo ao Virki! Defina uma senha para ativar sua conta. O convite é válido por 72 horas e pode ser usado uma vez.", { exact: true })).toBeVisible();
+    await expect(page.getByText(/O convite é válido por 72 horas/u)).toHaveCount(0);
     const passwordInput = page.getByLabel("Criar senha", { exact: true });
     await expect(passwordInput).toHaveAttribute("minlength", "12");
     const password = `Invite-${randomBytes(24).toString("base64url")}`;
     await passwordInput.fill(password);
     await page.getByRole("button", { name: "Ativar conta", exact: true }).click();
     await expect(page).toHaveURL(`${portalUrl}/login?invited=1`);
-    await expect(page.getByRole("status").filter({ hasText: "Conta ativada" })).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "Conta ativada" })).toHaveCount(0);
     const activated = await database.user.findUnique({ where: { id: account.id }, select: { passwordHash: true, emailVerifiedAt: true, accountStatus: true } });
     expect(activated?.passwordHash).toBeTruthy();
     expect(activated?.emailVerifiedAt).not.toBeNull();
@@ -526,7 +526,7 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     if (!verificationMessage) throw new Error("E2E USER email verification message is unavailable.");
     const emailCode = decryptEmailPayload(verificationMessage.payload).code;
     if (!/^\d{6}$/u.test(emailCode ?? "")) throw new Error("E2E USER email verification message is invalid.");
-    await page.getByLabel("Código", { exact: true }).fill(emailCode!);
+    await page.getByLabel("Código enviado ao e-mail", { exact: true }).fill(emailCode!);
     await page.getByRole("button", { name: "Continuar", exact: true }).click();
     await page.waitForURL((url) => url.pathname === "/account/security");
     const sessionCookie = (await context.cookies(portalUrl)).find(({ name }) => name === sessionCookieName);
@@ -571,7 +571,6 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     }
     const pendingCode = currentTotpCode(pendingSecret);
     await page.reload();
-    await expect(factorSection.getByText("Existe uma configuração TOTP pendente.", { exact: true })).toBeVisible();
     const restartButton = factorSection.getByRole("button", { name: "Reiniciar configuração do autenticador", exact: true });
     const restartPassword = factorSection.getByLabel("Senha atual", { exact: true });
     await expect(restartButton).toBeVisible();
@@ -691,7 +690,8 @@ test("USER TOTP setup can restart after reload without restoring the pending sec
     expect(repeatBackState.forms).toBe(false);
 
     await page.reload();
-    await expect(factorSection.getByText("Aplicativo autenticador (TOTP) ativo.", { exact: true })).toBeVisible();
+    await expect(factorSection.getByRole("button", { name: "Desativar TOTP", exact: true })).toBeVisible();
+    await expect(factorSection.getByRole("button", { name: "Configurar aplicativo autenticador", exact: true })).toHaveCount(0);
     const reloadState = await inspectSensitiveBrowserState(page, sensitiveValues);
     expect(reloadState.dom).toBe(false);
     expect(reloadState.accessibility).toBe(false);

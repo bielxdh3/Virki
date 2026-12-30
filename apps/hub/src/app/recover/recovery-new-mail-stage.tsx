@@ -18,7 +18,6 @@ export function RecoveryNewMailStage({ requestId, csrf, csrfFieldName, challenge
   }, [startState.status, verifyState.status]);
   return <section className="form-stack" aria-label="Verificação do novo e-mail">
     <h2>Confirme um novo e-mail antes de trocar a senha</h2>
-    <p>Seus fatores atuais continuam ativos até que o novo endereço receba e confirme um código. Use um e-mail ao qual você tenha acesso. O endereço antigo não receberá o código.</p>
     <form className="form-stack" action={startAction}>
       <input type="hidden" name={csrfFieldName} value={csrf} />
       <input type="hidden" name="requestId" value={requestId} />

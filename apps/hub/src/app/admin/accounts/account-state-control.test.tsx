@@ -29,7 +29,7 @@ function renderState(user: { isActive: boolean; accountStatus: "PENDING_ACTIVATI
 
 test("admin account rows show accountStatus and offer actions only for consistent active or inactive states", () => {
   const expected = [
-    { isActive: true, accountStatus: "ACTIVE" as const, label: "Ativa", action: "Suspender", enabled: "false" },
+    { isActive: true, accountStatus: "ACTIVE" as const, label: "Ativa", action: "Suspender e encerrar sessões", enabled: "false" },
     { isActive: false, accountStatus: "INACTIVE" as const, label: "Suspensa", action: "Reativar", enabled: "true" },
     { isActive: true, accountStatus: "BLOCKED" as const, label: "Bloqueada", action: null, enabled: null },
     { isActive: false, accountStatus: "PENDING_ACTIVATION" as const, label: "Pendente de ativação", action: null, enabled: null },

@@ -392,6 +392,25 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
       expect(proofPressedBeforeClick).toBe("false");
       await elevationPasswordProof.click();
       await expect(elevationPasswordProof).toHaveAttribute("aria-pressed", "true");
+      const originalViewport = page.viewportSize();
+      for (const viewport of [
+        { name: "1280", width: 1280, height: 800, columns: 2 },
+        { name: "375", width: 375, height: 812, columns: 1 }
+      ]) {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        const layout = await elevationProofCards.evaluate((cards) => ({
+          columns: getComputedStyle(cards).gridTemplateColumns.split(" ").length,
+          overflows: cards.scrollWidth > cards.clientWidth
+        }));
+        expect(layout).toEqual({ columns: viewport.columns, overflows: false });
+        const screenshotPath = testInfo.outputPath(`admin-elevation-proof-selected-${viewport.name}.png`);
+        await elevationProofCards.screenshot({ path: screenshotPath });
+        await testInfo.attach(`admin-elevation-proof-selected-${viewport.name}`, {
+          path: screenshotPath,
+          contentType: "image/png"
+        });
+      }
+      if (originalViewport) await page.setViewportSize(originalViewport);
     } catch (error) {
       const proofPressedAfterCheck = await elevationPasswordProof.getAttribute("aria-pressed");
       // Keep failure evidence to the proof choices and state values, without form contents or network data.
@@ -441,6 +460,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
     await elevationForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     await elevationReload;
+    await expect(workspace.getByRole("status")).toContainText("Elevação de segurança liberada.");
     const verifiedElevation = await prisma.securityElevation.findUniqueOrThrow({
       where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
       select: { status: true, scope: true, userId: true, sessionId: true, expiresAt: true, manualUntilRevoked: true }
@@ -462,9 +482,9 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const lifecycleOrigin = `https://${lifecycleConnectionSlug}.example.invalid`;
     const createConnectionForm = page.getByRole("button", { name: "Registrar conexão", exact: true }).locator("xpath=ancestor::form[1]");
     await createConnectionForm.getByLabel("Nome", { exact: true }).fill("One-time secret lifecycle fixture");
-    await createConnectionForm.getByLabel("Identificador (slug)", { exact: true }).fill(lifecycleConnectionSlug);
+    await createConnectionForm.getByLabel("Identificador", { exact: true }).fill(lifecycleConnectionSlug);
     await createConnectionForm.getByLabel("Origem HTTPS", { exact: true }).fill(lifecycleOrigin);
-    await createConnectionForm.getByLabel("Redirect URIs exatas", { exact: true }).fill(`${lifecycleOrigin}/oidc/callback`);
+    await createConnectionForm.getByLabel("URIs de redirecionamento", { exact: true }).fill(`${lifecycleOrigin}/oidc/callback`);
     adminJourneyPhase = "created-secret-ui-action";
     await createConnectionForm.getByRole("button", { name: "Registrar conexão", exact: true }).click();
     const creationSecretPanel = page.locator("[data-sensitive-one-time-value='true']").filter({ hasText: "Credenciais exibidas uma vez" });
@@ -733,6 +753,13 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     await expect(page).toHaveURL(`${hubUrl}/admin/security`);
     await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
     await assertAdminSkipLink(page);
+    await page.getByRole("link", { name: "Segurança da conta", exact: true }).click();
+    await expect(page).toHaveURL(`${hubUrl}/account/security`);
+    await expect(page.getByRole("heading", { level: 1, name: "Segurança", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Autenticação multifator", exact: true })).toBeVisible();
+    await assertAdminSkipLink(page);
+    await page.getByRole("link", { name: "← Voltar", exact: true }).click();
+    await expect(page).toHaveURL(`${hubUrl}/admin/security`);
     await page.getByRole("link", { name: "Auditoria", exact: true }).click();
     await expect(page).toHaveURL(`${hubUrl}/admin/audit`);
     await expect(page.getByRole("heading", { level: 1, name: "Auditoria", exact: true })).toBeVisible();
@@ -893,7 +920,7 @@ async function completeLoginVerification(page: import("@playwright/test").Page, 
   } finally {
     await prisma.$disconnect();
   }
-  await page.getByLabel("Código", { exact: true }).fill(code);
+  await page.getByLabel(factor === "totp" ? "Código do autenticador" : "Código enviado ao e-mail", { exact: true }).fill(code);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   try {
     await page.waitForURL((url) => url.pathname !== "/login/verify", { timeout: 15_000 });
