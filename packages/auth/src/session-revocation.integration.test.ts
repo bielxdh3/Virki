@@ -165,6 +165,7 @@ test("portal action requires correct origin, session-bound CSRF, USER role, conf
 
 test("USER password change follows recovery policy, preserves this session, revokes others, and audits the change", integrationOptions, async () => {
   const previousPortalHostname = process.env.VIRKI_PORTAL_HOSTNAME;
+  const syntheticChallengeIds: string[] = [];
   process.env.VIRKI_PORTAL_HOSTNAME = "portal.example.invalid";
   try {
     const { changeAccountPasswordAction } = await import("../../../apps/hub/src/app/account/security/actions");
@@ -173,29 +174,29 @@ test("USER password change follows recovery policy, preserves this session, revo
     const current = await addSession(owner.id);
     const other = await addSession(owner.id);
     const unrelated = await addSession(foreign.id);
-    await prisma.deviceChallenge.createMany({ data: [
-      {
-        userId: owner.id,
-        ceremonyIdHash: randomBytes(32).toString("hex"),
-        ceremonyIdCiphertext: "integration-pending-ceremony",
-        deviceIdHash: randomBytes(32).toString("hex"),
-        emailAddressHash: randomBytes(32).toString("hex"),
-        codeHash: randomBytes(32).toString("hex"),
-        status: "PENDING",
-        expiresAt: expiry()
-      },
-      {
-        userId: owner.id,
-        ceremonyIdHash: randomBytes(32).toString("hex"),
-        ceremonyIdCiphertext: "integration-verified-ceremony",
-        deviceIdHash: randomBytes(32).toString("hex"),
-        emailAddressHash: randomBytes(32).toString("hex"),
-        codeHash: randomBytes(32).toString("hex"),
-        status: "VERIFIED",
-        emailVerifiedAt: new Date(),
-        expiresAt: expiry()
-      }
-    ] });
+    const pendingChallenge = await prisma.deviceChallenge.create({ data: {
+      userId: owner.id,
+      ceremonyIdHash: randomBytes(32).toString("hex"),
+      ceremonyIdCiphertext: "integration-pending-ceremony",
+      deviceIdHash: randomBytes(32).toString("hex"),
+      emailAddressHash: randomBytes(32).toString("hex"),
+      codeHash: randomBytes(32).toString("hex"),
+      status: "PENDING",
+      expiresAt: expiry()
+    } });
+    syntheticChallengeIds.push(pendingChallenge.id);
+    const verifiedChallenge = await prisma.deviceChallenge.create({ data: {
+      userId: owner.id,
+      ceremonyIdHash: randomBytes(32).toString("hex"),
+      ceremonyIdCiphertext: "integration-verified-ceremony",
+      deviceIdHash: randomBytes(32).toString("hex"),
+      emailAddressHash: randomBytes(32).toString("hex"),
+      codeHash: randomBytes(32).toString("hex"),
+      status: "VERIFIED",
+      emailVerifiedAt: new Date(),
+      expiresAt: expiry()
+    } });
+    syntheticChallengeIds.push(verifiedChallenge.id);
     const nextPassword = "new-user-password-12";
     const form = (currentPassword: string, newPassword: string, confirmPassword: string) => {
       const data = new FormData();
@@ -243,8 +244,12 @@ test("USER password change follows recovery policy, preserves this session, revo
     assert.equal(revokeAudits.length, 1);
     assert.equal((revokeAudits[0]?.metadata as { revokedCount?: number } | null)?.revokedCount, 1);
   } finally {
-    if (previousPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
-    else process.env.VIRKI_PORTAL_HOSTNAME = previousPortalHostname;
+    try {
+      if (syntheticChallengeIds.length > 0) await prisma.deviceChallenge.deleteMany({ where: { id: { in: syntheticChallengeIds } } });
+    } finally {
+      if (previousPortalHostname === undefined) delete process.env.VIRKI_PORTAL_HOSTNAME;
+      else process.env.VIRKI_PORTAL_HOSTNAME = previousPortalHostname;
+    }
   }
 });
 
