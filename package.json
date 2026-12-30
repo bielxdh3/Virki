@@ -104,7 +104,7 @@
   },
   "overrides": {
     "prisma": "6.19.3",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "concurrently": {
       "shell-quote": "1.11.0"
     },

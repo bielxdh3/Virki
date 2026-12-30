@@ -996,6 +996,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload issue 235 responsive screen evidence
+        if: ${{ success() && steps.browser_e2e.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue-235-responsive-screens-1280-375
+          path: test-results/**/attachments/issue-235-screen-*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Run isolated passkey recovery browser E2E
         id: isolated_passkey_recovery
         env:
