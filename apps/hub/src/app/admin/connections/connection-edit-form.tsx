@@ -89,6 +89,7 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
         const allowGoogleSignup = event.currentTarget.checked;
         setDraft((current) => ({ ...current, allowGoogleSignup }));
       }} /> <span><span lang="pt-BR">Permitir que usuários criem uma conta com Google para este projeto</span> / <span lang="en">Let users create a Virki account with Google for this project</span></span></label>
+      {!pending && state.status === "saved" && <p className="form-success" role="status">Configuração salva.</p>}
       {state.status === "invalid" && <p className="form-error" role="alert">Não foi possível salvar. Use uma origem HTTPS canônica, uma URL de entrada na mesma origem e de 1 a 10 redirect URIs HTTPS exatas, únicas e sem fragmentos; confira também o nome e o formato do slug. Os valores enviados foram mantidos.</p>}
       {state.status === "authorization" && <p className="form-error" role="alert">Não foi possível confirmar sua autorização para salvar. Atualize a página e autentique-se novamente. Os valores enviados foram mantidos.</p>}
       {state.status === "elevation-required" && <p className="form-error" role="alert">A elevação de segurança para gerenciar conexões expirou ou não está ativa. Solicite uma nova elevação antes de salvar. Os valores enviados foram mantidos.</p>}

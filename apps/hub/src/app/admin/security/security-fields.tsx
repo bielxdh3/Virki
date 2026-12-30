@@ -51,6 +51,7 @@ export function AdminSecurityProofSelection({
   emailPending = false,
   setupMode = false,
   proofLocked = false,
+  proofComplete = false,
   hiddenMethods = [],
   onToggle
 }: {
@@ -59,6 +60,7 @@ export function AdminSecurityProofSelection({
   emailPending?: boolean;
   setupMode?: boolean;
   proofLocked?: boolean;
+  proofComplete?: boolean;
   hiddenMethods?: ProofMethod[];
   onToggle?: (method: ProofMethod) => void;
 }) {
@@ -88,9 +90,9 @@ export function AdminSecurityProofSelection({
         </button>;
       })}
     </div>
-    {validPair && emailPending ? <div key="email-proof" className="form-stack admin-security-factor-inputs">
+    {validPair && !proofComplete && emailPending ? <div key="email-proof" className="form-stack admin-security-factor-inputs">
       {emailPending && selectedMethods.includes("EMAIL") && <label>Código por e-mail<input name="emailCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
-    </div> : validPair ? <div key="factor-proof" className="form-stack admin-security-factor-inputs">
+    </div> : validPair && !proofComplete ? <div key="factor-proof" className="form-stack admin-security-factor-inputs">
       {selectedMethods.includes("ADMIN_PASSWORD") && <label>{setupMode ? "Senha atual da conta" : "Senha de administrador"}<input name="administrativePassword" type="password" autoComplete="current-password" maxLength={256} required /></label>}
       {selectedMethods.includes("TOTP") && <label>Código do app autenticador<input name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>}
     </div> : null}

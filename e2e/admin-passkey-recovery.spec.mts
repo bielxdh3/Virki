@@ -195,6 +195,7 @@ async function registerOwnedHubPasskey(page: Page, db: PrismaClient, owner: Owne
     .toHaveAttribute("aria-pressed", "true");
   await expect(manager.getByText("Owned Chromium ADMIN factor", { exact: true }),
     "the registered ADMIN passkey must render before the next browser operation").toBeVisible({ timeout: 30_000 });
+  await expect(manager.getByRole("status")).toContainText("Chave de acesso adicionada.");
   const rows = await db.passkeyCredential.findMany({ where: { userId: owner.id, revokedAt: null } });
   expect(rows).toHaveLength(1);
   expect(rows[0]!.id).toBe(registrationBody.passkey?.id);

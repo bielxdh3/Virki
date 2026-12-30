@@ -50,6 +50,7 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await page.getByLabel("Nome da chave de acesso").fill("Chave virtual E2E");
       await page.getByRole("button", { name: "Adicionar chave de acesso" }).click();
       await expect(page.getByText("Chave virtual E2E", { exact: true })).toBeVisible({ timeout: 25_000 });
+      await expect(page.getByRole("status").filter({ hasText: "Chave de acesso adicionada." })).toBeVisible();
       const credentials = await db.passkeyCredential.findMany({ where: { userId: fixture.user.id, revokedAt: null, name: "Chave virtual E2E" } });
       expect(credentials).toHaveLength(1);
       // A post-enrollment server-rendered reload must list the *local* RP
@@ -75,9 +76,11 @@ test("USER virtual authenticator: register, discoverable login, credential inven
       await page.goto(`${url}/login`);
       const assistedEmail = page.getByLabel("E-mail");
       await assistedEmail.fill(fixture.user.email);
+      await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeEnabled();
       const assistedPassword = page.getByLabel("Senha");
       await assistedPassword.fill(fixture.user.password);
-      await expect(page.getByRole("button", { name: "Entrar com chave de acesso" })).toBeEnabled();
+      await page.getByRole("link", { name: "Selecionar chave por conta", exact: true }).click();
+      await expect(page.getByRole("status")).toHaveText("Seleção por conta. Use o e-mail e a senha acima.");
       await page.getByRole("button", { name: "Entrar com chave de acesso" }).click();
       await expect(page).toHaveURL(`${url}/`, { timeout: 25_000 });
       const assistedCookie = (await context.cookies(url)).find(cookie => cookie.name === getSessionCookieName({ NODE_ENV: "development" }));

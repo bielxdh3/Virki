@@ -403,8 +403,10 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
           overflows: cards.scrollWidth > cards.clientWidth
         }));
         expect(layout).toEqual({ columns: viewport.columns, overflows: false });
+        const screenshotPath = testInfo.outputPath(`admin-elevation-proof-selected-${viewport.name}.png`);
+        await elevationProofCards.screenshot({ path: screenshotPath });
         await testInfo.attach(`admin-elevation-proof-selected-${viewport.name}`, {
-          body: await elevationProofCards.screenshot(),
+          path: screenshotPath,
           contentType: "image/png"
         });
       }
@@ -458,6 +460,7 @@ test("ADMIN can sign in to a protected page, navigate, and have the session revo
     const elevationReload = page.waitForNavigation({ waitUntil: "domcontentloaded" });
     await elevationForm.getByRole("button", { name: "Confirmar código e continuar", exact: true }).click();
     await elevationReload;
+    await expect(workspace.getByRole("status")).toContainText("Elevação de segurança liberada.");
     const verifiedElevation = await prisma.securityElevation.findUniqueOrThrow({
       where: { requestKeyHash: hashRecoveryRequestKey(elevationRequestKey) },
       select: { status: true, scope: true, userId: true, sessionId: true, expiresAt: true, manualUntilRevoked: true }

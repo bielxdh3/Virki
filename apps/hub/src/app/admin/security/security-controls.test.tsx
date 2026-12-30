@@ -23,6 +23,7 @@ async function loadSecurityControls() {
       hiddenMethods?: string[];
       emailPending?: boolean;
       proofLocked?: boolean;
+      proofComplete?: boolean;
     }) => React.ReactNode;
     isAdminTaskAvailable: (task: "access" | "recovery" | "credential" | "passkeys" | "sessions" | "super-elevation", credentialReady: boolean, hasAdminPasskey: boolean, adminPasskeysEnabled: boolean) => boolean;
   };
@@ -79,12 +80,21 @@ test("unconfigured methods link to setup and a disabled passkey method is absent
   }));
   assert.match(unconfigured, /href="\/account\/security#totp"/u);
   assert.match(unconfigured, /href="\/admin\/security\?task=passkeys#admin-security-task-panel"/u);
-  assert.match(unconfigured, /Ainda nÃ£o configurado/u);
+  assert.match(unconfigured, /Ainda não configurado/u);
 
   const disabled = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
     selectedMethods: [], hiddenMethods: ["PASSKEY"]
   }));
   assert.doesNotMatch(disabled, /Chave de acesso/u);
+});
+
+test("completed ADMIN proof keeps the selected cards and hides stale factor inputs", async () => {
+  const controls = await loadSecurityControls();
+  const markup = renderToStaticMarkup(React.createElement(controls.AdminSecurityProofSelection, {
+    selectedMethods: ["ADMIN_PASSWORD", "TOTP"], proofLocked: true, proofComplete: true
+  }));
+  assert.match(markup, /aria-pressed="true" disabled=""/u);
+  assert.doesNotMatch(markup, /name="administrativePassword"|name="totpCode"|name="emailCode"/u);
 });
 
 test("pending proof disables task selectors whose original values are bound to the ceremony", async () => {

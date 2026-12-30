@@ -46,14 +46,18 @@ test("empty passkey manager keeps its count without an empty-state paragraph", (
   assert.doesNotMatch(user, /Nenhuma chave de acesso cadastrada|Use chaves de acesso/u);
 });
 
-test("login offers Portuguese only copy for the access key", () => {
+test("passkey login keeps one discoverable button and an explicit account-selection path", () => {
   const globals = globalThis as typeof globalThis & { React?: typeof React };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "React");
   globals.React = React;
   try {
     for (const role of ["USER", "ADMIN"] as const) {
-      const copy = visibleText(renderToStaticMarkup(React.createElement(PasskeyLogin, { role, returnTo: "/" })));
+      const markup = renderToStaticMarkup(React.createElement(PasskeyLogin, { role, returnTo: "/" }));
+      const copy = visibleText(markup);
       assert.match(copy, /Entrar com chave de acesso|Entrar no Hub com chave de acesso/u);
+      assert.match(copy, /Selecionar chave por conta/u);
+      assert.equal((markup.match(/<button\b/gu) ?? []).length, 1, "passkey login keeps a single primary button");
+      assert.match(markup, /<button class="button-primary" type="button">/u, "autofilled fields do not disable discoverable login");
       assert.doesNotMatch(copy, /passkeys?/iu);
     }
   } finally {

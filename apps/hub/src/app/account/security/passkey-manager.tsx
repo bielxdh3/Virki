@@ -13,6 +13,7 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
   const [name, setName] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
 
   async function post(body: Record<string, unknown>) {
     const prefix = role === "ADMIN" ? adminMfaEnrollmentOnly ? "admin-enroll-" : adminElevationOnly ? "admin-elevated-" : "admin-" : "";
@@ -22,7 +23,7 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
   }
 
   async function run(action: "register" | "rename" | "revoke", id?: string) {
-    setError(""); setPending(true);
+    setError(""); setMessage(""); setPending(true);
     try {
       if (!adminElevationOnly && !password) throw new Error("password required");
       if (action === "register") {
@@ -38,6 +39,9 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
         if (action === "rename") setPasskeys(current => current.map(item => item.id === id ? { ...item, name: name.trim() } : item));
       }
       setPassword(""); setName(""); setTotpCode("");
+      setMessage(action === "register"
+        ? adminMfaEnrollmentOnly ? "Chave de acesso cadastrada." : "Chave de acesso adicionada."
+        : action === "rename" ? "Nome da chave de acesso atualizado." : "Chave de acesso revogada.");
     } catch { setError(adminElevationOnly ? "Não foi possível concluir. A elevação pode ter expirado; confirme dois meios novamente." : "Não foi possível confirmar a alteração. Confira sua senha e tente novamente."); }
     finally { setPending(false); }
   }
@@ -51,6 +55,7 @@ export function PasskeyManager({ csrfToken, initialPasskeys, requiresTotp, role 
       <button type="button" disabled={pending || (!adminElevationOnly && !password) || (!adminElevationOnly && requiresTotp && totpCode.length !== 6) || !name.trim() || passkeys.length >= 20} onClick={() => run("register")}>{pending ? "Aguarde…" : adminMfaEnrollmentOnly ? "Cadastrar chave de acesso para o Hub" : "Adicionar chave de acesso"}</button>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
+    {message && <p className="form-success" role="status">{message}</p>}
     {!adminMfaEnrollmentOnly && passkeys.length ? <div className="row-list">{passkeys.map(item => <article className="list-row" key={item.id}>
       <div className="row-main"><strong>{item.name}</strong><span>Criada {new Date(item.createdAt).toLocaleDateString("pt-BR")} · {item.backupEligible ? item.backupState ? "Sincronizada" : "Pode ser sincronizada" : "Vinculada ao autenticador"}{item.lastUsedAt ? ` · Último uso ${new Date(item.lastUsedAt).toLocaleDateString("pt-BR")}` : ""}</span></div>
       <div className="row-actions"><button type="button" disabled={pending || (!adminElevationOnly && !password) || (!adminElevationOnly && requiresTotp && totpCode.length !== 6) || !name.trim()} onClick={() => run("rename", item.id)} aria-label={`Renomear a chave de acesso ${item.name} com o nome informado`}>Renomear</button><button type="button" className="button-danger" disabled={pending || (!adminElevationOnly && !password) || (!adminElevationOnly && requiresTotp && totpCode.length !== 6)} onClick={() => run("revoke", item.id)} aria-label={`Revogar a chave de acesso ${item.name}`}>Revogar</button></div>
