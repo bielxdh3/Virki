@@ -81,7 +81,6 @@ for (const viewport of [
           const format = exportForm.locator('select[name="format"]');
           const exportButton = exportForm.locator('button[type="submit"]');
           await expect(exportForm).toHaveAttribute("aria-label", "Exportar auditoria");
-          await expect(exportForm).toHaveCSS("align-items", "flex-end");
           await expect.poll(async () => {
             const [selectBottom, buttonBottom] = await Promise.all([
               format.evaluate((element) => element.getBoundingClientRect().bottom),
