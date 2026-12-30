@@ -218,7 +218,7 @@ test('Hub production 200/404 use nonce-bearing Next scripts and CSP-compatible 4
     }
     assert.ok(snapshots[1].inspected.styleTagNonces.every((nonce) => nonce === snapshots[1].nonce),
       '404 rendered an inline stylesheet without the request CSP nonce');
-    assert.match(snapshots[1].inspected.heading, /404/u);
+    assert.equal(snapshots[1].inspected.heading, 'Página não encontrada');
     assert.deepEqual(pageErrors, []);
 
     if (process.env.VIRKI_ISSUE119_TEST_ABORT_CSS !== 'true') {
