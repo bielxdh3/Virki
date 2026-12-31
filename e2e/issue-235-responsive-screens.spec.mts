@@ -71,11 +71,11 @@ for (const viewport of [
       sessionIds.push(forbiddenSession.id);
 
       const page = await context.newPage();
-      const shoot = async (target: Page, name: string) => {
+      const shoot = async (target: Page, name: string, fullPage = true) => {
         const outputPath = testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`);
         await target.screenshot({
           path: outputPath,
-          fullPage: true,
+          fullPage,
           caret: "initial",
           mask: [target.locator('[data-sensitive-one-time-value="true"] code, code[data-sensitive-one-time-value="true"]')]
         });
@@ -315,7 +315,7 @@ for (const viewport of [
       await expect(deleteDetails).toHaveCount(1);
       await deleteDetails.locator("summary").click();
       await expect(deleteDetails).toContainText("Remove 2 concessões; os usuários deixam de ver este projeto.");
-      await shoot(page, "admin-connections-delete-open");
+      await shoot(page, "admin-connections-delete-open", false);
 
       const existingCredential = await database.administrativeCredential.findUnique({ where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true, revokedAt: true } });
       let credentialKeyVersion = existingCredential?.status === "ACTIVE" && !existingCredential.revokedAt ? existingCredential.keyVersion : undefined;
@@ -353,7 +353,7 @@ for (const viewport of [
       const rotatedPanel = rotateRow.locator("[data-sensitive-one-time-value='true']");
       await expect(rotatedPanel).toBeVisible({ timeout: 15_000 });
       await expect(rotatedPanel).toContainText("Novo client secret (exibido uma vez):");
-      await shoot(page, "admin-connections-secret-rotated");
+      await shoot(page, "admin-connections-secret-rotated", false);
 
       recoveryContext = await browser.newContext({ viewport });
       const recoveryPage = await recoveryContext.newPage();

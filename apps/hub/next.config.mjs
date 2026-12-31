@@ -7,6 +7,7 @@ const workspaceRoot = path.resolve(appDir, "../..");
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  devIndicators: process.env.CI === "true" ? false : undefined,
   experimental: {
     authInterrupts: true,
     // Keep the framework's existing raw Server Action body cap explicit.
