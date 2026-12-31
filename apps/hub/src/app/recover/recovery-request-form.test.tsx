@@ -143,7 +143,7 @@ test("the same explicit replacement acknowledgement appears for synthetic and re
   const fresh = renderForm(["TOTP_EMAIL"], false, "TOTP_EMAIL", false);
   const active = renderForm(["TOTP_EMAIL"], false, "TOTP_EMAIL", true);
   assert.doesNotMatch(fresh, /confirmRecoveryRestart/u);
-  assert.match(active, /name="confirmRecoveryRestart" value="yes"/u);
+  assert.match(active, /<label class="form-checkbox"><input type="checkbox" name="confirmRecoveryRestart" value="yes" disabled=""/u);
   assert.match(active, /substituir a recuperação anterior/u);
   assert.match(active, /outra aba/u);
   assert.match(active, /name="csrfToken" value="csrf-test"/u);

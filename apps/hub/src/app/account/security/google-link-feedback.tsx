@@ -24,7 +24,7 @@ export function AccountSecurityFeedback({ status, error }: { status?: string; er
 export function GoogleIdentityUnlinkControl({ csrf }: { csrf: string }) {
   return <form action="/api/account/security/google/unlink" method="post" className="form-stack">
     <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} />
-    <label><span><input type="checkbox" name="confirmed" value="yes" required /> Confirmo que quero desvincular esta conta Google.</span></label>
+    <label className="form-checkbox"><input type="checkbox" name="confirmed" value="yes" required /> Confirmo que quero desvincular esta conta Google.</label>
     <button className="button-danger" type="submit">Desvincular conta Google</button>
   </form>;
 }

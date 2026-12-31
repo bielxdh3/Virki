@@ -128,7 +128,7 @@ export function RecoveryRequestForm({ action, resumeAction, csrf, csrfFieldName,
       <textarea name="comment" maxLength={600} value={comment} onChange={(event) => setComment(truncateRecoveryComment(event.target.value))} rows={3} />
       <small aria-live="polite">{[...comment].length}/300</small>
     </label> : null}
-    {hasExistingBrowserRecovery ? <label>
+    {hasExistingBrowserRecovery ? <label className="form-checkbox">
       <input type="checkbox" name="confirmRecoveryRestart" value="yes" disabled={!hydrated} />
       Confirmo que quero substituir a recuperação anterior neste navegador e posso perder o progresso que ainda não foi concluído em outra aba.
     </label> : null}

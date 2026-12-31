@@ -71,7 +71,7 @@ export function ConnectionEditForm({ csrf, csrfFieldName, connection }: { csrf: 
       <input type="hidden" name="connectionId" value={connection.id} />
       <input type="hidden" name="expectedRevision" value={draft.expectedRevision} />
       <label>Nome<input name="name" required maxLength={80} pattern={namePattern} title={namePattern ? "Não use caracteres de controle no nome." : undefined} value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
-      {nameHasLegacyControlCharacter && <label><input type="checkbox" name="cleanLegacyName" value="true" checked={cleanLegacyName} onChange={(event) => {
+      {nameHasLegacyControlCharacter && <label className="form-checkbox"><input type="checkbox" name="cleanLegacyName" value="true" checked={cleanLegacyName} onChange={(event) => {
         const shouldCleanLegacyName = event.currentTarget.checked;
         setCleanLegacyName(shouldCleanLegacyName);
         setDraft((current) => ({
