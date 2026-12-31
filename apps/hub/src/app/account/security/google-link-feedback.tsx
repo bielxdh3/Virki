@@ -16,7 +16,7 @@ export function AccountSecurityFeedback({ status, error }: { status?: string; er
   }
 
   return <>
-    {status === "sessions" ? <p className="form-success" role="status">Outras sessões encerradas. Esta sessão continua ativa.</p> : status === "no-sessions" ? <p className="form-success" role="status">Nenhuma outra sessão ativa foi encontrada. Esta sessão continua ativa.</p> : status ? <p className="form-success" role="status">Alteração concluída.</p> : null}
+    {status === "sessions" ? <p className="form-success" role="status">Outras sessões encerradas. Esta sessão continua ativa.</p> : status === "no-sessions" ? <p className="form-success" role="status">Nenhuma outra sessão ativa foi encontrada. Esta sessão continua ativa.</p> : status === "email-delay" ? <p className="sr-only" role="status">Preferência salva.</p> : null}
     {error && error !== "email-delay" && <p className="form-error" role="alert">{error === "sessions" ? "Não foi possível encerrar as outras sessões. Confira a senha e tente novamente." : "A ação não foi concluída. Confira o código e tente novamente."}</p>}
   </>;
 }

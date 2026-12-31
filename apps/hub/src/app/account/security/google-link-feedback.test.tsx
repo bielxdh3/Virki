@@ -42,3 +42,15 @@ test("Google unlink success names the sessions that were revoked", () => {
   assert.match(html, /Outras sess\u00f5es iniciadas com Google foram encerradas/u);
   assert.match(html, /esta sess\u00e3o continua ativa/u);
 });
+
+test("generic account security statuses do not add filler success paragraphs", () => {
+  for (const status of ["session", "device"]) {
+    const html = renderToStaticMarkup(React.createElement(AccountSecurityFeedback, { status }));
+    assert.equal(html, "");
+  }
+});
+
+test("saving the e-mail delay is announced to screen readers without visible text", () => {
+  const html = renderToStaticMarkup(React.createElement(AccountSecurityFeedback, { status: "email-delay" }));
+  assert.equal(html, '<p class="sr-only" role="status">Preferência salva.</p>');
+});

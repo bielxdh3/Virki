@@ -1045,6 +1045,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+      - name: Upload issue 235 passkey responsive screenshots
+        if: ${{ success() && steps.isolated_passkey_recovery.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue-235-passkey-responsive-screens-1280-375
+          path: test-results/**/attachments/issue-235-screen-*passkey*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Run mandatory native Hub browser E2E without Cloudflare Access JWT
         env:
           VIRKI_E2E_NATIVE_HUB: required
