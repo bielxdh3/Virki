@@ -5,9 +5,16 @@ import test from "node:test";
 
 const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 const switchForm = readFileSync(new URL("./recovery-switch-form.tsx", import.meta.url), "utf8");
+const verificationForm = readFileSync(new URL("./recovery-verification-form.tsx", import.meta.url), "utf8");
 const completionForm = readFileSync(new URL("./recovery-completion-form.tsx", import.meta.url), "utf8");
 const security = readFileSync(new URL("../../../../../packages/auth/src/security.ts", import.meta.url), "utf8");
 const email = readFileSync(new URL("../../../../../packages/auth/src/email.ts", import.meta.url), "utf8");
+
+test("recovery confirmation omits the next-step explanation", () => {
+  for (const source of [page, verificationForm]) {
+    assert.equal(source.includes("Se aprovada, voc\u00ea receber\u00e1"), false, "approval wording must stay out of the status line");
+  }
+});
 
 test("unsupported-browser alert distinguishes invitation activation from recovery", () => {
   const alert = completionForm.match(/state\.status === "browser-error" \? <p className="form-error" role="alert">([^\n]+)<\/p>/u)?.[1];

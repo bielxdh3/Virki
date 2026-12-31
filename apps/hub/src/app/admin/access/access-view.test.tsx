@@ -43,6 +43,31 @@ test("access picker filters active USER accounts and legacy ADMIN grants stay cl
     const renderedText = collectText(page);
     assert.match(renderedText, /Conta ADMIN · concessão legada; não autoriza entrada no projeto\./u);
     assert.match(renderedText, /Revogar/u, "the legacy row still offers the existing revoke action");
+    assert.doesNotMatch(renderedText, /Cadastre um usuário ativo/u, "the accessible picker has no helper paragraph");
+  } finally {
+    prisma.user.findMany = originalUserFindMany;
+    prisma.projectConnection.findMany = originalConnectionFindMany;
+    prisma.userProjectGrant.findMany = originalGrantFindMany;
+    if (previousReact) testGlobals.React = previousReact;
+    else Reflect.deleteProperty(testGlobals, "React");
+  }
+});
+
+test("access picker renders no helper paragraph when no active user or connection is available", async () => {
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const previousReact = testGlobals.React;
+  testGlobals.React = React;
+  const originalUserFindMany = prisma.user.findMany;
+  const originalConnectionFindMany = prisma.projectConnection.findMany;
+  const originalGrantFindMany = prisma.userProjectGrant.findMany;
+  prisma.user.findMany = (async () => []) as unknown as typeof originalUserFindMany;
+  prisma.projectConnection.findMany = (async () => []) as unknown as typeof originalConnectionFindMany;
+  prisma.userProjectGrant.findMany = (async () => []) as unknown as typeof originalGrantFindMany;
+  try {
+    const page = await AccessView({ searchParams: Promise.resolve({}), csrf: "test-csrf-value" });
+    const renderedText = collectText(page);
+    assert.match(renderedText, /Conceder acesso/u);
+    assert.doesNotMatch(renderedText, /Cadastre um usuário ativo|habilite uma conexão/u);
   } finally {
     prisma.user.findMany = originalUserFindMany;
     prisma.projectConnection.findMany = originalConnectionFindMany;

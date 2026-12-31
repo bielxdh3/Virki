@@ -16,6 +16,7 @@ test("audit keeps one stable focus target around loading and settled route conte
     assert.match(html, /<main class="admin-main" id="admin-content" tabindex="-1">/u);
     assert.match(html, /<h1>Auditoria<\/h1>/u);
   }
+  assert.doesNotMatch(loading, /Carregando eventos/u, "loading exposes aria-busy without a filler status line");
 });
 
 test("audit investigation renders safe references and collapsed details without raw legacy payloads", () => {

@@ -16,7 +16,7 @@ export async function AccessView({ searchParams, csrf }: { searchParams: Promise
     <header className="page-header"><h1>Acessos</h1></header>
     {params.error && <p className="form-error" role="alert">A ação não foi concluída. Confira a seleção e a elevação de segurança.</p>}
     <section className="surface"><h2>Conceder acesso</h2>
-      {users.length === 0 || connections.length === 0 ? <p className="muted">Cadastre um usuário ativo e habilite uma conexão antes de conceder acesso.</p> : <form action={grantProjectAccessAction} className="form-stack">
+      {users.length === 0 || connections.length === 0 ? null : <form action={grantProjectAccessAction} className="form-stack">
         <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} />
         <label>Conta<select name="userId" required defaultValue=""><option value="" disabled>Escolha uma conta</option>{users.map((user) => <option key={user.id} value={user.id}>{user.displayName ? `${user.displayName} · ${user.email}` : user.email}</option>)}</select></label>
         <label>Projeto<select name="connectionId" required defaultValue=""><option value="" disabled>Escolha um projeto</option>{connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name} · {connection.origin}</option>)}</select></label>
