@@ -128,7 +128,7 @@ test("account security screens omit explanatory paragraphs removed by issue 235"
     assert.equal(page.includes(removed), false, `account security page still renders: ${removed}`);
   }
   assert.match(page, /Encerra outras sess\u00f5es iniciadas com Google\. Exige MFA ou passkey recente/u);
-  const home = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  const home = readFileSync(new URL("../../page.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(home, /aria-hidden="true">Indispon\u00edvel/u, "the unavailable state is readable by assistive technology");
   const controlsSource = readFileSync(new URL("./security-controls.tsx", import.meta.url), "utf8");
   assert.equal(controlsSource.includes("Guarde-os fora deste dispositivo"), false);
