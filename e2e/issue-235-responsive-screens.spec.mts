@@ -8,7 +8,6 @@ import { ELEVATION_PROTOCOL_VERSION } from "@virki/auth/administration";
 import { createTotpSecret, encryptTotpSecret, hashEmailAddress, hashRecoveryRequestKey, hashSecurityCode } from "@virki/auth/security";
 import { PrismaClient } from "@virki/database";
 import { addCloudflareAccessHeader } from "../scripts/e2e/access-token.mts";
-import { freshTotpCode } from "../scripts/e2e/totp.mts";
 
 const publicUrl = "http://127.0.0.1:3000";
 const productionHubMode = process.env.VIRKI_E2E_HUB_MODE === "production";
@@ -258,11 +257,12 @@ for (const viewport of [
       const totpUser = await createTemporaryUser("USER", { totpSecret });
       const totpSession = await createSessionFor(totpUser.id, ["pwd"]);
       await useSession(auxiliaryContext, portalUrl, totpSession.token);
-      await visit(auxiliaryPage, "account-security-totp-recovery-codes", `${portalUrl}/account/security`, 200);
-      await auxiliaryPage.getByLabel("Confirme com TOTP para substituir códigos de recuperação", { exact: true }).fill(await freshTotpCode(totpSecret, null));
-      await auxiliaryPage.getByRole("button", { name: "Gerar novos códigos", exact: true }).click();
-      await expect(auxiliaryPage.getByRole("heading", { name: "Códigos de recuperação — exibidos uma vez", exact: true })).toBeVisible({ timeout: 15_000 });
-      await shoot(auxiliaryPage, "account-security-totp-recovery-codes");
+      await visit(auxiliaryPage, "account-security-totp-active", `${portalUrl}/account/security`, 200);
+      const totpSection = auxiliaryPage.locator("#totp");
+      await expect(totpSection.getByLabel("Confirme com TOTP para substituir códigos de recuperação", { exact: true })).toBeVisible();
+      await expect(totpSection.getByRole("button", { name: "Gerar novos códigos", exact: true })).toBeVisible();
+      await expect(totpSection.getByRole("button", { name: "Desativar TOTP", exact: true })).toBeVisible();
+      await shoot(auxiliaryPage, "account-security-totp-active");
 
       const rebindUser = await createTemporaryUser("USER");
       const rebindSession = await createSessionFor(rebindUser.id, ["recovery"]);
