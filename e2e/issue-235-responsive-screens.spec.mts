@@ -322,7 +322,8 @@ for (const viewport of [
       const deleteDetails = temporaryConnectionRow.locator("details").filter({ hasText: "Excluir conexão" });
       await expect(deleteDetails).toHaveCount(1);
       await deleteDetails.locator("summary").click();
-      await expect(deleteDetails).toContainText("Remove 2 concessões; os usuários deixam de ver este projeto.");
+      await expect(deleteDetails).toContainText("Entendo que excluir remove 2 concessões e o acesso dos usuários a este projeto");
+      await expectCompactCheckbox(deleteDetails.locator('label.form-checkbox > input[name="confirmDelete"]'));
       await shoot(page, "admin-connections-delete-open", false);
 
       const existingCredential = await database.administrativeCredential.findUnique({ where: { userId: fixture.admin.id }, select: { status: true, keyVersion: true, revokedAt: true } });
@@ -360,7 +361,9 @@ for (const viewport of [
       await rotateRow.getByRole("button", { name: "Rotacionar secret", exact: true }).click();
       const rotatedPanel = rotateRow.locator("[data-sensitive-one-time-value='true']");
       await expect(rotatedPanel).toBeVisible({ timeout: 15_000 });
-      await expect(rotatedPanel).toContainText("Novo client secret (exibido uma vez):");
+      await expect(rotatedPanel).toHaveAttribute("aria-label", "Novo client secret");
+      await expect(rotatedPanel.locator("code")).toBeVisible();
+      await expect(rotatedPanel.getByRole("button", { name: "Copiar", exact: true })).toBeVisible();
       await shoot(page, "admin-connections-secret-rotated", false);
 
       recoveryContext = await browser.newContext({ viewport });

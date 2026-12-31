@@ -9,7 +9,7 @@ test("Google account section keeps its action without redundant help copy", () =
   const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
   assert.match(page, /<h2 id="google-identity-title">Login com Google<\/h2>/u);
   assert.match(page, /<button className="button-secondary" type="submit">Vincular conta Google<\/button>/u);
-  assert.doesNotMatch(page, /Para entrar com Google, confirme o segundo fator registrado para esta conta Virki\.|A vinculação exige uma sessão recente confirmada por MFA ou passkey\.|A verificacao de MFA ou passkey continua obrigatoria para entrar/u);
+  assert.doesNotMatch(page, /Para entrar com Google, confirme o segundo fator registrado para esta conta Virki\.|A vinculação exige uma sessão recente confirmada por MFA ou passkey\.|A verificacao de MFA ou passkey continua obrigatoria para entrar|Encerra outras sess\u00f5es iniciadas com Google\. Exige MFA ou passkey recente/u);
 });
 
 test("Google link failure announces only its specific accessible message", { timeout: 20_000 }, () => {
@@ -32,7 +32,7 @@ test("Google unlink asks for explicit confirmation in an accessible form", () =>
   assert.match(html, /name="csrfToken" value="session-csrf"/u);
   assert.match(html, /<label class="form-checkbox"><input type="checkbox"[^>]*required=""/u);
   assert.match(html, /name="confirmed" value="yes"/u);
-  assert.match(html, /Confirmo que quero desvincular esta conta Google/u);
+  assert.match(html, /Confirmo que quero desvincular esta conta Google e encerrar as outras sess\u00f5es iniciadas com Google/u);
   assert.match(html, /Desvincular conta Google/u);
 });
 

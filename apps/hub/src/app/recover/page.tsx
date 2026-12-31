@@ -156,7 +156,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
         {state?.status === "PENDING" && !state.emailVerified ? <>
           <RecoveryVerificationForm csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} />
         </> : null}
-        {state?.status === "PENDING" && state.emailVerified ? <p role="status">E-mail confirmado. Um administrador analisará a solicitação. Se aprovada, você receberá um e-mail com o link para definir a senha.</p> : null}
+        {state?.status === "PENDING" && state.emailVerified ? <p role="status">E-mail confirmado. Um administrador analisará a solicitação.</p> : null}
         {state?.status === "APPROVED" ? <>
           <RecoveryCompletionForm csrf={csrf.complete} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} expectedRole={expectedRole} purpose={state.purpose} />
         </> : null}
