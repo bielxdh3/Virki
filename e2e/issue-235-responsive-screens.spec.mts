@@ -486,6 +486,7 @@ for (const viewport of [
       }
       const shoot = async (target: Page, name: string) => {
         const outputPath = testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`);
+        await target.locator("nextjs-portal").evaluateAll((portals) => portals.forEach((portal) => portal.remove()));
         await target.screenshot({
           path: outputPath,
           fullPage: true,

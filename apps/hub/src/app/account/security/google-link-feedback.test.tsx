@@ -49,3 +49,8 @@ test("generic account security statuses do not add filler success paragraphs", (
     assert.equal(html, "");
   }
 });
+
+test("saving the e-mail delay is announced to screen readers without visible text", () => {
+  const html = renderToStaticMarkup(React.createElement(AccountSecurityFeedback, { status: "email-delay" }));
+  assert.equal(html, '<p class="sr-only" role="status">Preferência salva.</p>');
+});
