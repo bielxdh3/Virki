@@ -73,6 +73,7 @@ for (const viewport of [
       const page = await context.newPage();
       const shoot = async (target: Page, name: string, fullPage = true) => {
         const outputPath = testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`);
+        await target.locator("nextjs-portal").evaluateAll((portals) => portals.forEach((portal) => portal.remove()));
         await target.screenshot({
           path: outputPath,
           fullPage,
@@ -141,7 +142,7 @@ for (const viewport of [
           await expect(exportForm).not.toContainText(/10[.,]000/u);
           await expect(target.getByText("Ajuste a busca ou limpe os filtros.", { exact: true })).toHaveCount(0);
         }
-        await shoot(target, name);
+        await shoot(target, name, name !== "authenticated-home");
         if (name === "account-security") {
           await testInfo.attach(`issue-245-password-change-${viewport.width}`, {
             path: testInfo.outputPath(`issue-235-screen-${name}-${viewport.width}.png`),
