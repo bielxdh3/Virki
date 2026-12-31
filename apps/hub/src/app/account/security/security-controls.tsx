@@ -53,6 +53,7 @@ export function RecoveryEmailRebindControl({ csrf }: { csrf: string }) {
   const [verified, verifyAction, verifying] = useSensitiveFormAction(confirmRecoveryEmailRebindAction, initialRebind);
   return <section className="surface" aria-labelledby="recovery-email-rebind-title">
     <h2 id="recovery-email-rebind-title">Recuperar acesso ao e-mail da conta</h2>
+    <p>A opção expira 20 minutos após a recuperação.</p>
     <form action={startAction} className="form-stack">
       <input type="hidden" name="csrfToken" value={csrf} />
       <label>Novo endereço de e-mail<input name="newEmail" type="email" autoComplete="email" maxLength={254} required /></label>
@@ -66,6 +67,7 @@ export function RecoveryEmailRebindControl({ csrf }: { csrf: string }) {
       <button type="submit" disabled={verifying}>{verifying ? "Confirmando…" : "Confirmar novo e-mail"}</button>
       {verified.status === "error" && <p className="form-error" role="alert">Código inválido, expirado ou sessão encerrada.</p>}
     </form>
+    <p className="muted">Após confirmar, você será desconectado.</p>
   </section>;
 }
 

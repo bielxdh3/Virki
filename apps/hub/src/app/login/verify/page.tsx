@@ -71,7 +71,7 @@ export default async function LoginVerificationPage({ searchParams }: { searchPa
           <button type="submit" className="button-secondary">Entrar com um código reserva</button>
         </form> : null}
         <nav className="auth-link-list" aria-label="Opções de autenticação">
-          {factor === "totp" ? <a className="subtle-link" href={`/login/verify?${recoveryParams.toString()}`}>Perdi o autenticador? Recuperar TOTP</a> : null}
+          {factor === "totp" ? <a className="subtle-link" href={`/login/verify?${recoveryParams.toString()}`}>Perdi o autenticador? Recuperar TOTP (desativa o autenticador)</a> : null}
           <a className="subtle-link" href={loginHref}>Voltar ao login</a>
         </nav>
       </section>

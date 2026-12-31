@@ -108,8 +108,9 @@ test("account security screens omit explanatory paragraphs removed by issue 235"
   testGlobals.React = React;
   try {
     const html = renderToStaticMarkup(React.createElement(component, { csrf: "csrf-rebind" }));
-    assert.doesNotMatch(html, /<p(?:\s|>)/u, "the recovery email form has no helper paragraphs");
-    assert.doesNotMatch(html, /20 minutos|ser\u00e1 desconectado/u);
+    assert.match(html, /20 minutos/u, "the rebind form keeps its deadline");
+    assert.match(html, /Ap\u00f3s confirmar, voc\u00ea ser\u00e1 desconectado/u, "the rebind form keeps its side effect");
+    assert.doesNotMatch(html, /O c\u00f3digo ser\u00e1 enviado ao novo endere\u00e7o/u);
   } finally {
     if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
     else Reflect.deleteProperty(globalThis, "React");
@@ -126,6 +127,9 @@ test("account security screens omit explanatory paragraphs removed by issue 235"
   ]) {
     assert.equal(page.includes(removed), false, `account security page still renders: ${removed}`);
   }
+  assert.match(page, /Encerra outras sess\u00f5es iniciadas com Google\. Exige MFA ou passkey recente/u);
+  const home = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(home, /aria-hidden="true">Indispon\u00edvel/u, "the unavailable state is readable by assistive technology");
   const controlsSource = readFileSync(new URL("./security-controls.tsx", import.meta.url), "utf8");
   assert.equal(controlsSource.includes("Guarde-os fora deste dispositivo"), false);
 });

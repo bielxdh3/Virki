@@ -9,7 +9,7 @@ export function RecoveryVerificationForm({ csrf, csrfFieldName, requestId }: { c
   const [state, action, pending] = useActionState(verifyRecoveryAction, initialState);
 
   if (state.status === "verified") {
-    return <p role="status">E-mail confirmado. Um administrador analisará a solicitação.</p>;
+    return <p role="status">E-mail confirmado. Um administrador analisará a solicitação. Se aprovada, você receberá um e-mail com o link para definir a senha.</p>;
   }
 
   return <form className="form-stack" action={action}>
