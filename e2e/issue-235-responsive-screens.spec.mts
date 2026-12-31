@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { getSessionCookieName } from "@virki/auth/constants";
 import { hashPassword, hashSessionToken } from "@virki/auth";
 import { ELEVATION_PROTOCOL_VERSION } from "@virki/auth/administration";
@@ -90,6 +90,12 @@ for (const viewport of [
         expect(response?.status(), `${name} response status`).toBe(status);
         expect(target.url(), `${name} final URL`).toBe(new URL(url).toString());
         await expect(target.locator("main"), `${name} main landmark`).toBeVisible();
+      };
+      const expectCompactCheckbox = async (input: Locator) => {
+        await expect(input).toBeVisible();
+        await expect.poll(() => input.evaluate((element) => element.getBoundingClientRect().width)).toBeLessThan(24);
+        await expect.poll(() => input.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(24);
+        await expect(input.locator("xpath=..")).toHaveCSS("display", "flex");
       };
       const captureOn = async (target: Page, name: string, url: string, status: number) => {
         await visit(target, name, url, status);
@@ -203,6 +209,7 @@ for (const viewport of [
       await captureOn(page, "account-security-google-linked", `${portalUrl}/account/security`, 200);
       await expect(page.getByRole("heading", { name: "Login com Google", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Desvincular conta Google", exact: true })).toBeVisible();
+      await expectCompactCheckbox(page.locator('section[aria-labelledby="google-identity-title"] label.form-checkbox > input[name="confirmed"]'));
 
       auxiliaryContext = await browser.newContext({ viewport });
       const auxiliaryPage = await auxiliaryContext.newPage();
@@ -400,6 +407,7 @@ for (const viewport of [
       await addRecoveryCookie(recoveryCookies.key, randomBytes(24).toString("base64url"));
       await visit(recoveryPage, "recovery-restart-preserved", `${portalUrl}/recover?restart=1`, 200);
       await expect(recoveryPage.getByRole("status").filter({ hasText: "A recuperação anterior foi preservada." })).toBeVisible();
+      await expectCompactCheckbox(recoveryPage.locator('form.form-stack label.form-checkbox > input[name="confirmRecoveryRestart"]'));
       await shoot(recoveryPage, "recovery-restart-preserved");
     } finally {
       try {

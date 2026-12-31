@@ -96,7 +96,7 @@ export function SessionRevocationControl({ csrf, otherSessionCount, role }: { cs
     <form action={revokeOtherAccountSessionsAction} className="form-stack">
       <input type="hidden" name="csrfToken" value={csrf} />
       <label>Confirme sua senha atual<input name="password" type="password" autoComplete="current-password" maxLength={256} required /></label>
-      <label><span><input name="confirmed" type="checkbox" value="yes" required /> Confirmo que desejo encerrar as outras sessões</span></label>
+      <label className="form-checkbox"><input name="confirmed" type="checkbox" value="yes" required /> Confirmo que desejo encerrar as outras sessões</label>
       <button className="button-danger" type="submit">Confirmar encerramento</button>
     </form>
   </details>;

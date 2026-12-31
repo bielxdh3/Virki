@@ -30,10 +30,16 @@ test("Google unlink asks for explicit confirmation in an accessible form", () =>
   const html = renderToStaticMarkup(React.createElement(GoogleIdentityUnlinkControl, { csrf: "session-csrf" }));
   assert.ok(html.includes('action="/api/account/security/google/unlink" method="post"'));
   assert.match(html, /name="csrfToken" value="session-csrf"/u);
-  assert.match(html, /type="checkbox"[^>]*required=""/u);
+  assert.match(html, /<label class="form-checkbox"><input type="checkbox"[^>]*required=""/u);
   assert.match(html, /name="confirmed" value="yes"/u);
   assert.match(html, /Confirmo que quero desvincular esta conta Google/u);
   assert.match(html, /Desvincular conta Google/u);
+});
+
+test("form-stack checkboxes stay compact and inline with their labels", () => {
+  const css = readFileSync(new URL("../../globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.form-stack input\[type="checkbox"\]\s*\{[^}]*width:\s*1\.2rem;[^}]*height:\s*1\.2rem;/u);
+  assert.match(css, /\.form-stack label\.form-checkbox\s*\{[^}]*display:\s*flex;/u);
 });
 
 test("Google unlink success names the sessions that were revoked", () => {
