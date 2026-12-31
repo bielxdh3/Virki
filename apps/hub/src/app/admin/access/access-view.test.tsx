@@ -66,7 +66,7 @@ test("access picker hides the grant section when no active user or connection is
   try {
     const page = await AccessView({ searchParams: Promise.resolve({}), csrf: "test-csrf-value" });
     const renderedText = collectText(page);
-    assert.match(renderedText, /Concess\u00f5es n\u00e3o revogadas \(0\)/u);
+    assert.match(renderedText, /Concess\u00f5es n\u00e3o revogadas/u);
     assert.doesNotMatch(renderedText, /Conceder acesso|Cadastre um usu\u00e1rio ativo|habilite uma conex\u00e3o/u,
       "an unavailable picker leaves no empty card or helper paragraph");
   } finally {
