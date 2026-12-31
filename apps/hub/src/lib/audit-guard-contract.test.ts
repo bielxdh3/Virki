@@ -110,6 +110,7 @@ test("logout CSRF failures use validated-cookie attribution and an explicit 403 
   assert.match(denial, /recordSessionCsrfDenial\(request\.headers, "logout-csrf", sessionToken\)/u);
   assert.match(denial, /new NextResponse\("Forbidden", \{ status: 403 \}\)/u);
   assert.match(forbiddenPage, /<h1>Acesso negado<\/h1>/u);
+  assert.doesNotMatch(forbiddenPage, /<p\b/u);
   assert.doesNotMatch(forbiddenPage, /sess[aã]o administrativa/u);
 });
 

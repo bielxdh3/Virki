@@ -9,7 +9,7 @@ export function AccountSecurityFeedback({ status, error }: { status?: string; er
     return <p className="form-error" role="alert">Não foi possível desvincular a conta Google. Confirme MFA ou passkey recente e mantenha uma senha ou passkey configurada antes de tentar novamente.</p>;
   }
   if (status === "google-linked") {
-    return <p className="form-success" role="status">Conta Google vinculada. O segundo fator Virki continua obrigatório no login.</p>;
+    return <p className="form-success" role="status">Conta Google vinculada.</p>;
   }
   if (status === "google-unlinked") {
     return <p className="form-success" role="status">Conta Google desvinculada. Outras sessões iniciadas com Google foram encerradas; esta sessão continua ativa.</p>;

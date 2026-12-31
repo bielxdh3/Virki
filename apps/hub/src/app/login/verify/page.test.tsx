@@ -64,4 +64,6 @@ test("Google verification page reads the device cookie for its pending ceremony"
   assert.equal(suppliedDeviceToken, deviceToken);
   assert.match(markup, /name="code"/u);
   assert.match(markup, /Código do autenticador/u);
+  assert.match(markup, /Recuperar TOTP<\/a>/u);
+  assert.doesNotMatch(markup, /desativa o autenticador/u);
 });

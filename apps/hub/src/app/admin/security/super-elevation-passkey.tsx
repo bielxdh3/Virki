@@ -39,7 +39,6 @@ export function SuperElevationPasskey({ csrf }: { csrf: string }) {
 
   return <form onSubmit={activate} className="form-stack" data-super-elevation="passkey">
     <h3>Elevação completa com passkey</h3>
-    <p>Concede todas as permissões de elevação nesta sessão por até uma hora. Confirme a senha administrativa separada e use uma passkey deste hub. A senha normal e o código por e-mail não são solicitados.</p>
     <label>Senha administrativa separada<input name="administrativePassword" type="password" autoComplete="current-password" maxLength={256} required value={administrativePassword} onChange={(event) => setAdministrativePassword(event.target.value)} disabled={pending} /></label>
     <button type="submit" disabled={pending || !administrativePassword}>{pending ? "Aguardando passkey…" : "Ativar com passkey por até uma hora"}</button>
     {error && <p className="form-error" role="alert">Não foi possível ativar. Confira a senha administrativa e tente a passkey novamente.</p>}

@@ -48,7 +48,7 @@ export default async function HomePage() {
             <span className="row-main"><strong>{connection.name}</strong>{connection.description ? <span>{connection.description}</span> : null}</span>
             <span>Acessar</span>
           </a> : <article className="project-link" key={connection.name} aria-label={`${connection.name}: acesso em configuração`}>
-            <span className="row-main"><strong>{connection.name}</strong>{connection.description ? <span>{connection.description}</span> : null}<span className="muted">Link de acesso ainda não configurado.</span></span>
+            <span className="row-main"><strong>{connection.name}</strong>{connection.description ? <span>{connection.description}</span> : null}</span>
             <span aria-hidden="true">Indisponível</span>
           </article>
         )) : <p className="muted">Nenhum projeto disponível.</p>}

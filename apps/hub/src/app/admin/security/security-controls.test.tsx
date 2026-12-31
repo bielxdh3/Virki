@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
@@ -130,6 +131,15 @@ test("selected recovery request stays selected while ADMIN proof is continued", 
 
   assert.match(markup, /<option value="recovery-request-123" selected="">/u,
     "the selected recovery request must remain bound when the reviewer form is rendered for the email proof step");
+});
+
+test("ADMIN security workspace omits explanatory paragraphs removed by issue 235", () => {
+  const controlsSource = readFileSync(new URL("./security-controls.tsx", import.meta.url), "utf8");
+  assert.equal(controlsSource.includes("hint:"), false);
+  assert.equal(controlsSource.includes("Tarefa selecionada"), false);
+  assert.equal(controlsSource.includes("Fecha as outras sess\u00f5es"), false);
+  const superElevation = readFileSync(new URL("./super-elevation-passkey.tsx", import.meta.url), "utf8");
+  assert.equal(superElevation.includes("Concede todas as permiss\u00f5es"), false);
 });
 
 test("ADMIN passkey management stays available for first enrollment only when enabled", async () => {

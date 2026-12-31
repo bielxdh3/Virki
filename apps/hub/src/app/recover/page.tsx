@@ -113,7 +113,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
 
         {!legacyRequestKey && !params?.requestId ? <>
           {params?.restart === "1" && (requestKey || browserToken)
-            ? <p role="status">A recuperação anterior foi preservada. Para iniciar outra solicitação, marque a confirmação de substituição abaixo.</p>
+            ? <p role="status">A recuperação anterior foi preservada.</p>
             : null}
           <RecoveryRequestForm action={expectedRole === "ADMIN" ? requestAdministrativeRecoveryAction : requestRecoveryAction}
             resumeAction={resumeProvenRecoveryAction}
@@ -156,7 +156,7 @@ export default async function RecoverPage({ searchParams }: { searchParams?: Pro
         {state?.status === "PENDING" && !state.emailVerified ? <>
           <RecoveryVerificationForm csrf={csrf.verify} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} />
         </> : null}
-        {state?.status === "PENDING" && state.emailVerified ? <p role="status">E-mail confirmado. Um administrador analisará a solicitação. Após a aprovação, você receberá um novo e-mail com um link para definir a senha; abra esse novo link, pois esta página não será atualizada.</p> : null}
+        {state?.status === "PENDING" && state.emailVerified ? <p role="status">E-mail confirmado. Um administrador analisará a solicitação.</p> : null}
         {state?.status === "APPROVED" ? <>
           <RecoveryCompletionForm csrf={csrf.complete} csrfFieldName={CSRF_FORM_FIELD_NAME} requestId={state.id} expectedRole={expectedRole} purpose={state.purpose} />
         </> : null}

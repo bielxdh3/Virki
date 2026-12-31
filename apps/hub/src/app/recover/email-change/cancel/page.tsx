@@ -12,7 +12,6 @@ export default async function CancelRecoveryEmailChangePage({ searchParams }: { 
     <section className="auth-panel" aria-labelledby="email-change-cancel-title">
       <h1 id="email-change-cancel-title">Cancelar troca de e-mail</h1>
       {params.complete === "1" ? <p role="status">Se o link ainda era válido, a solicitação foi processada.</p> : <>
-        <p>Se você não solicitou a troca, cancele durante o prazo de espera. Este link é de uso único.</p>
         {token ? <form action={cancelRecoveryEmailChangeAction} className="form-stack">
           <input type="hidden" name="csrfToken" value={csrf} />
           <input type="hidden" name="token" value={token} />

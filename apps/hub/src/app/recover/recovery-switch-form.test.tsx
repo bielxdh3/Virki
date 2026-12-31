@@ -39,7 +39,7 @@ test("invitation link confirmation uses activation language", () => {
       hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /Confirme a abertura deste convite para ativar sua conta/u);
-    assert.doesNotMatch(markup, /Outro link est\u00e1 aberto/u);
+    assert.doesNotMatch(markup, /Outro link est\u00e1 aberto|Nenhuma solicita\u00e7\u00e3o anterior foi substitu\u00edda/u);
     assert.match(markup, /Continuar ativa\u00e7\u00e3o/u);
   } finally {
     if (prior) Object.defineProperty(globalThis, "React", prior);
@@ -59,6 +59,7 @@ test("recovery link confirmation keeps recovery language", () => {
       hasOtherActiveRecovery={false}
     />);
     assert.match(markup, /Confirme a abertura deste link para continuar a recupera\u00e7\u00e3o/u);
+    assert.doesNotMatch(markup, /Nenhuma recupera\u00e7\u00e3o foi substitu\u00edda/u);
     assert.match(markup, />Continuar com este link<\/button>/u);
   } finally {
     if (prior) Object.defineProperty(globalThis, "React", prior);
