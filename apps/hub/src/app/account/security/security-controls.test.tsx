@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
@@ -97,6 +98,40 @@ test("restricted ADMIN security announces a rejected recovery email finalization
     if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
     else Reflect.deleteProperty(globalThis, "React");
   }
+});
+
+test("account security screens omit explanatory paragraphs removed by issue 235", () => {
+  const component = (controls as Record<string, unknown>).RecoveryEmailRebindControl as React.ComponentType<{ csrf: string }>;
+  assert.equal(typeof component, "function");
+  const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
+  const reactDescriptor = Object.getOwnPropertyDescriptor(globalThis, "React");
+  testGlobals.React = React;
+  try {
+    const html = renderToStaticMarkup(React.createElement(component, { csrf: "csrf-rebind" }));
+    assert.match(html, /20 minutos/u, "the rebind form keeps its deadline");
+    assert.match(html, /Ap\u00f3s confirmar, voc\u00ea ser\u00e1 desconectado/u, "the rebind form keeps its side effect");
+    assert.doesNotMatch(html, /O c\u00f3digo ser\u00e1 enviado ao novo endere\u00e7o/u);
+  } finally {
+    if (reactDescriptor) Object.defineProperty(globalThis, "React", reactDescriptor);
+    else Reflect.deleteProperty(globalThis, "React");
+  }
+  const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
+  for (const removed of [
+    "O painel permanece bloqueado at\u00e9 concluir uma dessas op\u00e7\u00f5es",
+    "O acesso ADMIN exige e-mail confirmado e TOTP ou chave de acesso",
+    "Seu e-mail e o fator ADMIN est\u00e3o prontos",
+    "Esta sess\u00e3o restrita n\u00e3o acessa o painel",
+    "Esta sess\u00e3o confirmou a senha e o e-mail",
+    "O endere\u00e7o ainda n\u00e3o foi confirmado",
+    "Desvincular o Google cancela tentativas pendentes"
+  ]) {
+    assert.equal(page.includes(removed), false, `account security page still renders: ${removed}`);
+  }
+  assert.match(page, /Encerra outras sess\u00f5es iniciadas com Google\. Exige MFA ou passkey recente/u);
+  const home = readFileSync(new URL("../../page.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(home, /aria-hidden="true">Indispon\u00edvel/u, "the unavailable state is readable by assistive technology");
+  const controlsSource = readFileSync(new URL("./security-controls.tsx", import.meta.url), "utf8");
+  assert.equal(controlsSource.includes("Guarde-os fora deste dispositivo"), false);
 });
 
 test("a rejected recovery email waiting-period update has a specific announced message", () => {

@@ -53,7 +53,7 @@ export function RecoveryEmailRebindControl({ csrf }: { csrf: string }) {
   const [verified, verifyAction, verifying] = useSensitiveFormAction(confirmRecoveryEmailRebindAction, initialRebind);
   return <section className="surface" aria-labelledby="recovery-email-rebind-title">
     <h2 id="recovery-email-rebind-title">Recuperar acesso ao e-mail da conta</h2>
-    <p>O código será enviado ao novo endereço. A opção expira 20 minutos após a recuperação.</p>
+    <p>A opção expira 20 minutos após a recuperação.</p>
     <form action={startAction} className="form-stack">
       <input type="hidden" name="csrfToken" value={csrf} />
       <label>Novo endereço de e-mail<input name="newEmail" type="email" autoComplete="email" maxLength={254} required /></label>
@@ -85,7 +85,7 @@ export function TotpControls({ csrf, active, pending }: { csrf: string; active: 
 }
 
 function RecoveryCodes({ codes }: { codes: string[] }) {
-  return <section className="surface form-success" aria-live="polite" data-sensitive-one-time-value="true"><h3>Códigos de recuperação — exibidos uma vez</h3><p>Guarde-os fora deste dispositivo. Os códigos anteriores foram invalidados.</p><ul>{codes.map((code) => <li key={code}><code>{code}</code></li>)}</ul></section>;
+  return <section className="surface form-success" aria-live="polite" data-sensitive-one-time-value="true"><h3>Códigos de recuperação — exibidos uma vez</h3><ul>{codes.map((code) => <li key={code}><code>{code}</code></li>)}</ul></section>;
 }
 
 export function SessionRevocationControl({ csrf, otherSessionCount, role }: { csrf: string; otherSessionCount: number; role: string }) {

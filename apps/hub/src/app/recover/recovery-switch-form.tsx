@@ -42,8 +42,8 @@ export function RecoverySwitchForm({ csrf, csrfFieldName, requestId, purpose, ha
       ? "Outro link está aberto nesta sessão. Continuar com este convite vai encerrar o progresso atual neste navegador."
       : "Outro link está aberto nesta sessão. Continuar com este link vai encerrar o progresso atual de recuperação neste navegador."
     : purpose === "INVITATION"
-      ? "Confirme a abertura deste convite para ativar sua conta. Nenhuma solicitação anterior foi substituída ao visualizar o link."
-      : "Confirme a abertura deste link para continuar a recuperação. Nenhuma recuperação foi substituída ao visualizar o link.";
+      ? "Confirme a abertura deste convite para ativar sua conta."
+      : "Confirme a abertura deste link para continuar a recuperação.";
   const error = purpose === "INVITATION"
     ? "Não foi possível usar este convite. Abra o convite mais recente enviado por e-mail ou solicite um novo."
     : "Não foi possível usar este link. Abra o link mais recente enviado por e-mail ou solicite novas instruções.";

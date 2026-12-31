@@ -37,7 +37,7 @@ export function PasskeyLogin({ returnTo, role = "USER" }: { returnTo: string; ro
   return <div className="passkey-login form-stack">
     <button className="button-primary" type="button" disabled={pending} onClick={login}>{pending ? "Verificando…" : "Entrar com chave de acesso"}</button>
     {accountSelection
-      ? <><p role="status">Seleção por conta. Use o e-mail e a senha acima.</p><a className="subtle-link" href="#login-email" onClick={(event) => { event.preventDefault(); setAccountSelection(false); setError(""); }}>Buscar chave automaticamente</a></>
+      ? <><a className="subtle-link" href="#login-email" onClick={(event) => { event.preventDefault(); setAccountSelection(false); setError(""); }}>Buscar chave automaticamente</a></>
       : <a className="subtle-link" href="#login-email" onClick={(event) => { event.preventDefault(); setAccountSelection(true); setError(""); document.getElementById("login-email")?.focus(); }}>Selecionar chave por conta</a>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
