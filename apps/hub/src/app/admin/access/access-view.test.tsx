@@ -53,7 +53,7 @@ test("access picker filters active USER accounts and legacy ADMIN grants stay cl
   }
 });
 
-test("access picker renders no helper paragraph when no active user or connection is available", async () => {
+test("access picker hides the grant section when no active user or connection is available", async () => {
   const testGlobals = globalThis as typeof globalThis & { React?: typeof React };
   const previousReact = testGlobals.React;
   testGlobals.React = React;
@@ -66,8 +66,9 @@ test("access picker renders no helper paragraph when no active user or connectio
   try {
     const page = await AccessView({ searchParams: Promise.resolve({}), csrf: "test-csrf-value" });
     const renderedText = collectText(page);
-    assert.match(renderedText, /Conceder acesso/u);
-    assert.doesNotMatch(renderedText, /Cadastre um usuário ativo|habilite uma conexão/u);
+    assert.match(renderedText, /Concess\u00f5es n\u00e3o revogadas \(0\)/u);
+    assert.doesNotMatch(renderedText, /Conceder acesso|Cadastre um usu\u00e1rio ativo|habilite uma conex\u00e3o/u,
+      "an unavailable picker leaves no empty card or helper paragraph");
   } finally {
     prisma.user.findMany = originalUserFindMany;
     prisma.projectConnection.findMany = originalConnectionFindMany;

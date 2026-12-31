@@ -15,14 +15,14 @@ export async function AccessView({ searchParams, csrf }: { searchParams: Promise
   return <main className="admin-main" id="admin-content" tabIndex={-1}>
     <header className="page-header"><h1>Acessos</h1></header>
     {params.error && <p className="form-error" role="alert">A ação não foi concluída. Confira a seleção e a elevação de segurança.</p>}
-    <section className="surface"><h2>Conceder acesso</h2>
-      {users.length === 0 || connections.length === 0 ? null : <form action={grantProjectAccessAction} className="form-stack">
+    {users.length === 0 || connections.length === 0 ? null : <section className="surface"><h2>Conceder acesso</h2>
+      <form action={grantProjectAccessAction} className="form-stack">
         <input type="hidden" name={CSRF_FORM_FIELD_NAME} value={csrf} />
         <label>Conta<select name="userId" required defaultValue=""><option value="" disabled>Escolha uma conta</option>{users.map((user) => <option key={user.id} value={user.id}>{user.displayName ? `${user.displayName} · ${user.email}` : user.email}</option>)}</select></label>
         <label>Projeto<select name="connectionId" required defaultValue=""><option value="" disabled>Escolha um projeto</option>{connections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name} · {connection.origin}</option>)}</select></label>
         <button className="button-primary" type="submit">Conceder acesso</button>
-      </form>}
-    </section>
+      </form>
+    </section>}
     <section className="surface"><h2>Concessões não revogadas ({grants.length}{grants.length === 200 ? "+" : ""})</h2>
       {grants.length > 0 ? <div className="row-list">{grants.map((grant) => <article className="list-row" key={grant.id}>
         <div className="row-main"><strong>{grant.user.displayName || grant.user.email} → {grant.connection.name}</strong><span>{grant.user.email}{grant.connection.enabled ? "" : " · conexão desabilitada"}</span>
