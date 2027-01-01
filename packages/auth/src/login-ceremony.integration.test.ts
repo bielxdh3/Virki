@@ -851,7 +851,7 @@ test("an emailed proof does not spend the recovery-code verification budget", in
   const recovered = await verifyLoginRecoveryCode(ceremony.ceremonyId, recoveryCode, ceremony.deviceToken, later);
   assert.ok(recovered.kind === "RECOVERED");
   assert.ok(recovered.session.token);
-  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: createRateLimitIdentifierHash(`login-verification-user:${user.id}`) } })).attempts, 3);
 
   const factor = await prisma.totpFactor.findUnique({ where: { userId: user.id }, select: { status: true } });
@@ -1000,7 +1000,7 @@ test("failed email proofs remain limited across ceremonies after successful proo
   const firstWrong = firstCode === "000000" ? "000001" : "000000";
   for (let attempt = 0; attempt < 4; attempt += 1) await assert.rejects(verifyLoginEmailCode(first.ceremonyId, firstWrong, first.deviceToken, base), SecurityMutationError);
   await verifyLoginEmailCode(first.ceremonyId, await latestLoginCode(user.email), first.deviceToken, base);
-  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
   const identifierHash = createRateLimitIdentifierHash(`login-verification-user:${user.id}`);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash } })).attempts, 4, "successful proof preserves four failures");
   const second = ceremonyOf(await startLoginCeremony(user.id, undefined, "pt-BR", new Date(base.getTime() + 1000)));
