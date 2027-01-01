@@ -5,7 +5,8 @@ import {
   createGoogleAuthorizationUrl,
   createGoogleOidcAttemptMaterial,
   encodeGoogleOidcAttemptCookie,
-  GOOGLE_OIDC_ATTEMPT_COOKIE_NAME,
+  getGoogleOidcAttemptCookieName,
+  getGoogleOidcAttemptCookieOptions,
   readGoogleOidcCredentials,
   readGoogleOidcMetadata
 } from "@virki/auth/google-oidc";
@@ -41,6 +42,8 @@ export async function POST(request: Request) {
   if (!credentials) return noStoreRedirect(new URL("/account/security?error=google-link", baseUrl));
   try {
     const material = createGoogleOidcAttemptMaterial();
+    const attemptCookieName = getGoogleOidcAttemptCookieName(material.state);
+    if (!attemptCookieName) throw new Error("Google OIDC attempt state is invalid.");
     const metadata = await readGoogleOidcMetadata();
     await createGoogleOidcAttempt({
       material,
@@ -53,13 +56,7 @@ export async function POST(request: Request) {
     const redirectUri = new URL("/api/login/google/callback", baseUrl).href;
     const authorization = createGoogleAuthorizationUrl(credentials, metadata, { ...material, redirectUri });
     const response = noStoreRedirect(authorization);
-    response.cookies.set(GOOGLE_OIDC_ATTEMPT_COOKIE_NAME, encodeGoogleOidcAttemptCookie(material), {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/api/login/google",
-      maxAge: 10 * 60
-    });
+    response.cookies.set(attemptCookieName, encodeGoogleOidcAttemptCookie(material), getGoogleOidcAttemptCookieOptions(10 * 60));
     return response;
   } catch {
     return noStoreRedirect(new URL("/account/security?error=google-link", baseUrl));

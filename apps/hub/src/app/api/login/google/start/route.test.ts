@@ -163,7 +163,7 @@ test("Google login starts in two tabs set separate cookies for their pending int
     assert.notEqual(states[0], states[1]);
     for (const response of responses) {
       const setCookie = response.headers.get("set-cookie") ?? "";
-      assert.match(setCookie, /; Path=\/api\/login\/google/u);
+      assert.match(setCookie, /; Path=\/(?:;|$)/u);
       assert.match(setCookie, /; HttpOnly/u);
       assert.match(setCookie, /; SameSite=lax/iu);
     }

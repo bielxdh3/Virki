@@ -4,6 +4,7 @@ import {
   createGoogleOidcAttemptMaterial,
   encodeGoogleOidcAttemptCookie,
   getGoogleOidcAttemptCookieName,
+  getGoogleOidcAttemptCookieOptions,
   readGoogleOidcCredentials,
   readGoogleOidcMetadata
 } from "@virki/auth/google-oidc";
@@ -49,13 +50,7 @@ export async function GET(request: Request) {
     const redirectUri = new URL("/api/login/google/callback", baseUrl).href;
     const authorization = createGoogleAuthorizationUrl(credentials, metadata, { ...material, redirectUri });
     const response = noStoreRedirect(authorization);
-    response.cookies.set(attemptCookieName, encodeGoogleOidcAttemptCookie(material), {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      path: "/api/login/google",
-      maxAge: 10 * 60
-    });
+    response.cookies.set(attemptCookieName, encodeGoogleOidcAttemptCookie(material), getGoogleOidcAttemptCookieOptions(10 * 60));
     return response;
   } catch {
     const projectFailure = createGoogleLoginFailureUrl(returnTo, baseUrl, process.env.VIRKI_OIDC_ADAPTER_KEY);
