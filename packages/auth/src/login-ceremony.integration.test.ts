@@ -534,8 +534,8 @@ test("login email ceremonies are capped per trusted client source", integrationO
   // Use a distinct, randomly generated documentation IPv6 address instead.
   const sourceId = randomUUID().replaceAll("-", "");
   const address = `2001:db8:${sourceId.slice(0, 4)}:${sourceId.slice(4, 8)}:${sourceId.slice(8, 12)}:${sourceId.slice(12, 16)}:${sourceId.slice(16, 20)}:${sourceId.slice(20, 24)}`;
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
-  const sourceHash = createRateLimitIdentifierHash(`login-email-ceremony-source:${address}`);
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const sourceHash = createRateLimitIdentifierHash(`login-email-ceremony-source:${rateLimitSource(address)}`);
   assert.equal(await prisma.loginRateLimit.count({ where: { identifierHash: sourceHash } }), 0,
     "the source-limiter oracle requires an unused test-only address");
   const base = new Date();
@@ -576,7 +576,7 @@ test("login email ceremonies are capped per trusted client source", integrationO
 test("an untrusted browser reuses its issued ceremony for 60 seconds and replaces it afterward", integrationOptions, async () => {
   const user = await createTestUser({ label: "login-untrusted-reuse" });
   const base = new Date();
-  const address = `2001:db8::${randomInt(1, 0xffff).toString(16)}`;
+  const address = `2001:db8:${randomInt(1, 0xffff).toString(16)}:${randomInt(1, 0xffff).toString(16)}::1`;
   const first = ceremonyOf(await startLoginCeremony(user.id, undefined, "pt-BR", base, false, undefined, address));
   assert.equal(first.newDevice, true);
   assert.equal(await countLoginMails(user.email), 1);
@@ -588,8 +588,8 @@ test("an untrusted browser reuses its issued ceremony for 60 seconds and replace
   assert.equal(await countTrustedRows(user.id, first.deviceToken), 0, "reusing an untrusted cookie does not establish device trust");
   assert.equal(await prisma.deviceChallenge.count({ where: { userId: user.id, status: "PENDING" } }), 1);
 
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
-  const sourceId = createRateLimitIdentifierHash(`login-email-ceremony-source:${address}`);
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const sourceId = createRateLimitIdentifierHash(`login-email-ceremony-source:${rateLimitSource(address)}`);
   const accountId = createRateLimitIdentifierHash(`login-email-ceremony-account:${user.id}`);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: sourceId } })).attempts, 1);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: accountId } })).attempts, 1);
@@ -851,7 +851,7 @@ test("an emailed proof does not spend the recovery-code verification budget", in
   const recovered = await verifyLoginRecoveryCode(ceremony.ceremonyId, recoveryCode, ceremony.deviceToken, later);
   assert.ok(recovered.kind === "RECOVERED");
   assert.ok(recovered.session.token);
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: createRateLimitIdentifierHash(`login-verification-user:${user.id}`) } })).attempts, 3);
 
   const factor = await prisma.totpFactor.findUnique({ where: { userId: user.id }, select: { status: true } });
@@ -1000,7 +1000,7 @@ test("failed email proofs remain limited across ceremonies after successful proo
   const firstWrong = firstCode === "000000" ? "000001" : "000000";
   for (let attempt = 0; attempt < 4; attempt += 1) await assert.rejects(verifyLoginEmailCode(first.ceremonyId, firstWrong, first.deviceToken, base), SecurityMutationError);
   await verifyLoginEmailCode(first.ceremonyId, await latestLoginCode(user.email), first.deviceToken, base);
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
   const identifierHash = createRateLimitIdentifierHash(`login-verification-user:${user.id}`);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash } })).attempts, 4, "successful proof preserves four failures");
   const second = ceremonyOf(await startLoginCeremony(user.id, undefined, "pt-BR", new Date(base.getTime() + 1000)));

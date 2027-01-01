@@ -83,7 +83,7 @@ async function createRecoveryCode(userId: string): Promise<string> {
 }
 
 function testSourceAddress() {
-  return `2001:db8::${randomInt(1, 0xffff).toString(16)}`;
+  return `2001:db8:${randomInt(1, 0xffff).toString(16)}:${randomInt(1, 0xffff).toString(16)}::1`;
 }
 
 test("trusted TOTP recovery email reopenings keep the per-device quota", integrationOptions, async () => {
