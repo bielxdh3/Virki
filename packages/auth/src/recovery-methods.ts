@@ -6,7 +6,7 @@ import {
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { enqueueEmailMessageForClient, getEmailEnqueueStatus, type EmailLocale } from "./email";
 import { isSingleMailboxAddress } from "./email-address";
-import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, lockRateLimitIdentifierInTransaction, writeAuditLogInTransaction } from "./index";
+import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, lockRateLimitIdentifierInTransaction, rateLimitSource, writeAuditLogInTransaction } from "./index";
 import {
   type AccountRecoveryRole, decryptTotpSecret, generateNumericCode, getApprovedAccountRecoveryExpiry,
   getRecoveryActionBaseUrl, hashEmailAddress, hashRecoveryCode, hashRecoveryRequestKey, hashSecurityCode,
@@ -240,7 +240,7 @@ async function createMultiMethodRecovery(
   const publicState: RecoveryBrowserState = { requestId, requestKey, browserToken };
   const sourceKey = clientAddress || "unknown";
   const attempts = await prisma.$transaction(async (tx) => {
-    const source = await consumeRateLimitAttemptInTransaction(tx, `recovery-source:${expectedRole}:${sourceKey}`, now, 30);
+    const source = await consumeRateLimitAttemptInTransaction(tx, `recovery-source:${expectedRole}:${rateLimitSource(sourceKey)}`, now, 30);
     const address = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-address:${expectedRole}:${normalizedEmail}`, now);
     return source.allowed && address.allowed;
   });

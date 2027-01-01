@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { rateLimitSource } from "@virki/auth/rate-limit-config";
+
 
 export const OIDC_RATE_LIMIT_RETRY_AFTER_SECONDS = 900;
 export const OIDC_AUTH_SOURCE_CEILING = 300;
@@ -12,9 +14,9 @@ export type PublicOidcRateLimitEndpoint = "userinfo" | "session-end" | "auth-act
 export function selectAuthRateLimits(clientAddress: string, authenticatedSessionId: string | null): RateLimitCheck[] {
   const bucket = authenticatedSessionId
     ? `oidc-auth-browser:${createHash("sha256").update(authenticatedSessionId).digest("hex")}`
-    : `oidc-source:${clientAddress}`;
+    : `oidc-source:${rateLimitSource(clientAddress)}`;
   return [
-    { identifier: `oidc-auth-source:${clientAddress}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
+    { identifier: `oidc-auth-source:${rateLimitSource(clientAddress)}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
     { identifier: bucket, maxAttempts: OIDC_AUTH_BUCKET_LIMIT }
   ];
 }
@@ -30,9 +32,9 @@ export function isInteractionPath(path: string): boolean {
 export function selectInteractionRateLimits(clientAddress: string, authenticatedSessionId: string | null): RateLimitCheck[] {
   const bucket = authenticatedSessionId
     ? `oidc-interaction-browser:${createHash("sha256").update(authenticatedSessionId).digest("hex")}`
-    : `oidc-interaction-anonymous:${clientAddress}`;
+    : `oidc-interaction-anonymous:${rateLimitSource(clientAddress)}`;
   return [
-    { identifier: `oidc-interaction-source:${clientAddress}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
+    { identifier: `oidc-interaction-source:${rateLimitSource(clientAddress)}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
     { identifier: bucket, maxAttempts: OIDC_AUTH_BUCKET_LIMIT }
   ];
 }
@@ -82,9 +84,9 @@ export function selectPublicOidcRateLimits(
     ? `oidc-public-userinfo-bearer:${createHash("sha256").update(bearer).digest("hex")}`
     : authenticatedSessionId
     ? `oidc-public-${endpoint}-browser:${createHash("sha256").update(authenticatedSessionId).digest("hex")}`
-    : `oidc-public-${endpoint}-anonymous:${clientAddress}`;
+    : `oidc-public-${endpoint}-anonymous:${rateLimitSource(clientAddress)}`;
   return [
-    { identifier: `oidc-public-source:${endpoint}:${clientAddress}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
+    { identifier: `oidc-public-source:${endpoint}:${rateLimitSource(clientAddress)}`, maxAttempts: OIDC_AUTH_SOURCE_CEILING },
     { identifier: bucket, maxAttempts: OIDC_AUTH_BUCKET_LIMIT }
   ];
 }
@@ -101,7 +103,7 @@ export function isNonCanonicalOidcEndpointPath(path: string): boolean {
 }
 
 export function selectRateLimitAudit(clientAddress: string): RateLimitCheck {
-  return { identifier: `oidc-rate-limit-audit:${clientAddress}`, maxAttempts: 1 };
+  return { identifier: `oidc-rate-limit-audit:${rateLimitSource(clientAddress)}`, maxAttempts: 1 };
 }
 
 export function parseBearerToken(authorization: string | undefined): string | null {
@@ -135,8 +137,8 @@ export const OIDC_TOKEN_SOURCE_CEILING = 2000;
 export function selectTokenRateLimits(clientAddress: string, registeredClientId: string | null): RateLimitCheck[] {
   const clientRef = createHash("sha256").update(registeredClientId ?? "invalid").digest("hex").slice(0, 32);
   return [
-    { identifier: `oidc-token-source:${clientAddress}`, maxAttempts: OIDC_TOKEN_SOURCE_CEILING },
-    { identifier: `oidc-token:${clientAddress}:${clientRef}`, maxAttempts: OIDC_TOKEN_LIMIT }
+    { identifier: `oidc-token-source:${rateLimitSource(clientAddress)}`, maxAttempts: OIDC_TOKEN_SOURCE_CEILING },
+    { identifier: `oidc-token:${rateLimitSource(clientAddress)}:${clientRef}`, maxAttempts: OIDC_TOKEN_LIMIT }
   ];
 }
 

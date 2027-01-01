@@ -20,7 +20,7 @@ test("no cookie shares the anonymous per-IP bucket and the ceiling is always pre
   const anonymous = selectAuthRateLimits("203.0.113.5", null);
   assert.equal(anonymous[1].identifier, "oidc-source:203.0.113.5");
   assert.equal(anonymous[0].identifier, "oidc-auth-source:203.0.113.5");
-  assert.equal(selectAuthRateLimits("2001:db8::1", "x")[0].identifier, "oidc-auth-source:2001:db8::1");
+  assert.equal(selectAuthRateLimits("2001:db8::1", "x")[0].identifier, "oidc-auth-source:2001:db8:0:0::/64");
 });
 
 test("bare authorization path uses only the existing source quota before request validation", () => {
@@ -196,4 +196,8 @@ test("rate-limit denial audit uses one fixed per-source window bucket", () => {
     identifier: "oidc-rate-limit-audit:203.0.113.9",
     maxAttempts: 1
   });
+});
+
+test("token source budgets are shared across one IPv6 /64", () => {
+  assert.deepEqual(selectTokenRateLimits("2001:db8:1:2::1", null), selectTokenRateLimits("2001:db8:1:2:aaaa::9", null));
 });

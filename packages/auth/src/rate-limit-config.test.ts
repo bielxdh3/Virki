@@ -7,7 +7,8 @@ import {
   createLoginRateLimitIdentifierHash,
   getLoginRateLimitRefundState,
   getLoginRateLimitConfigurationState,
-  isTrustedClientAddress
+  isTrustedClientAddress,
+  rateLimitSource
 } from "./rate-limit-config";
 
 const syntheticDatabaseUrl = "postgresql://example.invalid/synthetic-test";
@@ -141,4 +142,13 @@ test("trusted client addresses reject ambiguous forwarding values", () => {
   assert.equal(isTrustedClientAddress("203.0.113.10, 203.0.113.11"), false);
   assert.equal(isTrustedClientAddress(" 203.0.113.10"), false);
   assert.equal(isTrustedClientAddress("example.invalid"), false);
+});
+
+test("IPv6 sources share one budget per /64 so rotating addresses does not reset limits", () => {
+  const source = rateLimitSource("2001:db8:1:2::1");
+  assert.equal(rateLimitSource("2001:0DB8:0001:0002:ffff:ffff:ffff:ffff"), source);
+  assert.notEqual(rateLimitSource("2001:db8:1:3::1"), source);
+  assert.equal(rateLimitSource("198.51.100.9"), "198.51.100.9");
+  assert.equal(rateLimitSource("::ffff:198.51.100.9"), "198.51.100.9");
+  assert.equal(rateLimitSource("unknown"), "unknown");
 });

@@ -70,8 +70,25 @@ export function createLoginAttemptRateLimitIdentifierHash(
   env: NodeJS.ProcessEnv = process.env
 ): string {
   const normalizedEmail = email.trim().toLowerCase() || "unknown";
-  const sourceAddress = trustedClientAddress ?? "unscoped";
+  const sourceAddress = trustedClientAddress ? rateLimitSource(trustedClientAddress) : "unscoped";
   return createLoginRateLimitIdentifierHash(`login-attempt\0${normalizedEmail}\0${sourceAddress}`, env);
+}
+
+/**
+ * Key for per-source budgets. One IPv6 customer holds at least a /64, so counting
+ * single addresses would let it reset every limit by picking another one.
+ */
+export function rateLimitSource(address: string): string {
+  if (isIP(address) !== 6) return address;
+  const [head, tail] = new URL(`http://[${address.split("%")[0]}]`).hostname.slice(1, -1).split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = [...left, ...Array<string>(8 - left.length - right.length).fill("0"), ...right];
+  if (groups.slice(0, 5).every((group) => group === "0") && groups[5] === "ffff") {
+    const [high, low] = groups.slice(6).map((group) => Number.parseInt(group, 16));
+    return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
 }
 
 export function isTrustedClientAddress(value: string | undefined): value is string {

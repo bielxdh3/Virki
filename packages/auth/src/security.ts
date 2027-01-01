@@ -30,7 +30,7 @@ import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialI
 import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 import { lockCurrentUserSessionInTransaction, revokeOtherAccountSessionsInTransaction } from "./session-revocation";
-import { createLoginAccountRateLimitIdentifierHash, scopeLoginRateLimitEmail } from "./rate-limit-config";
+import { createLoginAccountRateLimitIdentifierHash, rateLimitSource, scopeLoginRateLimitEmail } from "./rate-limit-config";
 import { configuredSurfaceHostname } from "./surface-hostnames";
 import { GOOGLE_OIDC_ISSUER } from "./google-federation";
 import { DEVICE_COOKIE_NAME } from "./constants";
@@ -662,7 +662,7 @@ async function consumeLoginTotpCeremonyQuota(
   if (!account.allowed) return false;
   if (trustedClientAddress === undefined) return true;
   if (!isTrustedClientAddress(trustedClientAddress)) return false;
-  const source = await consumeRateLimitAttemptInTransaction(transaction, `login-totp-ceremony-source:${trustedClientAddress}`, now, LOGIN_TOTP_CEREMONY_SOURCE_LIMIT);
+  const source = await consumeRateLimitAttemptInTransaction(transaction, `login-totp-ceremony-source:${rateLimitSource(trustedClientAddress)}`, now, LOGIN_TOTP_CEREMONY_SOURCE_LIMIT);
   return source.allowed;
 }
 
@@ -677,7 +677,7 @@ async function consumeLoginEmailCeremonyQuota(transaction: Prisma.TransactionCli
     if (!device.allowed) return false;
   }
   if (!isTrustedClientAddress(trustedClientAddress)) return true;
-  const source = await consumeRateLimitAttemptInTransaction(transaction, `login-email-ceremony-source:${trustedClientAddress}`, now, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT);
+  const source = await consumeRateLimitAttemptInTransaction(transaction, `login-email-ceremony-source:${rateLimitSource(trustedClientAddress)}`, now, LOGIN_EMAIL_CEREMONY_SOURCE_LIMIT);
   return source.allowed;
 }
 
@@ -905,7 +905,7 @@ export async function verifyLoginBackupCode(
       const account = await consumeRateLimitAttemptInTransaction(transaction, `login-verification-user:${challenge.userId}`, checkedAt);
       const ceremony = await consumeRateLimitAttemptInTransaction(transaction, `login-verification:${challenge.id}`, checkedAt);
       const source = trustedClientAddress
-        ? await consumeRateLimitAttemptInTransaction(transaction, `login-backup-source:${trustedClientAddress}`, checkedAt, LOGIN_BACKUP_SOURCE_LIMIT)
+        ? await consumeRateLimitAttemptInTransaction(transaction, `login-backup-source:${rateLimitSource(trustedClientAddress)}`, checkedAt, LOGIN_BACKUP_SOURCE_LIMIT)
         : null;
       if (!account.allowed || !ceremony.allowed || (source && !source.allowed)) return null;
       const existing = await transaction.recoveryCode.findFirst({
@@ -1142,7 +1142,7 @@ async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, 
   if (process.env.NODE_ENV === "production" && !isTrustedClientAddress(trustedClientAddress)) return;
   if (trustedClientAddress) {
     if (!isTrustedClientAddress(trustedClientAddress)) return;
-    const sourceAttempt = await prisma.$transaction((transaction) => consumeRateLimitAttemptInTransaction(transaction, `recovery-source:${expectedRole}:${trustedClientAddress}`, now, 30));
+    const sourceAttempt = await prisma.$transaction((transaction) => consumeRateLimitAttemptInTransaction(transaction, `recovery-source:${expectedRole}:${rateLimitSource(trustedClientAddress)}`, now, 30));
     if (!sourceAttempt.allowed) return;
   }
   const normalizedEmail = email.trim().toLowerCase();

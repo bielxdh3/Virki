@@ -3,11 +3,11 @@ import { hash, verify } from "@node-rs/argon2";
 import { prisma, type Prisma } from "@virki/database";
 import { writeAuditLogInTransaction as writeAuditLogInTransactionInternal } from "./audit";
 import { SESSION_COOKIE_NAME, SESSION_TTL_SECONDS } from "./constants";
-import { createLoginAccountRateLimitIdentifierHash, createLoginAttemptRateLimitIdentifierHash, createLoginRateLimitIdentifierHash, createRateLimitIdentifierHash, getLoginRateLimitRefundState, isTrustedClientAddress, scopeLoginRateLimitEmail } from "./rate-limit-config";
+import { createLoginAccountRateLimitIdentifierHash, createLoginAttemptRateLimitIdentifierHash, createLoginRateLimitIdentifierHash, createRateLimitIdentifierHash, getLoginRateLimitRefundState, isTrustedClientAddress, rateLimitSource, scopeLoginRateLimitEmail } from "./rate-limit-config";
 
 export { SESSION_COOKIE_NAME, SESSION_TTL_SECONDS };
 export { revokeOtherAccountSessions, AccountSessionRevocationError } from "./session-revocation";
-export { isTrustedClientAddress } from "./rate-limit-config";
+export { isTrustedClientAddress, rateLimitSource } from "./rate-limit-config";
 export {
   createAuditRequestMetadata,
   formatAuditEmailReference,
@@ -384,7 +384,7 @@ export async function authenticateUserWithRateLimit(
     }
     if (trustedClientAddress) {
       if (!isTrustedClientAddress(trustedClientAddress)) return { user: null, failureMode: "limiter-unavailable" };
-      const loginSourceIdentifier = `login-source-failure:v3:${requiredRole ?? "unscoped"}:${trustedClientAddress}`;
+      const loginSourceIdentifier = `login-source-failure:v3:${requiredRole ?? "unscoped"}:${rateLimitSource(trustedClientAddress)}`;
       sourceIdentifier = loginSourceIdentifier;
       const sourceAttempt = await prisma.$transaction((transaction) =>
         consumeRateLimitAttemptInTransaction(
