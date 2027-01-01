@@ -20,11 +20,12 @@ function guardBranch(source: string, start: string, end: string): string {
 
 test("recovery approval checks Hub/Access before origin, CSRF, and session authorization", () => {
   const approval = guardBranch(recovery, "export async function approveRecoveryAction", "async function requireRecoveryAccess");
-  assertInOrder(approval, ["getSurface(requestHeaders)", "validateHubCloudflareAccess(requestHeaders, \"account-recovery-approve\")", "hasSameOrigin(requestHeaders)", "validateSessionCsrfTokenFor(", "recordSessionCsrfDenial(", "getCurrentSession()"]);
+  assertInOrder(approval, ["getSurface(requestHeaders)", "validateHubCloudflareAccess(requestHeaders, \"account-recovery-approve\")", "hasSameOrigin(requestHeaders)", "validateSessionCsrfTokenFor(", "recordSessionCsrfDenial(", "getCurrentSession()", "adminMfaReady(session.user.id, session.authenticationMethods)", "approveAccountRecovery("]);
   assert.match(approval, /surface !== "hub"[\s\S]*recordSecurityDenial\(requestHeaders, "account-recovery-approve", "role"\)[\s\S]*forbidden\(\)/u);
   assert.match(approval, /!hasSameOrigin\(requestHeaders\)[\s\S]*recordSecurityDenial\(requestHeaders, "account-recovery-approve", "csrf"\)[\s\S]*forbidden\(\)/u);
   assert.match(approval, /validateSessionCsrfTokenFor\([\s\S]*recordSessionCsrfDenial\(requestHeaders, "account-recovery-approve"[\s\S]*forbidden\(\)/u);
   assert.match(approval, /!session \|\| session\.user\.role !== "ADMIN"[\s\S]*recordSecurityDenial\(requestHeaders, "account-recovery-approve", "role", session\)[\s\S]*forbidden\(\)/u);
+  assert.match(approval, /!await adminMfaReady\(session\.user\.id, session\.authenticationMethods\) \|\| isAdminMfaEnrollmentSession\(session\.authenticationMethods\)[\s\S]*recordSecurityDenial\(requestHeaders, "account-recovery-approve", "mfa", session\)[\s\S]*forbidden\(\)/u);
   assert.match(approval, /redirect\("\/admin\/security\?status=recovery#admin-content"\)/u);
 });
 

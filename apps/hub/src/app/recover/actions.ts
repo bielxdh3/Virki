@@ -12,6 +12,8 @@ import { cookies, headers } from "next/headers";
 import { forbidden, redirect } from "next/navigation";
 import { recordSecurityDenial, recordSessionCsrfDenial } from "../../lib/audit-denial";
 import { getCurrentSession } from "../../lib/auth";
+import { adminMfaReady } from "../../lib/admin-mfa-state";
+import { isAdminMfaEnrollmentSession } from "../../lib/admin-policy";
 import { expectedPasskeyRP } from "@virki/auth/passkeys";
 import {
   canRetainMultiMethodRecoveryBrowser, finishRecoveryPasskeyAssertion, generateRecoveryPublicRequestId, restoreProvenMultiMethodRecoveryBrowser,
@@ -475,6 +477,7 @@ export async function approveRecoveryAction(formData: FormData) {
   if (!validateSessionCsrfTokenFor(sessionToken, read(formData, CSRF_FORM_FIELD_NAME), "admin-security")) { await recordSessionCsrfDenial(requestHeaders, "account-recovery-approve", sessionToken); forbidden(); }
   const session = await getCurrentSession();
   if (!session || session.user.role !== "ADMIN") { await recordSecurityDenial(requestHeaders, "account-recovery-approve", "role", session); forbidden(); }
+  if (!await adminMfaReady(session.user.id, session.authenticationMethods) || isAdminMfaEnrollmentSession(session.authenticationMethods)) { await recordSecurityDenial(requestHeaders, "account-recovery-approve", "mfa", session); forbidden(); }
   try {
     await requireSecurityElevation(session.user.id, session.id, "ACCOUNT_STATE_CHANGE");
     await approveAccountRecovery(session.user, session.id, read(formData, "requestId"));
