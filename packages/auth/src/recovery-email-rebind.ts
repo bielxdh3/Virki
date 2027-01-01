@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Prisma, prisma } from "@virki/database";
-import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, writeAuditLogInTransaction } from "./index";
+import { consumeRateLimitAttemptInTransaction, hashAuditIdentifier, isTrustedClientAddress, rateLimitSource, writeAuditLogInTransaction } from "./index";
 import { isSingleMailboxAddress } from "./email-address";
 import { enqueueEmailMessageForClient, getEmailEnqueueStatus } from "./email";
 import {
@@ -122,7 +122,7 @@ export async function cancelRecoveryEmailChange(token: string, sourceAddress?: s
   if (!/^[A-Za-z0-9_-]{43}$/u.test(token) || (sourceAddress && !isTrustedClientAddress(sourceAddress)) || (process.env.NODE_ENV === "production" && !isTrustedClientAddress(sourceAddress))) throw ERROR;
   const tokenHash = hashRecoveryEmailChangeToken(token);
   const allowed = await prisma.$transaction(async tx => {
-    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-cancel-source:${sourceAddress ?? "unknown"}`, new Date(), 20);
+    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-cancel-source:${rateLimitSource(sourceAddress ?? "unknown")}`, new Date(), 20);
     const capability = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-cancel-token:${tokenHash}`, new Date(), 6);
     return address.allowed && capability.allowed;
   });
@@ -160,7 +160,7 @@ export async function finalizeRecoveryEmailChangeByToken(token: string, sourceAd
       (process.env.NODE_ENV === "production" && !isTrustedClientAddress(sourceAddress))) throw ERROR;
   const tokenHash = hashRecoveryEmailCompletionToken(token);
   const allowed = await prisma.$transaction(async tx => {
-    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-complete-source:${sourceAddress ?? "unknown"}`, new Date(), 20);
+    const address = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-complete-source:${rateLimitSource(sourceAddress ?? "unknown")}`, new Date(), 20);
     const capability = await consumeRateLimitAttemptInTransaction(tx, `recovery-email-complete-token:${tokenHash}`, new Date(), 6);
     return address.allowed && capability.allowed;
   });
