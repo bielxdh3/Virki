@@ -150,7 +150,7 @@ const RECOVERY_ACCOUNT_CEILING = 20;
 
 // A budget keyed only on the account lets anyone who knows the address spend it
 // and lock the owner out, so each source is stopped before it reaches the ceiling.
-async function consumeRecoveryBudget(
+export async function consumeRecoveryBudget(
   tx: Prisma.TransactionClient, account: string, clientAddress: string | undefined, now: Date | RecoveryClock
 ): Promise<boolean> {
   const source = await consumeRateLimitAttemptInTransaction(tx, `${account}:${rateLimitSource(clientAddress || "unknown")}`, now);

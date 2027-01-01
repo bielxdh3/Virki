@@ -685,3 +685,14 @@ test("real PostgreSQL: wrong codes from one anonymous source cannot reject the o
   await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, await sentCode(), "USER", undefined, ownerSource);
   await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(secret), "USER", undefined, ownerSource);
 });
+
+test("real PostgreSQL: the retired request path cannot spend the owner's recovery start budget", integrationOptions, async () => {
+  const owner = await createTestUser({ label: "recovery-legacy-lockout", totpSecret: createTotpSecret() });
+  const selected = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const now = new Date();
+  const attacker = isolatedSource();
+  for (let i = 0; i < 12; i += 1) await requestAccountRecovery(owner.email, "pt-BR", now, attacker);
+
+  const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", now, isolatedSource());
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: request.requestId, userId: owner.id } }), 1);
+});

@@ -27,7 +27,7 @@ import {
 } from "./index";
 import { prisma, Prisma, type PrismaClient } from "@virki/database";
 import { assertSecurityElevationCurrentAfterWrite, lockAdministrativeCredentialInTransaction, requireSecurityElevationInTransaction } from "./elevation-authorization";
-import { isRecoveryCapabilityAuthorized, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
+import { isRecoveryCapabilityAuthorized, consumeRecoveryBudget, needsRecoveryNewMailbox, recoveryReviewReady, requireLiveRecoveryProofsInTransaction } from "./recovery-methods";
 import { createPendingRecoveryEmailChangeInTransaction } from "./recovery-email-rebind";
 import { lockCurrentUserSessionInTransaction, revokeOtherAccountSessionsInTransaction } from "./session-revocation";
 import { createLoginAccountRateLimitIdentifierHash, rateLimitSource, scopeLoginRateLimitEmail } from "./rate-limit-config";
@@ -1148,9 +1148,9 @@ async function requestAccountRecoveryForRole(expectedRole: AccountRecoveryRole, 
   const normalizedEmail = email.trim().toLowerCase();
   if (normalizedEmail.length > 320 || !/^\S+@\S+$/.test(normalizedEmail)) return;
   const addressAttempt = await prisma.$transaction((transaction) =>
-    consumeRateLimitAttemptInTransaction(transaction, `account-recovery-address:${expectedRole}:${normalizedEmail}`, now)
+    consumeRecoveryBudget(transaction, `account-recovery-address:${expectedRole}:${normalizedEmail}`, trustedClientAddress, now)
   );
-  if (!addressAttempt.allowed) return;
+  if (!addressAttempt) return;
   // Empty-proof email recovery is retired. Keep the generic response floor and
   // address/source throttles so callers cannot distinguish account existence.
   // Invitations remain separate, explicitly created and purpose-bound flows.
