@@ -335,3 +335,15 @@ test("Google OIDC browser state is random, bounded, and round-trips through its 
   forgedPayload.state = "forged";
   assert.equal(parse(Buffer.from(JSON.stringify(forgedPayload), "utf8").toString("base64url")), null);
 });
+
+test("the Google attempt cookie uses the host-only name and attributes in production", () => {
+  const state = "s".repeat(43);
+  const name = `virki_google_oidc_attempt_${createHash("sha256").update(state, "ascii").digest("hex")}`;
+  assert.equal(googleOidc?.getGoogleOidcAttemptCookieName(state, { NODE_ENV: "production" }), `__Host-${name}`);
+  assert.equal(googleOidc?.getGoogleOidcAttemptCookieName(state, { NODE_ENV: "development" }), name);
+  assert.equal(googleOidc?.getGoogleOidcAttemptCookieName("short", { NODE_ENV: "production" }), null);
+  // Browsers only accept the __Host- prefix on a Secure cookie with Path=/ and no Domain.
+  assert.deepEqual(googleOidc?.getGoogleOidcAttemptCookieOptions(600, { NODE_ENV: "production" }), {
+    httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 600
+  });
+});

@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { after, test } from "node:test";
 import { prisma } from "@virki/database";
-import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie, GOOGLE_OIDC_ATTEMPT_COOKIE_NAME } from "@virki/auth/google-oidc";
+import { createGoogleOidcAttemptMaterial, encodeGoogleOidcAttemptCookie } from "@virki/auth/google-oidc";
 import { createGoogleOidcInteractionContextMarker } from "@virki/auth/google-federation";
 import { SESSION_COOKIE_NAME } from "@virki/auth";
 import { DEVICE_COOKIE_NAME, hashDeviceToken } from "@virki/auth/security";
 import { GET } from "./route";
 
 const googleKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const attemptCookieName = (state: string) => `virki_google_oidc_attempt_${createHash("sha256").update(state, "ascii").digest("hex")}`;
 
 after(async () => {
   await prisma.$disconnect();
@@ -67,7 +68,7 @@ test("Google provider cancellation consumes state and a replay cannot restart it
       VIRKI_PORTAL_HOSTNAME: "portal.example.test",
       VIRKI_HUB_HOSTNAME: "hub.example.test"
     });
-    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
+    const cookie = `${attemptCookieName(material.state)}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
     const callback = new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
       headers: { host: "portal.example.test", cookie }
     });
@@ -92,6 +93,58 @@ test("Google provider cancellation consumes state and a replay cannot restart it
     for (const key of keys) {
       if (before[key] === undefined) delete process.env[key];
       else Reflect.set(process.env, key, before[key]);
+    }
+  }
+});
+
+test("production callback only reads the host-only attempt cookie", { timeout: 20_000 }, async () => {
+  const env = {
+    NODE_ENV: "production",
+    VIRKI_PORTAL_URL: "https://portal.example.test",
+    VIRKI_PORTAL_HOSTNAME: "portal.example.test",
+    VIRKI_HUB_HOSTNAME: "hub.example.test"
+  };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const originalTransaction = prisma.$transaction;
+  const originalAuditCreate = prisma.auditLog.create;
+  const material = createGoogleOidcAttemptMaterial();
+  let consumed = 0;
+  prisma.$transaction = (async (operation: (transaction: unknown) => Promise<unknown>) => operation({
+    googleOidcAttempt: {
+      findUnique: async () => ({
+        id: "google-host-only-attempt",
+        stateHash: hashAttempt("state", material.state),
+        nonceHash: hashAttempt("nonce", material.nonce),
+        codeVerifierHash: hashAttempt("code-verifier", material.codeVerifier),
+        intent: "LOGIN", userId: null, sessionId: null, returnTo: "/", reauth: false,
+        expiresAt: new Date(Date.now() + 60_000), consumedAt: null, createdAt: new Date()
+      }),
+      updateMany: async () => { consumed += 1; return { count: 1 }; }
+    }
+  })) as unknown as typeof originalTransaction;
+  prisma.auditLog.create = (async () => ({})) as unknown as typeof originalAuditCreate;
+  const callback = (cookieName: string) => GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
+    headers: { host: "portal.example.test", cookie: `${cookieName}=${encodeGoogleOidcAttemptCookie(material)}` }
+  }));
+  try {
+    Object.assign(process.env, env);
+    for (const name of ["virki_google_oidc_attempt", attemptCookieName(material.state)]) {
+      const response = await callback(name);
+      assert.equal(new URL(response.headers.get("location")!).searchParams.get("error"), "google-login");
+      assert.equal(consumed, 0, `${name} is not the production cookie name`);
+    }
+    const own = await callback(`__Host-${attemptCookieName(material.state)}`);
+    assert.equal(consumed, 1, "the host-only cookie still identifies the browser that started the login");
+    const cleared = own.headers.get("set-cookie") ?? "";
+    assert.ok(cleared.startsWith(`__Host-${attemptCookieName(material.state)}=;`));
+    assert.match(cleared, /; Path=\/(?:;|$)/u);
+    assert.match(cleared, /; Secure/u);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    prisma.auditLog.create = originalAuditCreate;
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else Reflect.set(process.env, key, value);
     }
   }
 });
@@ -144,7 +197,7 @@ test("Google callback failure returns a project interaction with an OIDC error m
       VIRKI_OIDC_ADAPTER_KEY: adapterKey
     });
     const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&error=access_denied`, {
-      headers: { host: "portal.example.test", cookie: `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}` }
+      headers: { host: "portal.example.test", cookie: `${attemptCookieName(material.state)}=${encodeGoogleOidcAttemptCookie(material)}` }
     }));
     assert.equal(response.status, 303);
     const destination = new URL(response.headers.get("location")!);
@@ -230,7 +283,7 @@ test("Google callback from an older attempt preserves the current attempt cookie
       VIRKI_PORTAL_HOSTNAME: "portal.example.test",
       VIRKI_HUB_HOSTNAME: "hub.example.test"
     });
-    const cookie = `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
+    const cookie = `${attemptCookieName(material.state)}=${encodeGoogleOidcAttemptCookie(material)}; virki_session=known-active-session`;
     const staleCallback = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${staleMaterial.state}&error=access_denied`, {
       headers: { host: "portal.example.test", cookie }
     }));
@@ -273,7 +326,6 @@ test("overlapping Google callbacks from two tabs preserve each interaction and r
     "/interaction/project-a-12345678?virki_auth_request=project-a",
     "/interaction/project-b-87654321?virki_auth_request=project-b"
   ];
-  const attemptCookieName = (state: string) => `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}_${createHash("sha256").update(state, "ascii").digest("hex")}`;
   const now = new Date();
   const attempts = new Map(materials.map((material, index) => {
     const attempt = {
@@ -557,7 +609,7 @@ for (const scenario of [
         VIRKI_GOOGLE_OIDC_CLIENT_ID: clientId,
         VIRKI_GOOGLE_OIDC_CLIENT_SECRET: "test-only-secret"
       });
-      const cookie = [`${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}=${encodeGoogleOidcAttemptCookie(material)}`,
+      const cookie = [`${attemptCookieName(material.state)}=${encodeGoogleOidcAttemptCookie(material)}`,
         ...(scenario.cookieSession ? [`${SESSION_COOKIE_NAME}=session-token`] : [])].join("; ");
       const response = await GET(new Request(`https://portal.example.test/api/login/google/callback?state=${material.state}&code=link-code`, {
         headers: { host: "portal.example.test", cookie }

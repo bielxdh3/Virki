@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { SESSION_COOKIE_NAME } from "@virki/auth";
 import { CSRF_FORM_FIELD_NAME } from "@virki/auth/csrf";
@@ -34,7 +35,9 @@ test("Google account linking rejects a same-origin request without a session-bou
   }
 });
 
-test("Google link start route does not redirect a session that expired while waiting for its lock", async (context) => {
+for (const expiresWhileWaiting of [true, false]) test(expiresWhileWaiting
+  ? "Google link start route does not redirect a session that expired while waiting for its lock"
+  : "Google link start route binds the attempt cookie to its own state", async (context) => {
   const requestAt = new Date("2026-11-17T12:00:00.000Z");
   const expiresAt = new Date(requestAt.getTime() + 1_000);
   const env = {
@@ -84,7 +87,7 @@ test("Google link start route does not redirect a session that expired while wai
     $queryRaw: async (strings: TemplateStringsArray) => {
       if (strings.join("").includes('FROM "Session"')) {
         sessionLocks += 1;
-        context.mock.timers.setTime(expiresAt.getTime() + 1_000);
+        if (expiresWhileWaiting) context.mock.timers.setTime(expiresAt.getTime() + 1_000);
       }
       return [{ id: "locked" }];
     },
@@ -104,6 +107,13 @@ test("Google link start route does not redirect a session that expired while wai
   }));
 
   assert.equal(sessionLocks, 1, "the request must reach the session lock");
+  if (!expiresWhileWaiting) {
+    const state = new URL(response.headers.get("location")!).searchParams.get("state") ?? "";
+    const name = `virki_google_oidc_attempt_${createHash("sha256").update(state, "ascii").digest("hex")}`;
+    assert.ok(response.headers.get("set-cookie")?.startsWith(`${name}=`), "the callback only looks for the cookie named after its state");
+    assert.equal(attempts, 1);
+    return;
+  }
   assert.equal(new URL(response.headers.get("location")!).searchParams.get("error"), "google-link");
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(attempts, 0);

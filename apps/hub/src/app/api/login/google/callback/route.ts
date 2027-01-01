@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import {
   exchangeGoogleAuthorizationCode,
   getGoogleOidcAttemptCookieName,
-  GOOGLE_OIDC_ATTEMPT_COOKIE_NAME,
+  getGoogleOidcAttemptCookieOptions,
   parseGoogleOidcAttemptCookie,
   readGoogleOidcCredentials,
   readGoogleOidcMetadata,
@@ -38,14 +38,10 @@ export async function GET(request: Request) {
 
   const callbackUrl = new URL(request.url);
   const stateValues = callbackUrl.searchParams.getAll("state");
-  const stateCookieName = stateValues.length === 1 && stateValues[0]
+  const attemptCookieName = stateValues.length === 1 && stateValues[0]
     ? getGoogleOidcAttemptCookieName(stateValues[0])
     : null;
-  const stateCookie = stateCookieName ? readCookie(request.headers.get("cookie"), stateCookieName) : undefined;
-  // Keep existing login attempts and identity-link callbacks on the shared cookie name working.
-  const legacyCookie = readCookie(request.headers.get("cookie"), GOOGLE_OIDC_ATTEMPT_COOKIE_NAME);
-  const attemptCookieName = stateCookie !== undefined && stateCookieName ? stateCookieName : GOOGLE_OIDC_ATTEMPT_COOKIE_NAME;
-  const attemptCookie = stateCookie ?? legacyCookie;
+  const attemptCookie = attemptCookieName ? readCookie(request.headers.get("cookie"), attemptCookieName) : undefined;
   const material = parseGoogleOidcAttemptCookie(attemptCookie);
   const stateMatchesCookie = material !== null && stateValues.length === 1 && stateValues[0] === material.state;
   let attempt: Awaited<ReturnType<typeof consumeGoogleOidcAttempt>> | null = null;
@@ -71,7 +67,7 @@ export async function GET(request: Request) {
     const identity = await verifyGoogleIdToken(idToken, credentials.clientId, material.nonce, metadata);
 
     if (attempt.intent === "LINK") {
-      // The attempt cookie alone can be planted by a sibling subdomain; the __Host- session cookie cannot.
+      // The attempt only proves which browser started the link; the account must still be signed in there.
       const sessionToken = readCookie(request.headers.get("cookie"), SESSION_COOKIE_NAME);
       const session = sessionToken ? await getSessionByToken(sessionToken) : null;
       if (!session || session.id !== attempt.sessionId) throw new Error("link-session-mismatch");
@@ -202,14 +198,8 @@ function noStoreRedirect(url: URL): NextResponse {
   return response;
 }
 
-function clearAttemptCookie(response: NextResponse, name: string): NextResponse {
-  response.cookies.set(name, "", {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/api/login/google",
-    maxAge: 0
-  });
+function clearAttemptCookie(response: NextResponse, name: string | null): NextResponse {
+  if (name) response.cookies.set(name, "", getGoogleOidcAttemptCookieOptions(0));
   return response;
 }
 

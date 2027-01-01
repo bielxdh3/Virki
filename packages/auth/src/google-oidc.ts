@@ -40,12 +40,16 @@ export type GoogleOidcAttemptMaterial = {
 };
 
 const GOOGLE_DISCOVERY_URL = new URL("https://accounts.google.com/.well-known/openid-configuration");
-export const GOOGLE_OIDC_ATTEMPT_COOKIE_NAME = "virki_google_oidc_attempt";
-
-export function getGoogleOidcAttemptCookieName(state: string): string | null {
+// The attempt cookie ties a Google callback to the browser that started it. In production the
+// __Host- prefix (Secure, Path=/, no Domain) keeps it bound to this exact host.
+export function getGoogleOidcAttemptCookieName(state: string, env: { NODE_ENV?: string } = process.env): string | null {
   if (!isOpaqueVerifier(state)) return null;
   const stateHash = createHash("sha256").update(state, "ascii").digest("hex");
-  return `${GOOGLE_OIDC_ATTEMPT_COOKIE_NAME}_${stateHash}`;
+  return `${env.NODE_ENV === "production" ? "__Host-" : ""}virki_google_oidc_attempt_${stateHash}`;
+}
+
+export function getGoogleOidcAttemptCookieOptions(maxAge: number, env: { NODE_ENV?: string } = process.env) {
+  return { httpOnly: true, sameSite: "lax" as const, secure: env.NODE_ENV === "production", path: "/", maxAge };
 }
 
 const MAX_OIDC_BODY_BYTES = 64 * 1024;
