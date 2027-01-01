@@ -1,5 +1,5 @@
 import { CSRF_FORM_FIELD_NAME, validateCsrfToken } from "@virki/auth/csrf";
-import { isTrustedClientAddress } from "@virki/auth";
+import { isTrustedClientAddress, rateLimitSource } from "@virki/auth";
 import { getSurface, hasSameOrigin } from "../../lib/surface";
 
 export const RECOVERY_OPEN_SOURCE_LIMIT = 30;
@@ -10,7 +10,7 @@ export function selectRecoveryOpenSourceRateLimit(
   const address = requestHeaders.get("cf-connecting-ip") ?? undefined;
   if (!isTrustedClientAddress(address)) return null;
   return {
-    identifier: `recovery-open-source:USER:${address}`,
+    identifier: `recovery-open-source:USER:${rateLimitSource(address)}`,
     maxAttempts: RECOVERY_OPEN_SOURCE_LIMIT
   };
 }

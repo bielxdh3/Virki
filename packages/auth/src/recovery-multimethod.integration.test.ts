@@ -350,7 +350,7 @@ test("real PostgreSQL: TOTP recovery quota persists per account across requests 
   const windowStartedAt = new Date();
   await prisma.loginRateLimit.create({ data: {
     identifierHash: ownerLimitHash,
-    attempts: 4,
+    attempts: 19,
     windowStartedAt,
     blockedUntil: null,
     expiresAt: new Date(windowStartedAt.getTime() + 24 * 60 * 60 * 1000)
@@ -360,7 +360,7 @@ test("real PostgreSQL: TOTP recovery quota persists per account across requests 
   await assert.rejects(verifyMultiMethodRecoveryTotp(first.requestId, first.requestKey, first.browserToken, wrongTotp, "USER"));
   await assert.rejects(verifyMultiMethodRecoveryTotp(sibling.requestId, sibling.requestKey, sibling.browserToken, totpAt(secret), "USER"),
     "a different request must share the exhausted account TOTP quota");
-  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: ownerLimitHash } })).attempts, 5);
+  assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: ownerLimitHash } })).attempts, 20);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: firstRequestLimitHash } })).attempts, 1);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: siblingRequestLimitHash } })).attempts, 1);
   assert.equal(await prisma.loginRateLimit.findUnique({ where: { identifierHash: otherLimitHash } }), null);
@@ -652,3 +652,47 @@ for (const role of ["USER", "ADMIN"] as const) {
     );
   });
 }
+
+test("real PostgreSQL: one anonymous source cannot block the owner from starting recovery", integrationOptions, async () => {
+  const owner = await createTestUser({ label: "recovery-start-lockout", totpSecret: createTotpSecret() });
+  const selected = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const now = new Date();
+  const attacker = isolatedSource();
+  for (let i = 0; i < 12; i += 1) await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", now, attacker);
+
+  const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", new Date(now.getTime() + 61_000), isolatedSource());
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: request.requestId, userId: owner.id } }), 1);
+});
+
+test("real PostgreSQL: wrong codes from one anonymous source cannot reject the owner's correct codes", integrationOptions, async () => {
+  const secret = createTotpSecret();
+  const owner = await createTestUser({ label: "recovery-verify-lockout", totpSecret: secret });
+  const selected = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const now = new Date();
+  const attacker = isolatedSource();
+  const ownerSource = isolatedSource();
+  const own = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", now, attacker);
+  const sentCode = async () => (await queuedEmails(owner.email)).filter(message => message.kind === "ACCOUNT_RECOVERY").at(-1)!.code!;
+  const attackerCode = await sentCode();
+  const wrongEmail = attackerCode === "000000" ? "999999" : "000000";
+  const wrongTotp = totpAt(secret) === "000000" ? "999999" : "000000";
+  for (let i = 0; i < 12; i += 1) {
+    await assert.rejects(verifyMultiMethodRecoveryEmail(own.requestId, own.requestKey, own.browserToken, wrongEmail, "USER", undefined, attacker));
+    await assert.rejects(verifyMultiMethodRecoveryTotp(own.requestId, own.requestKey, own.browserToken, wrongTotp, "USER", undefined, attacker));
+  }
+
+  const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", new Date(now.getTime() + 61_000), ownerSource);
+  await verifyMultiMethodRecoveryEmail(request.requestId, request.requestKey, request.browserToken, await sentCode(), "USER", undefined, ownerSource);
+  await verifyMultiMethodRecoveryTotp(request.requestId, request.requestKey, request.browserToken, totpAt(secret), "USER", undefined, ownerSource);
+});
+
+test("real PostgreSQL: the retired request path cannot spend the owner's recovery start budget", integrationOptions, async () => {
+  const owner = await createTestUser({ label: "recovery-legacy-lockout", totpSecret: createTotpSecret() });
+  const selected = { proofs: ["EMAIL" as const, "TOTP" as const], adminReview: false };
+  const now = new Date();
+  const attacker = isolatedSource();
+  for (let i = 0; i < 12; i += 1) await requestAccountRecovery(owner.email, "pt-BR", now, attacker);
+
+  const request = await startMultiMethodRecovery(owner.email, "USER", selected, "pt-BR", now, isolatedSource());
+  assert.equal(await prisma.accountRecoveryRequest.count({ where: { id: request.requestId, userId: owner.id } }), 1);
+});

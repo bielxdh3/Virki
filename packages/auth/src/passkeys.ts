@@ -14,6 +14,7 @@ import {
   getSessionExpiresAt,
   hashSessionToken,
   isTrustedClientAddress,
+  rateLimitSource,
   normalizeEmail,
   verifyPassword
 } from "./index";
@@ -325,7 +326,7 @@ export async function startPasskeyAuthentication(token: string, source: string, 
   requireAdminPasskeyFlag(role);
   requireBrowserToken(token);
   if (source ? !isTrustedClientAddress(source) : process.env.NODE_ENV === "production") throw FAILURE;
-  const limiter = await prisma.$transaction(tx => consumeRateLimitAttemptInTransaction(tx, `passkey-start:v1:${source}`, new Date(), 30));
+  const limiter = await prisma.$transaction(tx => consumeRateLimitAttemptInTransaction(tx, `passkey-start:v1:${rateLimitSource(source)}`, new Date(), 30));
   if (!limiter.allowed) throw FAILURE;
   let userId: string | undefined;
   let proofHash: string | undefined;

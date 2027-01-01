@@ -381,3 +381,32 @@ test("account backoff is shared across origins, progresses, and eventually admit
     testPrisma.user = originalUserDelegate as unknown as typeof testPrisma.user;
   }
 });
+
+test("a blocked IPv6 source stays blocked when it moves to another address in its /64", async () => {
+  const now = new Date("2026-10-03T05:00:00.000Z");
+  const sourceHash = createRateLimitIdentifierHash("login-source-failure:v3:unscoped:2001:db8:1:2::/64");
+  const blocked = {
+    identifierHash: sourceHash,
+    attempts: 30,
+    windowStartedAt: now,
+    blockedUntil: new Date(now.getTime() + 60_000),
+    expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000)
+  };
+  const transaction = {
+    $queryRaw: async () => [],
+    loginRateLimit: {
+      findUnique: async ({ where }: { where: { identifierHash: string } }) => where.identifierHash === sourceHash ? blocked : null,
+      create: async () => {},
+      update: async () => {}
+    }
+  } as unknown as Prisma.TransactionClient;
+  const testPrisma = prisma as unknown as { $transaction: (callback: (client: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown> };
+  const originalTransaction = prisma.$transaction;
+  testPrisma.$transaction = (callback) => callback(transaction);
+  try {
+    const result = await authenticateUserWithRateLimit("member@example.invalid", "wrong", () => now, "2001:db8:1:2:ffff::1");
+    assert.equal(result.failureMode, "rate-limited");
+  } finally {
+    prisma.$transaction = originalTransaction;
+  }
+});

@@ -3,7 +3,7 @@ import { prisma, type Prisma } from "@virki/database";
 import { consumeRateLimitAttemptInTransaction } from "./index";
 import { hashAuditEmail, writeAuditLogInTransaction } from "./audit";
 import { hashOidcIdentifier } from "./oidc-secrets";
-import { isTrustedClientAddress } from "./rate-limit-config";
+import { isTrustedClientAddress, rateLimitSource } from "./rate-limit-config";
 import { isSingleMailboxAddress } from "./email-address";
 import type { GoogleOidcAttemptMaterial } from "./google-oidc";
 
@@ -642,7 +642,7 @@ async function reserveGoogleOidcStartRateLimit(
     if (process.env.NODE_ENV === "production") throw new GoogleFederationError();
     return;
   }
-  const reservation = await consumeRateLimitAttemptInTransaction(transaction, `google-oidc-start:${address}`, now, 20);
+  const reservation = await consumeRateLimitAttemptInTransaction(transaction, `google-oidc-start:${rateLimitSource(address)}`, now, 20);
   if (!reservation.allowed) throw new GoogleFederationError();
 }
 
@@ -682,7 +682,7 @@ async function reserveGoogleSelfRegistrationRateLimit(
   const reservation = await prisma.$transaction((transaction) =>
     consumeRateLimitAttemptInTransaction(
       transaction,
-      `google-self-registration:${address}`,
+      `google-self-registration:${rateLimitSource(address)}`,
       now,
       GOOGLE_SELF_REGISTRATION_SOURCE_LIMIT
     ),

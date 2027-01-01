@@ -436,7 +436,7 @@ test("normal ADMIN recovery rejects a credential committed while it waits for th
 test("portal recovery abuse does not spend the hub address or source budget", integrationOptions, async () => {
   const admin = await createTestUser({ role: "ADMIN", label: "recovery-isolation" });
   const security = await import("./security");
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
   const base = new Date();
   const uuid = randomUUID().replaceAll("-", "");
   const source = `2001:db8:${uuid.slice(0, 4)}:${uuid.slice(4, 8)}:${uuid.slice(8, 12)}:${uuid.slice(12, 16)}:${uuid.slice(16, 20)}:${uuid.slice(20, 24)}`;
@@ -446,15 +446,15 @@ test("portal recovery abuse does not spend the hub address or source budget", in
   }))?.attempts ?? null;
   for (let index = 0; index < 6; index += 1) await security.requestAccountRecovery(admin.email, "pt-BR", new Date(base.getTime() + index * 1000), source);
 
-  assert.equal(await rateLimitAttempts(`recovery-source:USER:${source}`), 6);
-  assert.equal(await rateLimitAttempts(`recovery-source:ADMIN:${source}`), null);
+  assert.equal(await rateLimitAttempts(`recovery-source:USER:${rateLimitSource(source)}`), 6);
+  assert.equal(await rateLimitAttempts(`recovery-source:ADMIN:${rateLimitSource(source)}`), null);
   assert.equal(await rateLimitAttempts(`account-recovery-address:USER:${admin.email.toLowerCase()}`), 5);
   assert.equal(await rateLimitAttempts(`account-recovery-address:ADMIN:${admin.email.toLowerCase()}`), null);
 
   await security.requestAdministrativeAccountRecovery(admin.email, "pt-BR", new Date(base.getTime() + 7000), source);
 
-  assert.equal(await rateLimitAttempts(`recovery-source:USER:${source}`), 6);
-  assert.equal(await rateLimitAttempts(`recovery-source:ADMIN:${source}`), 1);
+  assert.equal(await rateLimitAttempts(`recovery-source:USER:${rateLimitSource(source)}`), 6);
+  assert.equal(await rateLimitAttempts(`recovery-source:ADMIN:${rateLimitSource(source)}`), 1);
   assert.equal(await rateLimitAttempts(`account-recovery-address:USER:${admin.email.toLowerCase()}`), 5);
   assert.equal(await rateLimitAttempts(`account-recovery-address:ADMIN:${admin.email.toLowerCase()}`), 1);
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: admin.id } }), 0);
@@ -467,8 +467,8 @@ test("recovery source quota serializes competing accounts and separates sources"
   const now = new Date();
   const source = uniqueTrustedSource();
   const otherSource = uniqueTrustedSource();
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
-  const identifier = `recovery-source:USER:${source}`;
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const identifier = `recovery-source:USER:${rateLimitSource(source)}`;
   const identifierHash = createRateLimitIdentifierHash(identifier);
   await prisma.loginRateLimit.create({ data: { identifierHash, attempts: 29, windowStartedAt: now, blockedUntil: null, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) } });
   let locked!: () => void;
@@ -503,7 +503,7 @@ test("recovery source quota serializes competing accounts and separates sources"
   assert.equal(await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", first.id) + await countRecoveryAudit("ACCOUNT_RECOVERY_REQUESTED", second.id), 0);
 
   await requestAccountRecovery(third.email, "pt-BR", now, otherSource);
-  const otherHash = createRateLimitIdentifierHash(`recovery-source:USER:${otherSource}`);
+  const otherHash = createRateLimitIdentifierHash(`recovery-source:USER:${rateLimitSource(otherSource)}`);
   assert.equal((await prisma.loginRateLimit.findUniqueOrThrow({ where: { identifierHash: otherHash }, select: { attempts: true } })).attempts, 1);
   assert.equal(await prisma.accountRecoveryRequest.count({ where: { userId: third.id } }), 0);
 });
@@ -512,8 +512,8 @@ test("recovery source quota denies silently and resets at the exact window bound
   const owner = await createTestUser({ label: "recovery-source-reset" });
   const now = new Date();
   const source = uniqueTrustedSource();
-  const { createRateLimitIdentifierHash } = await import("./rate-limit-config");
-  const identifierHash = createRateLimitIdentifierHash(`recovery-source:USER:${source}`);
+  const { createRateLimitIdentifierHash, rateLimitSource } = await import("./rate-limit-config");
+  const identifierHash = createRateLimitIdentifierHash(`recovery-source:USER:${rateLimitSource(source)}`);
   await prisma.loginRateLimit.create({ data: { identifierHash, attempts: 30, windowStartedAt: now, blockedUntil: now, expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000) } });
 
   await requestAccountRecovery(owner.email, "pt-BR", now, source);

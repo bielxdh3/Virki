@@ -102,7 +102,7 @@ for (const scenario of cases) {
       ? { proofs: ["PASSKEY" as const], adminReview: true }
       : { proofs: ["TOTP" as const], adminReview: true };
     const fresh = await startMultiMethodRecovery(owner.email, "USER",
-      alternative, "pt-BR", new Date(), `2001:db8::${randomUUID().replaceAll("-", "").slice(0, 4)}`);
+      alternative, "pt-BR", new Date(), `2001:db8:${randomUUID().slice(0, 4)}:${randomUUID().slice(0, 4)}::1`);
     const persisted = await prisma.accountRecoveryRequest.findMany({
       where: { userId: owner.id }, select: { id: true, status: true }, orderBy: { createdAt: "asc" }
     });
@@ -118,7 +118,7 @@ test("real PostgreSQL: concurrent recovery workers wait on the owner and both ho
   const owner = await createTestUser({ label: "recovery-veto-race-owner", totpSecret: "JBSWY3DPEHPK3PXP" });
   await createTestUser({ role: "ADMIN", label: "recovery-veto-race-reviewer" });
   const initialTime = new Date();
-  const source = () => `2001:db8::${randomUUID().replaceAll("-", "").slice(0, 4)}`;
+  const source = () => `2001:db8:${randomUUID().slice(0, 4)}:${randomUUID().slice(0, 4)}::1`;
   const original = await startMultiMethodRecovery(owner.email, "USER",
     { proofs: ["TOTP"], adminReview: true }, "pt-BR", initialTime, source());
   const existing = await prisma.accountRecoveryRequest.findUniqueOrThrow({ where: { id: original.requestId } });
