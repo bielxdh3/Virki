@@ -145,6 +145,19 @@ async function afterProof(tx: Prisma.TransactionClient, requestId: string, now: 
   });
 }
 
+/** Account-wide guard against guessing spread over many sources. */
+const RECOVERY_ACCOUNT_CEILING = 20;
+
+// A budget keyed only on the account lets anyone who knows the address spend it
+// and lock the owner out, so each source is stopped before it reaches the ceiling.
+async function consumeRecoveryBudget(
+  tx: Prisma.TransactionClient, account: string, clientAddress: string | undefined, now: Date | RecoveryClock
+): Promise<boolean> {
+  const source = await consumeRateLimitAttemptInTransaction(tx, `${account}:${rateLimitSource(clientAddress || "unknown")}`, now);
+  if (!source.allowed) return false;
+  return (await consumeRateLimitAttemptInTransaction(tx, account, now, RECOVERY_ACCOUNT_CEILING)).allowed;
+}
+
 export async function startMultiMethodRecovery(
   email: string, expectedRole: AccountRecoveryRole, selected: RecoveryPolicy,
   locale: EmailLocale, now: RecoveryClock = () => new Date(), clientAddress?: string, comment?: string,
@@ -241,8 +254,8 @@ async function createMultiMethodRecovery(
   const sourceKey = clientAddress || "unknown";
   const attempts = await prisma.$transaction(async (tx) => {
     const source = await consumeRateLimitAttemptInTransaction(tx, `recovery-source:${expectedRole}:${rateLimitSource(sourceKey)}`, now, 30);
-    const address = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-address:${expectedRole}:${normalizedEmail}`, now);
-    return source.allowed && address.allowed;
+    if (!source.allowed) return false;
+    return consumeRecoveryBudget(tx, `account-recovery-address:${expectedRole}:${normalizedEmail}`, clientAddress, now);
   });
   if (!attempts) return publicState;
   // A forged POST cannot bypass the current role-specific feature/RP gate.
@@ -299,7 +312,7 @@ async function createMultiMethodRecovery(
       tx, account.id, expectedRole, hashEmailAddress(currentOwner.emailNormalized ?? currentOwner.email),
       currentOwner.secondFactorMethod, lockedAt
     )) return null;
-    const accountLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery:${expectedRole}:${normalizedEmail}`, now);
+    const accountLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery:${expectedRole}:${normalizedEmail}`, now, RECOVERY_ACCOUNT_CEILING);
     if (!accountLimit.allowed) return null;
     const createdAt = recoveryNow(now);
     const code = generateNumericCode();
@@ -322,7 +335,7 @@ async function createMultiMethodRecovery(
   return publicState;
 }
 
-export async function verifyMultiMethodRecoveryEmail(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
+export async function verifyMultiMethodRecoveryEmail(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date(), clientAddress?: string): Promise<void> {
   if (!isRequestId(requestId) || !/^\d{6}$/.test(code)) throw FAILURE;
   const result = await prisma.$transaction(async (tx) => {
     const initial = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { userId: true } });
@@ -330,9 +343,8 @@ export async function verifyMultiMethodRecoveryEmail(requestId: string, key: str
     const row = await tx.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: { ...recoverySelect, emailChallengeHash: true } });
     const lockedAt = recoveryNow(now);
     if (!validPending(row, expectedRole, key, browserToken, lockedAt) || !row!.recoveryProofs.includes("EMAIL") || row!.emailVerifiedAt) throw FAILURE;
-    const userLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-verification-user:${row!.userId}`, now);
     const requestLimit = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-verification:${requestId}`, now);
-    if (!userLimit.allowed || !requestLimit.allowed || !verifySecurityCode(code, row!.emailChallengeHash)) return false;
+    if (!requestLimit.allowed || !await consumeRecoveryBudget(tx, `account-recovery-verification-user:${row!.userId}`, clientAddress, now) || !verifySecurityCode(code, row!.emailChallengeHash)) return false;
     const verifiedAt = recoveryNow(now);
     if (row!.expiresAt <= verifiedAt) throw FAILURE;
     const changed = await tx.accountRecoveryRequest.updateMany({ where: { id: requestId, status: "PENDING", emailVerifiedAt: null, expiresAt: { gt: verifiedAt }, requestKeyHash: row!.requestKeyHash }, data: { emailVerifiedAt: verifiedAt } });
@@ -345,7 +357,7 @@ export async function verifyMultiMethodRecoveryEmail(requestId: string, key: str
   if (!result) throw FAILURE;
 }
 
-export async function verifyMultiMethodRecoveryTotp(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
+export async function verifyMultiMethodRecoveryTotp(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date(), clientAddress?: string): Promise<void> {
   if (!isRequestId(requestId) || !/^\d{6}$/.test(code) || !isRequestKey(key) || !isBrowserToken(browserToken)) throw FAILURE;
   // A public request ID alone cannot exhaust a genuine browser's TOTP budget.
   // Keep the code check after rate limiting so wrong codes still cost attempts.
@@ -353,9 +365,9 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
   if (!validPending(preflight, expectedRole, key, browserToken, recoveryNow(now)) ||
       !preflight!.recoveryProofs.includes("TOTP") || preflight!.recoveryTotpVerifiedAt) throw FAILURE;
   const permitted = await prisma.$transaction(async (tx) => {
-    const account = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp-user:${preflight!.userId}`, now);
     const request = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-totp:${requestId}`, now);
-    return account.allowed && request.allowed;
+    if (!request.allowed) return false;
+    return consumeRecoveryBudget(tx, `account-recovery-totp-user:${preflight!.userId}`, clientAddress, now);
   });
   if (!permitted) throw FAILURE;
   await prisma.$transaction(async (tx) => {
@@ -389,15 +401,15 @@ export async function verifyMultiMethodRecoveryTotp(requestId: string, key: stri
   });
 }
 
-export async function verifyMultiMethodRecoveryCode(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date()): Promise<void> {
+export async function verifyMultiMethodRecoveryCode(requestId: string, key: string, browserToken: string, code: string, expectedRole: AccountRecoveryRole, now: RecoveryClock = () => new Date(), clientAddress?: string): Promise<void> {
   if (!isRequestId(requestId) || !isRequestKey(key) || !isBrowserToken(browserToken) || !isValidRecoveryCodeInput(code)) throw FAILURE;
   const preflight = await prisma.accountRecoveryRequest.findUnique({ where: recoveryWhere(requestId), select: recoverySelect });
   if (!validPending(preflight, expectedRole, key, browserToken, recoveryNow(now)) ||
       !preflight!.recoveryProofs.includes("RECOVERY_CODE") || preflight!.recoveryCodeVerifiedAt) throw FAILURE;
   const permitted = await prisma.$transaction(async (tx) => {
-    const account = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-code-user:${preflight!.userId}`, now);
     const request = await consumeRateLimitAttemptInTransaction(tx, `account-recovery-code:${requestId}`, now);
-    return account.allowed && request.allowed;
+    if (!request.allowed) return false;
+    return consumeRecoveryBudget(tx, `account-recovery-code-user:${preflight!.userId}`, clientAddress, now);
   });
   if (!permitted) throw FAILURE;
   await prisma.$transaction(async (tx) => {
